@@ -3,6 +3,7 @@
 //! rebinding, and requires a bearer token on every endpoint but health.
 //! Runtime files live in `daemon/` next to the registry.
 
+mod api;
 pub mod client;
 pub mod lifecycle;
 pub mod runtime;

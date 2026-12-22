@@ -16,6 +16,11 @@ First release. Igris observes coding harnesses, adds per-context restrictions th
 - Per-context policies (`policies/<context>.toml`): denied paths, asked and denied commands. Decisions are deny, ask, or no objection, never allow.
 - `igris policy apply` generates additive rules for Claude Code, OpenCode, and Codex; `igris hook pre-tool-use` serves decisions to Claude Code, Codex, and Hermes Agent.
 
+### Daemon and HTTP API
+
+- `igris daemon run|start|stop|status`: a user-level daemon serving a versioned HTTP API on 127.0.0.1, behind a per-start bearer token and a loopback `Host` check. See [docs/api.md](docs/api.md).
+- Read endpoints: projects, a project's context package and session records, policy decisions, and the doctor report (also `igris doctor --json`).
+
 ### Setup, diagnosis, and distribution
 
 - `igris setup` adds the MCP server and hooks to each harness's user configuration, changing only entries Igris owns; `--remove` takes them out.

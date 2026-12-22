@@ -14,16 +14,22 @@ use tokio::sync::Notify;
 
 pub const API_VERSION: &str = "v1";
 
+/// Checks the harness setup, as `igris doctor` does. The caller provides
+/// it: harness integrations stay out of the daemon.
+pub type Doctor = Arc<dyn Fn() -> Result<serde_json::Value, String> + Send + Sync>;
+
 /// What a running server needs.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct Config {
     pub registry_path: PathBuf,
+    pub policies_dir: PathBuf,
     pub token: String,
+    pub doctor: Option<Doctor>,
 }
 
 #[derive(Clone)]
-struct AppState {
-    config: Arc<Config>,
+pub(crate) struct AppState {
+    pub(crate) config: Arc<Config>,
     port: u16,
     shutdown: Arc<Notify>,
 }
@@ -74,6 +80,7 @@ fn router(state: AppState) -> Router {
     Router::new()
         .route("/v1/health", get(health))
         .route("/v1/shutdown", post(shutdown))
+        .merge(crate::api::routes())
         .fallback(not_found)
         .layer(middleware::from_fn_with_state(state.clone(), guard))
         .with_state(state)
@@ -156,9 +163,12 @@ mod tests {
     impl Server {
         fn start() -> Self {
             let (listener, address) = bind(0).expect("bind");
+            let missing = std::env::temp_dir().join("igris-daemon-test-missing");
             let config = Config {
-                registry_path: std::env::temp_dir().join("igris-daemon-test-missing/registry.toml"),
+                registry_path: missing.join("registry.toml"),
+                policies_dir: missing.join("policies"),
                 token: TOKEN.to_owned(),
+                doctor: None,
             };
             let handle = thread::spawn(move || serve(listener, config));
             Server {

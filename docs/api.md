@@ -27,3 +27,33 @@ No token. `{"status": "ok", "version": "0.1.0", "api": "v1"}`.
 ### `POST /v1/shutdown`
 
 Stops the daemon after answering `{"status": "stopping"}`.
+
+### `GET /v1/projects`
+
+The registered projects: `{"projects": [{"id", "organization", "remote", "revision", "path", "active"}]}`. Empty without a registry. The registry is read on every request.
+
+### `GET /v1/projects/{id}/context`
+
+The context package of the project, resolved from its root: `{"project", "organization", "sections": [{"title", "lines", "omitted"}]}`. It is the output of `igris context resolve --json` run in the project root. `404` for an unknown project.
+
+### `GET /v1/projects/{id}/sessions`
+
+The project's session records, most recently updated first: `{"sessions": [record]}`. A record has `id`, `title`, `goal`, `status` (`in_progress`, `blocked`, `done`), `done`, `decisions`, `next_steps`, `open_questions`, `notes`, `created`, `updated`, `updates`, and `facts`.
+
+### `GET /v1/projects/{id}/sessions/{session}`
+
+One record, or `404`.
+
+### `POST /v1/decide`
+
+The policy decision on the actions of one tool call, as hooks get it. Request:
+
+```json
+{"cwd": "C:/Projects/Gurren/app", "actions": [{"read": "src/main.rs"}, {"write": ".env"}, {"command": "git push"}]}
+```
+
+Answer: `{"decision": "no_objection"}`, or `{"decision": "ask" | "deny", "reason": "..."}`. The strictest decision of all actions wins. Igris never answers with an explicit allow: the harness's own rules still apply. `400` for a malformed request.
+
+### `GET /v1/doctor`
+
+The report of `igris doctor --json`: `{"registry", "problems", "findings": [{"severity", "scope", "harness", "message"}]}`, with severity `problem`, `gap`, `notice`, or `ok`. It runs the same checks, including read-only calls to harness CLIs.

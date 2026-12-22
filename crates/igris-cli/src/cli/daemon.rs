@@ -20,7 +20,10 @@ pub(super) fn run(command: &str, args: &[String]) -> Result<(), String> {
                     .map(|registry| registry.daemon_port())
                     .unwrap_or(0),
             };
-            lifecycle::run(&registry_path, port, &clock::now())
+            let doctor_args = args.to_vec();
+            let doctor: igris_daemon::server::Doctor =
+                std::sync::Arc::new(move || super::doctor::report(&doctor_args));
+            lifecycle::run(&registry_path, port, &clock::now(), Some(doctor))
         }
         "start" => start(&paths, &registry_path),
         "stop" => {
@@ -87,9 +90,11 @@ fn start(paths: &Paths, registry_path: &std::path::Path) -> Result<(), String> {
 #[cfg(windows)]
 fn detach(command: &mut Command) {
     use std::os::windows::process::CommandExt;
-    const DETACHED_PROCESS: u32 = 0x0000_0008;
+    // A hidden console rather than none: harness CLIs the daemon runs (for
+    // doctor) inherit it instead of opening windows of their own.
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
-    command.creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP);
+    command.creation_flags(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP);
 }
 
 #[cfg(unix)]

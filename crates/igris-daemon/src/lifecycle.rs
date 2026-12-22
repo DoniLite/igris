@@ -30,7 +30,12 @@ pub fn status(paths: &Paths) -> Result<Status, String> {
 
 /// Runs the daemon in this process until it is asked to stop. `port` 0
 /// lets the system choose.
-pub fn run(registry_path: &Path, port: u16, started: &str) -> Result<(), String> {
+pub fn run(
+    registry_path: &Path,
+    port: u16,
+    started: &str,
+    doctor: Option<server::Doctor>,
+) -> Result<(), String> {
     let paths = Paths::for_registry(registry_path)?;
     if let Status::Running(info) = status(&paths)? {
         return Err(format!(
@@ -51,7 +56,12 @@ pub fn run(registry_path: &Path, port: u16, started: &str) -> Result<(), String>
         listener,
         server::Config {
             registry_path: registry_path.to_path_buf(),
+            policies_dir: registry_path
+                .parent()
+                .ok_or_else(|| "registry path has no parent directory".to_owned())?
+                .join("policies"),
             token,
+            doctor,
         },
     );
     runtime::remove(&paths);
@@ -113,7 +123,7 @@ mod tests {
 
         let handle = {
             let registry = registry.clone();
-            thread::spawn(move || run(&registry, 0, "2026-12-22T00:00:00Z"))
+            thread::spawn(move || run(&registry, 0, "2026-12-22T00:00:00Z", None))
         };
         let Status::Running(info) = wait_for(&paths, true) else {
             panic!("daemon did not start");
@@ -121,7 +131,7 @@ mod tests {
         assert_eq!(info.pid, std::process::id());
         assert_eq!(info.version, env!("CARGO_PKG_VERSION"));
         assert!(
-            run(&registry, 0, "t")
+            run(&registry, 0, "t", None)
                 .expect_err("second instance")
                 .contains("already running")
         );
