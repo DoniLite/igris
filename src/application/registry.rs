@@ -64,8 +64,8 @@ id = "{machine_id}"
 os = "{os}"
 
 [control_plane]
-remote = "git@host:private/igris.git"
-revision = "stable"
+remote = "https://github.com/DoniLite/igris.git"
+revision = "main"
 
 [models.defaults]
 # Map harness ids to model profile ids, for example:
