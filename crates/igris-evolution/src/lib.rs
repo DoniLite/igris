@@ -1,0 +1,549 @@
+use serde::{Deserialize, Serialize};
+use std::ffi::OsStr;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+const SERIES_FORMAT_VERSION: u32 = 1;
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct PatchSeries {
+    pub format_version: u32,
+    pub upstream_base: String,
+    pub source_head: String,
+    pub patches: Vec<String>,
+}
+
+pub struct ExportPlan {
+    pub source_root: PathBuf,
+    pub sync_root: PathBuf,
+    pub base_commit: String,
+    pub head_commit: String,
+    pub patch_count: usize,
+    pub destination: PathBuf,
+}
+
+pub struct CandidatePlan {
+    pub repository_root: PathBuf,
+    pub patch_set: PathBuf,
+    pub candidate: PathBuf,
+    pub upstream_commit: String,
+    pub series: PatchSeries,
+}
+
+pub fn plan_export(source: &Path, sync: &Path, base_revision: &str) -> Result<ExportPlan, String> {
+    require_text("base revision", base_revision)?;
+    let source_root = repository_root(source)?;
+    let sync_root = repository_root(sync)?;
+    if source_root == sync_root {
+        return Err(
+            "source checkout and private sync repository must be different Git repositories".into(),
+        );
+    }
+    require_clean(&source_root, "source checkout")?;
+
+    let base_commit = git_text(
+        &source_root,
+        [
+            "rev-parse",
+            "--verify",
+            &format!("{base_revision}^{{commit}}"),
+        ],
+    )?;
+    let head_commit = git_text(&source_root, ["rev-parse", "--verify", "HEAD^{commit}"])?;
+    let merges = git_text(
+        &source_root,
+        [
+            "rev-list",
+            "--merges",
+            &format!("{base_commit}..{head_commit}"),
+        ],
+    )?;
+    if !merges.is_empty() {
+        return Err(
+            "source evolution contains merge commits; export a linear committed change series"
+                .into(),
+        );
+    }
+    let ancestor = git_status(
+        &source_root,
+        ["merge-base", "--is-ancestor", &base_commit, &head_commit],
+    )?;
+    if !ancestor.success() {
+        return Err(format!(
+            "base revision {base_revision} is not an ancestor of the source HEAD"
+        ));
+    }
+    let count = git_text(
+        &source_root,
+        [
+            "rev-list",
+            "--no-merges",
+            "--count",
+            &format!("{base_commit}..{head_commit}"),
+        ],
+    )?;
+    let patch_count = count
+        .parse::<usize>()
+        .map_err(|_| format!("Git returned an invalid commit count: {count}"))?;
+    if patch_count == 0 {
+        return Err("there are no committed Igris changes to export from this base".into());
+    }
+
+    let destination = sync_root
+        .join("igris")
+        .join("evolution")
+        .join("sets")
+        .join(&head_commit);
+    if destination.exists() {
+        return Err(format!(
+            "change set already exists: {}",
+            destination.display()
+        ));
+    }
+
+    Ok(ExportPlan {
+        source_root,
+        sync_root,
+        base_commit,
+        head_commit,
+        patch_count,
+        destination,
+    })
+}
+
+pub fn export(plan: &ExportPlan) -> Result<PatchSeries, String> {
+    if plan.destination.exists() {
+        return Err(format!(
+            "refusing to replace existing change set {}",
+            plan.destination.display()
+        ));
+    }
+    let parent = plan
+        .destination
+        .parent()
+        .ok_or_else(|| "change set destination has no parent".to_owned())?;
+    let mut existing_ancestor = parent;
+    while !existing_ancestor.exists() {
+        existing_ancestor = existing_ancestor
+            .parent()
+            .ok_or_else(|| "cannot find an existing sync repository ancestor".to_owned())?;
+    }
+    let existing_ancestor = existing_ancestor
+        .canonicalize()
+        .map_err(|error| format!("cannot resolve sync repository ancestor: {error}"))?;
+    if !existing_ancestor.starts_with(&plan.sync_root) {
+        return Err("patch set destination would escape the private sync repository".into());
+    }
+    fs::create_dir_all(parent)
+        .map_err(|error| format!("cannot create {}: {error}", parent.display()))?;
+    let canonical_parent = parent
+        .canonicalize()
+        .map_err(|error| format!("cannot resolve {}: {error}", parent.display()))?;
+    if !canonical_parent.starts_with(&plan.sync_root) {
+        return Err("patch set destination escapes the private sync repository".into());
+    }
+
+    let staging = parent.join(format!(".staging-{}", std::process::id()));
+    fs::create_dir(&staging).map_err(|error| {
+        format!(
+            "cannot create staging directory {}: {error}",
+            staging.display()
+        )
+    })?;
+
+    let result = export_into_staging(plan, &staging);
+    match result {
+        Ok(series) => {
+            fs::rename(&staging, &plan.destination).map_err(|error| {
+                format!(
+                    "cannot publish change set {}: {error}",
+                    plan.destination.display()
+                )
+            })?;
+            Ok(series)
+        }
+        Err(error) => {
+            let _ = fs::remove_dir_all(&staging);
+            Err(error)
+        }
+    }
+}
+
+pub fn load_series(path: &Path) -> Result<PatchSeries, String> {
+    let manifest = path.join("series.toml");
+    let contents = fs::read_to_string(&manifest)
+        .map_err(|error| format!("cannot read {}: {error}", manifest.display()))?;
+    let series: PatchSeries = toml::from_str(&contents)
+        .map_err(|error| format!("invalid patch series {}: {error}", manifest.display()))?;
+    validate_series(&series, path)?;
+    Ok(series)
+}
+
+pub fn plan_candidate(
+    source: &Path,
+    sync: &Path,
+    patch_set: &Path,
+    upstream_revision: &str,
+    candidate: &Path,
+) -> Result<CandidatePlan, String> {
+    require_text("upstream revision", upstream_revision)?;
+    let source_root = repository_root(source)?;
+    let sync_root = repository_root(sync)?;
+    if source_root == sync_root {
+        return Err(
+            "source checkout and private sync repository must be different Git repositories".into(),
+        );
+    }
+    let patch_set = patch_set
+        .canonicalize()
+        .map_err(|error| format!("cannot resolve patch set {}: {error}", patch_set.display()))?;
+    if !patch_set.starts_with(&sync_root) {
+        return Err("patch set must be inside the private sync repository".into());
+    }
+    let series = load_series(&patch_set)?;
+    let upstream_commit = git_text(
+        &source_root,
+        [
+            "rev-parse",
+            "--verify",
+            &format!("{upstream_revision}^{{commit}}"),
+        ],
+    )?;
+    let upstream_descends_from_base = git_status(
+        &source_root,
+        [
+            "merge-base",
+            "--is-ancestor",
+            &series.upstream_base,
+            &upstream_commit,
+        ],
+    )?;
+    if !upstream_descends_from_base.success() {
+        return Err(
+            "selected upstream revision does not descend from the patch series base".into(),
+        );
+    }
+
+    let candidate = candidate_absolute(candidate)?;
+    if candidate.exists() {
+        return Err(format!(
+            "candidate path already exists: {}",
+            candidate.display()
+        ));
+    }
+    if candidate.starts_with(&source_root) || candidate.starts_with(&sync_root) {
+        return Err(
+            "candidate worktree must be outside the source and private sync repositories".into(),
+        );
+    }
+
+    Ok(CandidatePlan {
+        repository_root: source_root,
+        patch_set,
+        candidate,
+        upstream_commit,
+        series,
+    })
+}
+
+pub fn prepare_candidate(plan: &CandidatePlan, build: bool) -> Result<PathBuf, String> {
+    git_output(
+        &plan.repository_root,
+        [
+            OsStr::new("worktree"),
+            OsStr::new("add"),
+            OsStr::new("--detach"),
+            plan.candidate.as_os_str(),
+            OsStr::new(&plan.upstream_commit),
+        ],
+    )?;
+
+    for patch_name in &plan.series.patches {
+        let patch = plan.patch_set.join(patch_name);
+        if let Err(error) = git_output(
+            &plan.candidate,
+            [OsStr::new("am"), OsStr::new("--3way"), patch.as_os_str()],
+        ) {
+            return Err(format!(
+                "patch application stopped in candidate {}: {error}; resolve it there and run `igris evolve continue --candidate {}`",
+                plan.candidate.display(),
+                plan.candidate.display()
+            ));
+        }
+    }
+
+    if build {
+        build_candidate(&plan.candidate)?;
+    }
+    Ok(binary_path(&plan.candidate))
+}
+
+pub fn continue_candidate(candidate: &Path, build: bool) -> Result<PathBuf, String> {
+    let candidate = candidate_absolute(candidate)?;
+    let root = repository_root(&candidate)?;
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(&root)
+        .arg("-c")
+        .arg("core.editor=true")
+        .args(["am", "--continue"])
+        .output()
+        .map_err(|error| format!("cannot start Git: {error}"))?;
+    if !output.status.success() {
+        let detail = format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stderr).trim(),
+            String::from_utf8_lossy(&output.stdout).trim()
+        );
+        return Err(format!("cannot continue patch application: {detail}"));
+    }
+    if build {
+        build_candidate(&root)?;
+    }
+    Ok(binary_path(&root))
+}
+
+pub fn skip_candidate_patch(candidate: &Path) -> Result<(), String> {
+    run_am_control(candidate, "--skip")
+}
+
+pub fn abort_candidate_patch(candidate: &Path) -> Result<(), String> {
+    run_am_control(candidate, "--abort")
+}
+
+fn run_am_control(candidate: &Path, action: &str) -> Result<(), String> {
+    let candidate = candidate_absolute(candidate)?;
+    let root = repository_root(&candidate)?;
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(&root)
+        .args(["am", action])
+        .output()
+        .map_err(|error| format!("cannot start Git: {error}"))?;
+    if !output.status.success() {
+        let detail = format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stderr).trim(),
+            String::from_utf8_lossy(&output.stdout).trim()
+        );
+        return Err(format!("git am {action} failed: {detail}"));
+    }
+    Ok(())
+}
+
+pub fn build_candidate(candidate: &Path) -> Result<PathBuf, String> {
+    let root = repository_root(candidate)?;
+    let manifest = root.join("Cargo.toml");
+    let check = Command::new("cargo")
+        .arg("check")
+        .args(["--locked", "--workspace", "--manifest-path"])
+        .arg(&manifest)
+        .output()
+        .map_err(|error| format!("cannot start Cargo check: {error}"))?;
+    if !check.status.success() {
+        let detail = String::from_utf8_lossy(&check.stderr).trim().to_owned();
+        return Err(format!("candidate cargo check failed: {detail}"));
+    }
+    let build = Command::new("cargo")
+        .arg("build")
+        .args(["--locked", "--workspace", "--release", "--manifest-path"])
+        .arg(&manifest)
+        .output()
+        .map_err(|error| format!("cannot start Cargo release build: {error}"))?;
+    if !build.status.success() {
+        let detail = String::from_utf8_lossy(&build.stderr).trim().to_owned();
+        return Err(format!("candidate release build failed: {detail}"));
+    }
+    Ok(binary_path(&root))
+}
+
+fn binary_path(root: &Path) -> PathBuf {
+    let name = if cfg!(windows) { "igris.exe" } else { "igris" };
+    root.join("target").join("release").join(name)
+}
+
+fn candidate_absolute(path: &Path) -> Result<PathBuf, String> {
+    let parent = path
+        .parent()
+        .ok_or_else(|| format!("candidate path has no parent: {}", path.display()))?;
+    let file_name = path
+        .file_name()
+        .ok_or_else(|| format!("candidate path has no name: {}", path.display()))?;
+    let parent = parent.canonicalize().map_err(|error| {
+        format!(
+            "cannot resolve candidate parent {}: {error}",
+            parent.display()
+        )
+    })?;
+    Ok(parent.join(file_name))
+}
+
+fn export_into_staging(plan: &ExportPlan, staging: &Path) -> Result<PatchSeries, String> {
+    let range = format!("{}..{}", plan.base_commit, plan.head_commit);
+    git_output(
+        &plan.source_root,
+        [
+            OsStr::new("format-patch"),
+            OsStr::new("--no-signature"),
+            OsStr::new("--output-directory"),
+            staging.as_os_str(),
+            OsStr::new(&range),
+        ],
+    )?;
+
+    let mut patch_names = fs::read_dir(staging)
+        .map_err(|error| format!("cannot list {}: {error}", staging.display()))?
+        .map(|entry| {
+            let entry = entry.map_err(|error| format!("cannot read staging entry: {error}"))?;
+            let file_type = entry
+                .file_type()
+                .map_err(|error| format!("cannot inspect {}: {error}", entry.path().display()))?;
+            if !file_type.is_file() {
+                return Err(format!(
+                    "unexpected non-file in patch staging: {}",
+                    entry.path().display()
+                ));
+            }
+            let name = entry.file_name().into_string().map_err(|_| {
+                format!(
+                    "patch filename is not valid UTF-8: {}",
+                    entry.path().display()
+                )
+            })?;
+            Ok(name)
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    patch_names.sort();
+    if patch_names.len() != plan.patch_count {
+        return Err(format!(
+            "Git exported {} patches for {} commits; refusing incomplete change set",
+            patch_names.len(),
+            plan.patch_count
+        ));
+    }
+
+    let series = PatchSeries {
+        format_version: SERIES_FORMAT_VERSION,
+        upstream_base: plan.base_commit.clone(),
+        source_head: plan.head_commit.clone(),
+        patches: patch_names,
+    };
+    validate_series(&series, staging)?;
+    let manifest = toml::to_string_pretty(&series)
+        .map_err(|error| format!("cannot serialize patch series: {error}"))?;
+    fs::write(staging.join("series.toml"), manifest)
+        .map_err(|error| format!("cannot write patch series manifest: {error}"))?;
+    Ok(series)
+}
+
+fn validate_series(series: &PatchSeries, directory: &Path) -> Result<(), String> {
+    if series.format_version != SERIES_FORMAT_VERSION {
+        return Err(format!(
+            "unsupported patch series format {}",
+            series.format_version
+        ));
+    }
+    require_text("upstream base", &series.upstream_base)?;
+    require_text("source head", &series.source_head)?;
+    if series.patches.is_empty() {
+        return Err("patch series must contain at least one patch".into());
+    }
+    for name in &series.patches {
+        let path = Path::new(name);
+        if path.components().count() != 1
+            || path.file_name() != Some(OsStr::new(name))
+            || !name.ends_with(".patch")
+        {
+            return Err(format!("invalid patch filename in series: {name}"));
+        }
+        let patch = directory.join(path);
+        let metadata = fs::symlink_metadata(&patch)
+            .map_err(|_| format!("patch file is missing: {}", patch.display()))?;
+        if !metadata.file_type().is_file() {
+            return Err(format!("patch file is missing: {}", patch.display()));
+        }
+    }
+    Ok(())
+}
+
+fn repository_root(path: &Path) -> Result<PathBuf, String> {
+    let supplied = path
+        .canonicalize()
+        .map_err(|error| format!("cannot resolve repository path {}: {error}", path.display()))?;
+    let output = git_text(&supplied, ["rev-parse", "--show-toplevel"])?;
+    let root = PathBuf::from(output).canonicalize().map_err(|error| {
+        format!(
+            "cannot resolve Git root for {}: {error}",
+            supplied.display()
+        )
+    })?;
+    if root != supplied {
+        return Err(format!(
+            "expected a Git repository root, got {}",
+            supplied.display()
+        ));
+    }
+    Ok(root)
+}
+
+fn require_clean(root: &Path, label: &str) -> Result<(), String> {
+    let status = git_text(root, ["status", "--porcelain", "--untracked-files=all"])?;
+    if !status.is_empty() {
+        return Err(format!(
+            "{label} has uncommitted or untracked files; commit the Igris evolution before exporting"
+        ));
+    }
+    Ok(())
+}
+
+fn require_text(name: &str, value: &str) -> Result<(), String> {
+    if value.trim().is_empty() {
+        return Err(format!("{name} must not be empty"));
+    }
+    Ok(())
+}
+
+fn git_text<const N: usize>(root: &Path, args: [&str; N]) -> Result<String, String> {
+    let args = args.map(OsStr::new);
+    let output = git_output(root, args)?;
+    String::from_utf8(output.stdout)
+        .map(|text| text.trim().to_owned())
+        .map_err(|error| format!("Git returned invalid UTF-8: {error}"))
+}
+
+fn git_status<const N: usize>(
+    root: &Path,
+    args: [&str; N],
+) -> Result<std::process::ExitStatus, String> {
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(args)
+        .status()
+        .map_err(|error| format!("cannot start Git: {error}"))?;
+    Ok(output)
+}
+
+fn git_output<I, S>(root: &Path, args: I) -> Result<Output, String>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<OsStr>,
+{
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(args)
+        .output()
+        .map_err(|error| format!("cannot start Git: {error}"))?;
+    if !output.status.success() {
+        let detail = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+        return Err(if detail.is_empty() {
+            format!("Git exited with {}", output.status)
+        } else {
+            format!("Git failed: {detail}")
+        });
+    }
+    Ok(output)
+}

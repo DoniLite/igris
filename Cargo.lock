@@ -161,15 +161,39 @@ dependencies = [
 ]
 
 [[package]]
-name = "igris"
+name = "igris-cli"
+version = "0.1.0"
+dependencies = [
+ "igris-core",
+ "igris-evolution",
+ "igris-protocol-mcp",
+]
+
+[[package]]
+name = "igris-core"
 version = "0.1.0"
 dependencies = [
  "grep-regex",
  "grep-searcher",
  "ignore",
  "serde",
- "serde_json",
  "toml",
+]
+
+[[package]]
+name = "igris-evolution"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "toml",
+]
+
+[[package]]
+name = "igris-protocol-mcp"
+version = "0.1.0"
+dependencies = [
+ "igris-core",
+ "serde_json",
 ]
 
 [[package]]

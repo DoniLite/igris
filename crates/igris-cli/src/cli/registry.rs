@@ -1,4 +1,4 @@
-use crate::application::registry as registry_app;
+use igris_core::application::registry as registry_app;
 
 use super::parse_path;
 

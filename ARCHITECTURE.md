@@ -1,28 +1,35 @@
 # Architecture map
 
-Igris is a local backend. Harnesses and the CLI are entry points; application operations own capabilities, domain modules own invariants, and adapters perform concrete I/O.
+Igris is a product repository and Cargo workspace. The CLI, capability core, and harness protocols are separate packages. A persistent daemon is a future runtime package, not the definition of the whole system.
 
 ```text
-main.rs                 binary startup
-cli/                    human-facing commands
-protocols/mcp.rs        MCP stdio transport and message mapping
-application/            Igris operations used by entry points
-domain/                 registry and model-profile rules
-adapters/               TOML and workspace filesystem I/O
+crates/igris-cli/          user-facing `igris` executable and command dispatch
+crates/igris-core/         domain rules, application operations, local adapters
+crates/igris-evolution/    source worktrees, change-set export, patch replay, candidate builds
+crates/igris-protocol-mcp/ MCP stdio transport and message mapping
+docs/                     product architecture, decisions, and distribution
+.github/                  source CI and release automation
+install/                  future end-user installers and update bootstrap
+integrations/              future harness-specific setup and config adapters
 ```
 
-An operation should follow `entry point → application → domain/adapter`. Keep the protocol layer responsible for translating MCP messages. Do not put workspace access policy or business rules in a protocol adapter.
+`igris-cli` and protocol packages call operations in `igris-core`. The core owns capability behavior and invariants; entry points translate user or protocol input and format results. Do not put workspace access policy or business rules in a protocol adapter.
+
+The current CLI process hosts MCP over stdio when invoked with `igris mcp serve`. Add `crates/igris-daemon` when a long-running user process, lifecycle management, and background jobs are implemented. Keep setup, installation, harness integration, project repositories, and machine data as separate parts of the product system; none belongs inside the daemon package by default.
 
 ## Where changes belong
 
 | Change | Start here | Keep in mind |
 |---|---|---|
-| Add a CLI command | `src/cli/` | Call an application operation; do not duplicate its rules. |
-| Add a capability shared by harnesses | `src/application/` | Keep the use case and its invariants in one place. |
-| Change registry structure or validation | `src/domain/registry.rs` | Keep rules independent of TOML and machine paths. |
-| Change registry persistence | `src/adapters/registry_file.rs` | Keep filesystem and TOML details here. |
-| Add a harness transport | `src/protocols/` | Translate the protocol to application operations; never grant extra privileges. |
-| Change project traversal or reads | `src/adapters/workspace_fs.rs` and `src/application/workspace.rs` | Preserve workspace scoping, ignore behavior, bounded output, and secret exclusions. |
+| Add a CLI command | `crates/igris-cli/src/cli/` | Call an application operation; do not duplicate its rules. |
+| Add a shared capability | `crates/igris-core/src/application/` | Keep the use case and its invariants in one place. |
+| Change registry structure or validation | `crates/igris-core/src/domain/registry.rs` | Keep rules independent of TOML and machine paths. |
+| Change registry persistence | `crates/igris-core/src/adapters/registry_file.rs` | Keep filesystem and TOML details here. |
+| Change MCP translation or stdio | `crates/igris-protocol-mcp/` | Translate MCP messages to core operations; never grant extra privileges. |
+| Change project traversal or reads | `crates/igris-core/src/adapters/workspace_fs.rs` and `application/workspace.rs` | Preserve workspace scoping, ignore behavior, bounded output, and secret exclusions. |
+| Add installation or update behavior | `install/` and `docs/distribution.md` | Keep installed binaries and machine data separate. |
+| Add harness-specific setup | `integrations/<harness>/` | Keep configuration adapters outside capability policy. |
+| Evolve Igris locally | `docs/evolution.md` | Keep shared changes as patches against public upstream; build candidates before activation. |
 
 ## Workspace traversal contract
 
@@ -38,7 +45,7 @@ These settings provide responsive ad hoc search. They are not the planned persis
 
 ## Contribution guidance for people and LLMs
 
-Before editing a module, follow the call path and identify the invariant it owns. Put capability logic behind the application interface and route every entry point through it. Update this map when module responsibilities or invariants change.
+Before editing a module, follow the call path and identify the invariant it owns. Put capability logic behind the application interface and route every entry point through it. Keep dependencies flowing toward `igris-core`; core must not depend on CLI, protocol packages, installers, harnesses, or machine-specific configuration. Update this map when module responsibilities or invariants change.
 
 Do not introduce a trait or extension point for hypothetical variation. Create a seam when a second implementation or multiple real entry points need it. Errors currently use strings; a typed error model should be introduced in one coherent change so internal diagnostics and harness-facing messages do not get mixed.
 

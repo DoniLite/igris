@@ -1,4 +1,4 @@
-use crate::application::{model_profile, registry};
+use igris_core::application::{model_profile, registry};
 
 use super::{option_value, parse_path};
 

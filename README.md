@@ -2,9 +2,11 @@
 
 Igris is a local control plane for AI coding harnesses. It is designed to give harnesses a shared, extensible way to discover project context and use local capabilities while leaving model conversations under the harness's control.
 
-The current prototype provides a Rust CLI and a read-only MCP server for workspace file discovery, search, and bounded file reads. The larger architecture—including persistent code indexes, shared memory, setup and synchronization—is under active development.
+The current prototype provides a Rust CLI, a read-only MCP server for workspace file discovery/search/bounded reads, and isolated source-evolution commands that export shared patch sets and build candidates. The larger architecture—including persistent code indexes, shared memory, official installation, and candidate activation—is under active development.
 
 ## Build
+
+Igris's supported user installation and update flow is defined in [Distribution and updates](docs/distribution.md). Prebuilt releases and the self-update command are planned; the current prototype still requires building from source. The source is a Cargo workspace with separate CLI, capability core, and MCP protocol packages.
 
 Install a current stable Rust toolchain, then run:
 
@@ -14,7 +16,7 @@ cargo check
 cargo build --release
 ```
 
-The executable is `target/release/igris.exe` on Windows and `target/release/igris` on Linux and macOS.
+The executable is `target/release/igris.exe` on Windows and `target/release/igris` on Linux and macOS. Its source package is `crates/igris-cli`.
 
 ## Use as an MCP server
 
@@ -40,7 +42,7 @@ Traversal honors `.gitignore`, `.ignore`, global Git exclusions, and Igris's gen
 
 ## Architecture and status
 
-See [ARCHITECTURE.md](ARCHITECTURE.md) for the module map and contribution rules, and [docs/architecture.md](docs/architecture.md) for the intended system architecture and current implementation gaps.
+See [ARCHITECTURE.md](ARCHITECTURE.md) for the module map and contribution rules, [docs/architecture.md](docs/architecture.md) for the intended system architecture and current implementation gaps, and [docs/evolution.md](docs/evolution.md) for agent-driven local changes and cross-machine synchronization.
 
 Igris does not yet route every local capability of Codex or another harness. The current MCP tools are read-only; writes, command execution, Git operations, persistent indexing, memory, model-profile application, and a background daemon are future work.
 

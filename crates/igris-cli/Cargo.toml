@@ -1,0 +1,16 @@
+[package]
+name = "igris-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Igris command-line entry point"
+
+[[bin]]
+name = "igris"
+path = "src/main.rs"
+
+[dependencies]
+igris-core = { path = "../igris-core" }
+igris-evolution = { path = "../igris-evolution" }
+igris-protocol-mcp = { path = "../igris-protocol-mcp" }

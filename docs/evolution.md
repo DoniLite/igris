@@ -1,0 +1,36 @@
+# Local Igris evolution
+
+Igris can be evolved by coding harnesses through its public source repository. A normal installation uses a verified release and does not need a source checkout. Source is fetched on a machine when its owner enables Igris evolution.
+
+## Source and change ownership
+
+- The public `DoniLite/igris` repository is the upstream source and release authority.
+- Each machine keeps its installed executable, runtime data, and optional source worktrees in separate locations.
+- Shared local changes to Igris are stored in the existing private Igris sync repository as a versioned patch series. The series contains changes to Igris only; it never contains project checkouts or their source code.
+- A patch series records the upstream release it was created from, its ordered patch files, and the resulting change-set identifier.
+
+Harnesses ask Igris to evolve through a documented Igris command or interface. Igris creates an isolated Git worktree from the selected upstream release and applies the shared patch series. An agent edits and commits there. Igris exports the resulting commits as ordered patches into the private sync repository, so other machines can retrieve the same evolution without synchronizing a full Igris source checkout.
+
+## Upstream updates
+
+An update creates a candidate from a verified upstream release, then replays the local patch series onto that candidate with Git's three-way patch application. The active executable and its source are not edited in place.
+
+After the patches apply, Igris builds and checks the candidate. Only a successful candidate can be activated. Igris keeps the previous executable available for rollback and leaves the registry, indexes, and other machine data untouched.
+
+If a patch conflicts or candidate checks fail, Igris records the failed candidate and reports the conflict or check output. The active version remains available. A harness or person resolves the patch in the candidate worktree, exports the corrected patch series, and retries activation.
+
+The installed channel is explicit: `stable` follows upstream releases, while `evolved` follows upstream releases plus the shared patch series. An upstream update never silently discards an evolved installation or changes its channel.
+
+## Trust and review
+
+Upstream releases are verified against their published provenance before use. Private patches are trusted according to the configured private Git remote and its access controls. A locally built candidate must pass the configured checks before activation. Harness access does not grant permission to replace the active executable without this promotion step.
+
+The first evolution commands are:
+
+- `igris evolve export --source PATH --sync-root PATH --base REVISION` previews an ordered, versioned patch set. It requires a clean source checkout with committed changes and a separate private sync checkout. `--apply` writes the set below `igris/evolution/sets/`; the caller then commits and syncs that directory through the private repository.
+- `igris evolve prepare --source PATH --sync-root PATH --set PATH --upstream REVISION --candidate PATH` previews an isolated worktree from the selected upstream revision and replays the patch set. `--apply` creates the candidate. `--build` also runs the locked workspace check and release build.
+- If patch application stops on a conflict, resolve it in the candidate path and run `igris evolve continue --candidate PATH`. Add `--build` to check and build after the replay completes. `igris evolve skip --candidate PATH` skips the current patch; `igris evolve abort --candidate PATH` aborts Git's patch replay and keeps the worktree for inspection. `igris evolve build --candidate PATH` retries the locked check and build after a candidate build failure.
+
+These commands do not activate the resulting binary. The candidate remains isolated from the installed executable, and the user can inspect it before a future promotion command is implemented.
+
+Upstream provenance verification, channel selection, activation/rollback, and automatic synchronization of the private repository are not implemented yet. The source and sync repository paths are explicit command arguments for now; registry-managed paths and first-run setup will be added with the official setup flow.

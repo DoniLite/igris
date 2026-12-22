@@ -1,4 +1,4 @@
-use crate::application::workspace::Workspace;
+use igris_core::application::workspace::Workspace;
 use serde_json::{Value, json};
 use std::io::{self, BufRead, Write};
 use std::path::Path;
