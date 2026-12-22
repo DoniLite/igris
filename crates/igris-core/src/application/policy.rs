@@ -63,6 +63,20 @@ pub fn decide(
     Ok(decision)
 }
 
+/// Decides on every action of one tool call; the strictest decision wins.
+pub fn decide_all(
+    registry: &Registry,
+    dir: &Path,
+    cwd: &str,
+    actions: &[Action<'_>],
+) -> Result<Decision, String> {
+    let decisions = actions
+        .iter()
+        .map(|action| decide(registry, dir, cwd, *action))
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(Decision::strictest(decisions))
+}
+
 fn absolute(cwd: &str, path: &str) -> String {
     let bytes = path.as_bytes();
     let has_drive = bytes.len() >= 3
@@ -173,6 +187,23 @@ ask = ["git push*"]
         )
         .expect("decision");
         assert!(matches!(decision, Decision::Ask(_)), "{decision:?}");
+    }
+
+    #[test]
+    fn one_denied_action_denies_the_whole_tool_call() {
+        let dir = TempDir::new("all");
+        dir.write("Gurren.toml", GURREN);
+        let decision = decide_all(
+            &registry(),
+            &dir.0,
+            "C:/Projects/Gurren/app",
+            &[
+                Action::Write("src/main.rs"),
+                Action::Write("C:/Projects/OBAAS/api/main.rs"),
+            ],
+        )
+        .expect("decision");
+        assert!(matches!(decision, Decision::Deny(_)), "{decision:?}");
     }
 
     #[test]

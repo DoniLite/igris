@@ -31,6 +31,14 @@ pub fn load(path: &Path) -> Result<Registry, String> {
     Ok(registry)
 }
 
+/// Loads the registry, or returns `None` when the file does not exist.
+pub fn load_if_exists(path: &Path) -> Result<Option<Registry>, String> {
+    if !path.exists() {
+        return Ok(None);
+    }
+    load(path).map(Some)
+}
+
 pub fn init_template() -> String {
     let machine_id = std::env::var("COMPUTERNAME")
         .or_else(|_| std::env::var("HOSTNAME"))
@@ -82,4 +90,35 @@ revision = "main"
 
 pub fn create(path: &Path) -> Result<(), String> {
     registry_file::write_new(path, &init_template())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_missing_registry_is_not_an_error() {
+        let path =
+            std::env::temp_dir().join(format!("igris-no-registry-{}.toml", std::process::id()));
+        assert!(load_if_exists(&path).expect("no error").is_none());
+    }
+
+    #[test]
+    fn an_existing_registry_is_loaded() {
+        let path = std::env::temp_dir().join(format!("igris-registry-{}.toml", std::process::id()));
+        std::fs::write(&path, init_template()).expect("write registry");
+        let loaded = load_if_exists(&path);
+        let _ = std::fs::remove_file(&path);
+        assert!(loaded.expect("valid").is_some());
+    }
+
+    #[test]
+    fn a_malformed_registry_is_still_an_error() {
+        let path =
+            std::env::temp_dir().join(format!("igris-bad-registry-{}.toml", std::process::id()));
+        std::fs::write(&path, "schema_version = 99\n").expect("write registry");
+        let loaded = load_if_exists(&path);
+        let _ = std::fs::remove_file(&path);
+        assert!(loaded.is_err());
+    }
 }

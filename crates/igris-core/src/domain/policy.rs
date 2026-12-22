@@ -50,6 +50,23 @@ pub enum Decision {
     Deny(String),
 }
 
+impl Decision {
+    /// Combines decisions on several actions of one tool call: any denial
+    /// wins, then any request for confirmation.
+    pub fn strictest(decisions: impl IntoIterator<Item = Decision>) -> Decision {
+        let mut result = Decision::NoObjection;
+        for decision in decisions {
+            match (&result, &decision) {
+                (Decision::Deny(_), _) => {}
+                (_, Decision::Deny(_)) => result = decision,
+                (Decision::NoObjection, Decision::Ask(_)) => result = decision,
+                _ => {}
+            }
+        }
+        result
+    }
+}
+
 /// A validated policy with compiled matchers.
 #[derive(Debug)]
 pub struct Policy {
@@ -306,6 +323,20 @@ mod tests {
             panic!("expected a denial");
         };
         assert!(reason.contains("C:/Projects/OBAAS/**"), "{reason}");
+    }
+
+    #[test]
+    fn the_strictest_decision_wins() {
+        let combined = Decision::strictest([
+            Decision::NoObjection,
+            Decision::Ask("confirm".into()),
+            Decision::Deny("denied".into()),
+        ]);
+        assert_eq!(combined, Decision::Deny("denied".into()));
+        let combined =
+            Decision::strictest([Decision::NoObjection, Decision::Ask("confirm".into())]);
+        assert_eq!(combined, Decision::Ask("confirm".into()));
+        assert_eq!(Decision::strictest([]), Decision::NoObjection);
     }
 
     #[test]

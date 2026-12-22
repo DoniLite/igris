@@ -173,6 +173,7 @@ dependencies = [
  "igris-core",
  "igris-evolution",
  "igris-integration-claude",
+ "igris-protocol-hooks",
  "igris-protocol-mcp",
 ]
 
@@ -202,6 +203,14 @@ version = "0.1.0"
 dependencies = [
  "igris-core",
  "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "igris-protocol-hooks"
+version = "0.1.0"
+dependencies = [
+ "igris-core",
  "serde_json",
 ]
 

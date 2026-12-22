@@ -15,3 +15,4 @@ igris-core = { path = "../igris-core" }
 igris-evolution = { path = "../igris-evolution" }
 igris-protocol-mcp = { path = "../igris-protocol-mcp" }
 igris-integration-claude = { path = "../../integrations/claude-code" }
+igris-protocol-hooks = { path = "../igris-protocol-hooks" }

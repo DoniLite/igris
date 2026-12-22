@@ -1,0 +1,386 @@
+//! Translates harness pre-tool hook payloads into Igris actions, and Igris
+//! decisions back into each harness's hook response.
+//!
+//! Unknown tools produce no action: Igris has no opinion on them. A harness
+//! whose hooks cannot ask for confirmation receives a block for `Ask`, which
+//! only ever tightens what the harness would do.
+
+use igris_core::domain::policy::{Action, Decision};
+use serde_json::Value;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Harness {
+    ClaudeCode,
+    Codex,
+    Hermes,
+}
+
+impl Harness {
+    pub fn parse(name: &str) -> Result<Self, String> {
+        match name {
+            "claude-code" => Ok(Harness::ClaudeCode),
+            "codex" => Ok(Harness::Codex),
+            "hermes" => Ok(Harness::Hermes),
+            _ => Err(format!(
+                "unsupported harness `{name}`; supported: claude-code, codex, hermes"
+            )),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ToolAction {
+    Read(String),
+    Write(String),
+    Command(String),
+}
+
+impl ToolAction {
+    pub fn as_action(&self) -> Action<'_> {
+        match self {
+            ToolAction::Read(path) => Action::Read(path),
+            ToolAction::Write(path) => Action::Write(path),
+            ToolAction::Command(command) => Action::Command(command),
+        }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct Request {
+    pub cwd: String,
+    pub actions: Vec<ToolAction>,
+}
+
+/// Parses a pre-tool hook payload: `cwd`, `tool_name` and `tool_input`,
+/// common to the three supported harnesses.
+pub fn parse(harness: Harness, input: &str) -> Result<Request, String> {
+    let payload: Value =
+        serde_json::from_str(input).map_err(|error| format!("invalid hook payload: {error}"))?;
+    let cwd = payload
+        .get("cwd")
+        .and_then(Value::as_str)
+        .filter(|cwd| !cwd.is_empty())
+        .ok_or("hook payload has no `cwd`")?
+        .to_owned();
+    let tool = payload
+        .get("tool_name")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let input = payload.get("tool_input").cloned().unwrap_or(Value::Null);
+    let actions = match kind(harness, tool) {
+        Kind::Read => path(&input).map(ToolAction::Read).into_iter().collect(),
+        Kind::Write => path(&input).map(ToolAction::Write).into_iter().collect(),
+        Kind::Command => command(&input)
+            .map(ToolAction::Command)
+            .into_iter()
+            .collect(),
+        Kind::Patch => patch_paths(&input)
+            .into_iter()
+            .map(ToolAction::Write)
+            .collect(),
+        Kind::Unknown => Vec::new(),
+    };
+    Ok(Request { cwd, actions })
+}
+
+/// Renders a decision as the harness's hook stdout. `NoObjection` leaves
+/// the harness to its own permission flow.
+pub fn render(harness: Harness, decision: &Decision) -> String {
+    let blocked = |reason: &str| match harness {
+        Harness::Hermes => serde_json::json!({"decision": "block", "reason": reason}),
+        Harness::ClaudeCode | Harness::Codex => pre_tool_use("deny", reason),
+    };
+    match (harness, decision) {
+        (Harness::Hermes, Decision::NoObjection) => "{}".to_owned(),
+        (_, Decision::NoObjection) => String::new(),
+        (_, Decision::Deny(reason)) => blocked(reason).to_string(),
+        (Harness::ClaudeCode, Decision::Ask(reason)) => pre_tool_use("ask", reason).to_string(),
+        (_, Decision::Ask(reason)) => blocked(&format!(
+            "{reason}; this harness's hooks cannot ask for confirmation, so Igris blocks the call: \
+             run it yourself or change the policy"
+        ))
+        .to_string(),
+    }
+}
+
+fn pre_tool_use(decision: &str, reason: &str) -> Value {
+    serde_json::json!({"hookSpecificOutput": {
+        "hookEventName": "PreToolUse",
+        "permissionDecision": decision,
+        "permissionDecisionReason": reason,
+    }})
+}
+
+enum Kind {
+    Read,
+    Write,
+    Command,
+    Patch,
+    Unknown,
+}
+
+fn kind(harness: Harness, tool: &str) -> Kind {
+    match (harness, tool) {
+        (Harness::ClaudeCode, "Read" | "Grep" | "Glob") => Kind::Read,
+        (Harness::ClaudeCode, "Edit" | "Write" | "MultiEdit" | "NotebookEdit") => Kind::Write,
+        (Harness::ClaudeCode, "Bash") => Kind::Command,
+        (Harness::Codex, "Bash" | "exec_command" | "shell") => Kind::Command,
+        (Harness::Codex, "apply_patch" | "Edit" | "Write") => Kind::Patch,
+        (Harness::Hermes, "read_file" | "search_files") => Kind::Read,
+        (Harness::Hermes, "write_file" | "patch") => Kind::Write,
+        (Harness::Hermes, "terminal") => Kind::Command,
+        _ => Kind::Unknown,
+    }
+}
+
+fn path(input: &Value) -> Option<String> {
+    ["file_path", "notebook_path", "path"]
+        .iter()
+        .find_map(|key| input.get(key).and_then(Value::as_str))
+        .filter(|path| !path.is_empty())
+        .map(str::to_owned)
+}
+
+fn command(input: &Value) -> Option<String> {
+    match input.get("command")? {
+        Value::String(text) => Some(text.clone()),
+        Value::Array(items) => {
+            let words: Vec<&str> = items.iter().filter_map(Value::as_str).collect();
+            // `bash -lc "<script>"` and similar wrappers: check the script.
+            match words.as_slice() {
+                [shell, flag, script]
+                    if matches!(*shell, "bash" | "sh" | "zsh") && matches!(*flag, "-c" | "-lc") =>
+                {
+                    Some((*script).to_owned())
+                }
+                _ => Some(words.join(" ")),
+            }
+        }
+        _ => None,
+    }
+}
+
+/// Collects the files an `apply_patch` call touches from any string field.
+fn patch_paths(input: &Value) -> Vec<String> {
+    const MARKERS: [&str; 4] = [
+        "*** Add File: ",
+        "*** Update File: ",
+        "*** Delete File: ",
+        "*** Move to: ",
+    ];
+    let mut texts = Vec::new();
+    collect_strings(input, &mut texts);
+    let mut paths: Vec<String> = Vec::new();
+    for text in texts {
+        for line in text.lines() {
+            if let Some(path) = MARKERS.iter().find_map(|marker| line.strip_prefix(marker)) {
+                let path = path.trim().to_owned();
+                if !path.is_empty() && !paths.contains(&path) {
+                    paths.push(path);
+                }
+            }
+        }
+    }
+    if let Some(path) = path(input)
+        && !paths.contains(&path)
+    {
+        paths.push(path);
+    }
+    paths
+}
+
+fn collect_strings<'a>(value: &'a Value, out: &mut Vec<&'a str>) {
+    match value {
+        Value::String(text) => out.push(text),
+        Value::Array(items) => items.iter().for_each(|item| collect_strings(item, out)),
+        Value::Object(map) => map.values().for_each(|item| collect_strings(item, out)),
+        _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn actions(harness: Harness, tool: &str, input: Value) -> Vec<ToolAction> {
+        let payload =
+            json!({"cwd": "C:/Projects/Gurren/app", "tool_name": tool, "tool_input": input});
+        parse(harness, &payload.to_string())
+            .expect("payload parses")
+            .actions
+    }
+
+    fn read(path: &str) -> ToolAction {
+        ToolAction::Read(path.to_owned())
+    }
+
+    fn write(path: &str) -> ToolAction {
+        ToolAction::Write(path.to_owned())
+    }
+
+    fn command(text: &str) -> ToolAction {
+        ToolAction::Command(text.to_owned())
+    }
+
+    #[test]
+    fn the_working_directory_is_taken_from_the_payload() {
+        let payload = json!({"cwd": "C:/w", "tool_name": "Bash", "tool_input": {"command": "ls"}});
+        let request = parse(Harness::ClaudeCode, &payload.to_string()).expect("parses");
+        assert_eq!(request.cwd, "C:/w");
+    }
+
+    #[test]
+    fn a_payload_without_a_working_directory_is_an_error() {
+        let payload = json!({"tool_name": "Bash", "tool_input": {"command": "ls"}});
+        assert!(parse(Harness::ClaudeCode, &payload.to_string()).is_err());
+        assert!(parse(Harness::ClaudeCode, "not json").is_err());
+    }
+
+    #[test]
+    fn claude_code_file_tools_map_to_reads_and_writes() {
+        let h = Harness::ClaudeCode;
+        assert_eq!(
+            actions(h, "Read", json!({"file_path": "a.rs"})),
+            vec![read("a.rs")]
+        );
+        assert_eq!(
+            actions(h, "Edit", json!({"file_path": "a.rs"})),
+            vec![write("a.rs")]
+        );
+        assert_eq!(
+            actions(h, "Write", json!({"file_path": "b.rs"})),
+            vec![write("b.rs")]
+        );
+        assert_eq!(
+            actions(h, "NotebookEdit", json!({"notebook_path": "n.ipynb"})),
+            vec![write("n.ipynb")]
+        );
+        assert_eq!(
+            actions(h, "Grep", json!({"pattern": "x", "path": "src"})),
+            vec![read("src")]
+        );
+        assert!(actions(h, "Grep", json!({"pattern": "x"})).is_empty());
+    }
+
+    #[test]
+    fn claude_code_bash_maps_to_a_command() {
+        assert_eq!(
+            actions(Harness::ClaudeCode, "Bash", json!({"command": "git push"})),
+            vec![command("git push")]
+        );
+    }
+
+    #[test]
+    fn an_unknown_tool_produces_no_action() {
+        assert!(actions(Harness::ClaudeCode, "WebFetch", json!({"url": "https://x"})).is_empty());
+    }
+
+    #[test]
+    fn codex_shell_commands_are_read_from_a_string_or_an_argument_list() {
+        assert_eq!(
+            actions(Harness::Codex, "Bash", json!({"command": "git push"})),
+            vec![command("git push")]
+        );
+        assert_eq!(
+            actions(
+                Harness::Codex,
+                "exec_command",
+                json!({"command": ["bash", "-lc", "git push origin"]})
+            ),
+            vec![command("git push origin")]
+        );
+        assert_eq!(
+            actions(
+                Harness::Codex,
+                "Bash",
+                json!({"command": ["git", "status"]})
+            ),
+            vec![command("git status")]
+        );
+    }
+
+    #[test]
+    fn codex_patches_name_every_file_they_touch() {
+        let patch = "*** Begin Patch\n*** Update File: src/a.rs\n@@\n-x\n+y\n*** Add File: src/b.rs\n+z\n*** Delete File: old.rs\n*** Update File: c.rs\n*** Move to: d.rs\n*** End Patch\n";
+        assert_eq!(
+            actions(Harness::Codex, "apply_patch", json!({"input": patch})),
+            vec![
+                write("src/a.rs"),
+                write("src/b.rs"),
+                write("old.rs"),
+                write("c.rs"),
+                write("d.rs")
+            ]
+        );
+    }
+
+    #[test]
+    fn hermes_tools_map_to_actions() {
+        let h = Harness::Hermes;
+        assert_eq!(
+            actions(h, "terminal", json!({"command": "git push"})),
+            vec![command("git push")]
+        );
+        assert_eq!(
+            actions(h, "write_file", json!({"path": "a.rs"})),
+            vec![write("a.rs")]
+        );
+        assert_eq!(
+            actions(h, "patch", json!({"path": "a.rs"})),
+            vec![write("a.rs")]
+        );
+        assert_eq!(
+            actions(h, "read_file", json!({"path": "a.rs"})),
+            vec![read("a.rs")]
+        );
+    }
+
+    fn json_of(stdout: &str) -> Value {
+        serde_json::from_str(stdout).expect("stdout is JSON")
+    }
+
+    #[test]
+    fn claude_code_receives_deny_and_ask_decisions() {
+        let denied = render(Harness::ClaudeCode, &Decision::Deny("no".into()));
+        let value = json_of(&denied);
+        assert_eq!(value["hookSpecificOutput"]["hookEventName"], "PreToolUse");
+        assert_eq!(value["hookSpecificOutput"]["permissionDecision"], "deny");
+        assert_eq!(
+            value["hookSpecificOutput"]["permissionDecisionReason"],
+            "no"
+        );
+        let asked = render(Harness::ClaudeCode, &Decision::Ask("confirm".into()));
+        assert_eq!(
+            json_of(&asked)["hookSpecificOutput"]["permissionDecision"],
+            "ask"
+        );
+    }
+
+    #[test]
+    fn no_objection_lets_claude_code_follow_its_own_permissions() {
+        assert_eq!(render(Harness::ClaudeCode, &Decision::NoObjection), "");
+    }
+
+    #[test]
+    fn codex_cannot_ask_so_a_confirmation_becomes_a_denial() {
+        let asked = render(Harness::Codex, &Decision::Ask("confirm".into()));
+        let value = json_of(&asked);
+        assert_eq!(value["hookSpecificOutput"]["permissionDecision"], "deny");
+        let reason = value["hookSpecificOutput"]["permissionDecisionReason"]
+            .as_str()
+            .unwrap();
+        assert!(reason.contains("confirm"), "{reason}");
+    }
+
+    #[test]
+    fn hermes_receives_a_block_or_an_empty_object() {
+        let denied = render(Harness::Hermes, &Decision::Deny("no".into()));
+        assert_eq!(json_of(&denied)["decision"], "block");
+        assert_eq!(json_of(&denied)["reason"], "no");
+        let asked = render(Harness::Hermes, &Decision::Ask("confirm".into()));
+        assert_eq!(json_of(&asked)["decision"], "block");
+        let allowed = render(Harness::Hermes, &Decision::NoObjection);
+        assert_eq!(allowed, "{}");
+    }
+}

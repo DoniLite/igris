@@ -69,6 +69,42 @@ Igris records the rules it added under `state/claude-code/<project id>.json` nex
 
 Bash rules are pattern matches, not a security boundary: a command can be written in forms a pattern does not catch. Path deny rules and the harness sandbox carry the guarantee.
 
+### Pre-tool hook
+
+`igris hook pre-tool-use --harness <claude-code|codex|hermes>` reads a hook payload on stdin, resolves the context from its `cwd` through the registry, and prints the harness's hook response. It adds a dynamic decision on top of the static rules; the static rules remain the guarantee.
+
+- Deny becomes a block in every harness. Ask becomes a confirmation prompt in Claude Code; Codex and Hermes hooks cannot ask, so Igris blocks the call and says why.
+- No objection prints nothing (Claude Code, Codex) or `{}` (Hermes): the harness follows its own permissions. Unknown tools get no objection.
+- Without a registry, or outside registered projects, Igris has no objection. An invalid payload or policy exits with status 1, so the harness's own failure setting decides.
+
+Register the hook with each harness's documented hook configuration, with the installed executable path:
+
+Claude Code, in `~/.claude/settings.json` (global, since the context comes from `cwd`):
+
+```json
+{
+  "hooks": {
+    "PreToolUse": [
+      { "matcher": "Read|Grep|Glob|Edit|Write|MultiEdit|NotebookEdit|Bash",
+        "hooks": [{ "type": "command", "command": "C:/path/to/igris.exe", "args": ["hook", "pre-tool-use", "--harness", "claude-code"] }] }
+    ]
+  }
+}
+```
+
+Hermes Agent, in `~/.hermes/config.yaml`. `fail_closed: true` makes an Igris failure block the call; Hermes has no path read denial, so this hook is its main control:
+
+```yaml
+hooks:
+  pre_tool_call:
+    - matcher: "terminal|write_file|patch|read_file|search_files"
+      command: "C:/path/to/igris.exe hook pre-tool-use --harness hermes"
+      timeout: 10
+      fail_closed: true
+```
+
+Codex reads `PreToolUse` hooks from `hooks.json` or `[hooks]` in `config.toml`; its errors fail open. Check the handler fields against the current Codex hooks documentation before registering, since the field details above were not verified verbatim.
+
 ## Control capability matrix
 
 What each harness can enforce through its documented configuration, verified against official documentation on 2026-12-22. "Not documented" means Igris must not rely on it. Igris reports a policy rule a harness cannot express instead of claiming it is enforced.
