@@ -25,7 +25,11 @@ pub(super) fn run(command: &str, args: &[String]) -> Result<(), String> {
                 std::sync::Arc::new(move || super::doctor::report(&doctor_args));
             lifecycle::run(&registry_path, port, &clock::now(), Some(doctor))
         }
-        "start" => start(&paths, &registry_path),
+        "start" => {
+            let exe = std::env::current_exe()
+                .map_err(|error| format!("cannot find the igris executable: {error}"))?;
+            start(&exe, &paths, &registry_path)
+        }
         "stop" => {
             if lifecycle::stop(&paths)? {
                 println!("daemon stopped");
@@ -53,9 +57,13 @@ pub(super) fn run(command: &str, args: &[String]) -> Result<(), String> {
     }
 }
 
-/// Starts `igris daemon run` detached from this terminal and waits until it
+/// Starts `exe daemon run` detached from this terminal and waits until it
 /// answers.
-fn start(paths: &Paths, registry_path: &std::path::Path) -> Result<(), String> {
+pub(super) fn start(
+    exe: &std::path::Path,
+    paths: &Paths,
+    registry_path: &std::path::Path,
+) -> Result<(), String> {
     if let Status::Running(info) = lifecycle::status(paths)? {
         println!(
             "already running: pid {}, http://127.0.0.1:{}",
@@ -63,8 +71,6 @@ fn start(paths: &Paths, registry_path: &std::path::Path) -> Result<(), String> {
         );
         return Ok(());
     }
-    let exe = std::env::current_exe()
-        .map_err(|error| format!("cannot find the igris executable: {error}"))?;
     let mut command = Command::new(exe);
     command
         .args(["daemon", "run", "--path"])

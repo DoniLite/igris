@@ -2,7 +2,9 @@ use igris_core::application::registry;
 use igris_integration_shared::doctor::{self, Severity};
 
 use super::policy::{ADAPTERS, locations};
-use super::{option_value, setup};
+use super::{autostart, option_value, setup};
+use igris_daemon::lifecycle::{self, Status};
+use igris_daemon::runtime::Paths;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
@@ -23,7 +25,9 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
     let mut current = None;
     for finding in &findings {
         if current != Some(&finding.project) {
-            if setup::HARNESSES.contains(&finding.project.as_str()) {
+            if finding.project == autostart::TARGET {
+                println!("daemon");
+            } else if setup::HARNESSES.contains(&finding.project.as_str()) {
                 println!("setup {}", finding.project);
             } else {
                 println!("project {}", finding.project);
@@ -55,6 +59,7 @@ fn findings(args: &[String]) -> Result<(PathBuf, Vec<doctor::Finding>), String> 
     let registry = registry::load(&registry_path)?;
     let mut findings = doctor::check(&ADAPTERS, &registry, &policies_dir, &state_dir);
     findings.extend(setup_findings(args, &state_dir)?);
+    findings.extend(daemon_findings(args, &registry_path, &state_dir)?);
     Ok((registry_path, findings))
 }
 
@@ -94,16 +99,71 @@ pub(super) fn report(args: &[String]) -> Result<Value, String> {
     }))
 }
 
-/// Setup checks for each harness found, or set up by Igris before. With
-/// `--home`, harness CLIs are not run: they read the real configuration.
-fn setup_findings(args: &[String], state_dir: &Path) -> Result<Vec<doctor::Finding>, String> {
-    let home = option_value(args, "--home").map(PathBuf::from);
+/// Whether the daemon runs the CLI's version, and whether its start at
+/// logon, once set up, still holds.
+fn daemon_findings(
+    args: &[String],
+    registry_path: &Path,
+    state_dir: &Path,
+) -> Result<Vec<doctor::Finding>, String> {
+    let finding = |severity, message: String| doctor::Finding {
+        severity,
+        project: autostart::TARGET.to_owned(),
+        harness: None,
+        message,
+    };
+    let version = env!("CARGO_PKG_VERSION");
+    let paths = Paths::for_registry(registry_path)?;
+    let mut findings = vec![match lifecycle::status(&paths)? {
+        Status::Running(info) if info.version == version => finding(
+            Severity::Ok,
+            format!("running {version} (pid {}, port {})", info.pid, info.port),
+        ),
+        Status::Running(info) => finding(
+            Severity::Problem,
+            format!(
+                "running {} while the CLI is {version}; restart it with `igris daemon stop` then `igris daemon start`",
+                info.version
+            ),
+        ),
+        Status::Stale(info) => finding(
+            Severity::Notice,
+            format!(
+                "not running (pid {} left its runtime file); `igris daemon start` starts it",
+                info.pid
+            ),
+        ),
+        Status::NotRunning => finding(
+            Severity::Notice,
+            "not running; `igris daemon start` starts it".to_owned(),
+        ),
+    }];
+    if state_dir.join("setup").join(autostart::TARGET).exists() {
+        let home = option_value(args, "--home").map(PathBuf::from);
+        let exe = executable(args)?;
+        let daemon_setup = setup::daemon_setup(&exe, registry_path, home.as_deref())?;
+        let run = setup::cli_runner();
+        let runner: Option<igris_integration_shared::setup::Runner<'_>> =
+            if home.is_none() { Some(&run) } else { None };
+        findings.extend(doctor::check_setup(&daemon_setup, state_dir, runner));
+    }
+    Ok(findings)
+}
+
+fn executable(args: &[String]) -> Result<String, String> {
     let exe = match option_value(args, "--exe") {
         Some(path) => PathBuf::from(path),
         None => std::env::current_exe()
             .map_err(|error| format!("cannot find the igris executable: {error}"))?,
     };
-    let exe = exe.display().to_string().replace('\\', "/");
+    Ok(exe.display().to_string().replace('\\', "/"))
+}
+
+/// Setup checks for each harness found, or set up by Igris before. With
+/// `--home`, harness CLIs are not run: they read the real configuration.
+fn setup_findings(args: &[String], state_dir: &Path) -> Result<Vec<doctor::Finding>, String> {
+    let home = option_value(args, "--home").map(PathBuf::from);
+    let exe = executable(args)?;
     let run = setup::cli_runner();
     let mut findings = Vec::new();
     for harness in setup::HARNESSES {

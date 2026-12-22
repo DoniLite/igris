@@ -8,14 +8,23 @@ use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use super::{option_value, policy::locations};
+use super::{autostart, option_value, policy::locations};
 
 pub(super) const HARNESSES: [&str; 4] = ["claude-code", "codex", "opencode", "hermes"];
+/// Everything `igris setup` sets up: the harnesses, then the daemon's
+/// start at logon.
+pub(super) const TARGETS: [&str; 5] = [
+    "claude-code",
+    "codex",
+    "opencode",
+    "hermes",
+    autostart::TARGET,
+];
 
 pub(super) fn run(args: &[String]) -> Result<(), String> {
     let apply = args.iter().any(|arg| arg == "--apply");
     let remove = args.iter().any(|arg| arg == "--remove");
-    let (_, _, state_dir) = locations(args)?;
+    let (registry_path, _, state_dir) = locations(args)?;
     let exe = match option_value(args, "--exe") {
         Some(path) => PathBuf::from(path),
         None => env::current_exe()
@@ -28,11 +37,25 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
     let harnesses = if explicit {
         chosen
     } else {
-        HARNESSES.map(str::to_owned).to_vec()
+        TARGETS.map(str::to_owned).to_vec()
     };
 
     let mut failed = false;
     for harness in &harnesses {
+        if harness == autostart::TARGET {
+            let setup = daemon_setup(&exe, &registry_path, home_option.as_deref())?;
+            println!("== {} (start at logon)", autostart::TARGET);
+            let registrations = if home_option.is_some() {
+                Registrations::Shown
+            } else {
+                Registrations::Run
+            };
+            if let Err(error) = report(&setup, &state_dir, apply, remove, registrations) {
+                println!("   error: {error}");
+                failed = true;
+            }
+            continue;
+        }
         let dir = harness_dir(harness, home_option.as_deref(), &|name| env::var(name).ok())?;
         println!("== {harness} ({})", dir.display());
         if !explicit && !dir.exists() {
@@ -64,11 +87,11 @@ fn chosen_harnesses(args: &[String]) -> Result<Vec<String>, String> {
     let mut chosen = Vec::new();
     for pair in args.windows(2) {
         if pair[0] == "--harness" {
-            if !HARNESSES.contains(&pair[1].as_str()) {
+            if !TARGETS.contains(&pair[1].as_str()) {
                 return Err(format!(
                     "unsupported harness `{}`; supported: {}",
                     pair[1],
-                    HARNESSES.join(", ")
+                    TARGETS.join(", ")
                 ));
             }
             chosen.push(pair[1].clone());
@@ -110,6 +133,31 @@ pub(super) fn harness_dir(
     })
 }
 
+/// Starting the daemon at logon on this system. `home` replaces the user's
+/// home, for disposable setups.
+pub(super) fn daemon_setup(
+    exe: &str,
+    registry_path: &Path,
+    home: Option<&Path>,
+) -> Result<Setup, String> {
+    let home = match home {
+        Some(home) => home.to_path_buf(),
+        None => env::var_os("USERPROFILE")
+            .or_else(|| env::var_os("HOME"))
+            .map(PathBuf::from)
+            .ok_or("cannot find the home directory; pass --home DIR")?,
+    };
+    let registry = std::path::absolute(registry_path)
+        .map_err(|error| format!("cannot resolve {}: {error}", registry_path.display()))?;
+    let registry = registry.display().to_string().replace('\\', "/");
+    Ok(autostart::setup(
+        autostart::current_os(),
+        exe,
+        &registry,
+        &home,
+    ))
+}
+
 pub(super) fn harness_setup(harness: &str, exe: &str, dir: &Path) -> Setup {
     match harness {
         "claude-code" => igris_integration_claude::setup(exe, dir),
@@ -136,6 +184,10 @@ fn report(
     registrations: Registrations,
 ) -> Result<(), String> {
     let files = setup::prepare(setup, state_dir, remove)?;
+    // Taking out: unregister first, while the files it names still exist.
+    if remove {
+        report_registrations(setup, state_dir, apply, remove, registrations)?;
+    }
     for file in &files {
         let plan = &file.plan;
         if plan.changes_nothing() {
@@ -156,7 +208,9 @@ fn report(
             setup::write(file)?;
         }
     }
-    report_registrations(setup, state_dir, apply, remove, registrations)?;
+    if !remove {
+        report_registrations(setup, state_dir, apply, remove, registrations)?;
+    }
     if !remove {
         for step in &setup.manual {
             println!("   to do by hand: {}", step.replace('\n', "\n     "));
@@ -248,7 +302,12 @@ fn run_program(
         .args(args)
         .output()
         .map_err(|error| format!("cannot run {}: {error}", executable.display()))?;
-    if !output.status.success() && args.get(1).is_some_and(|word| word != "get") {
+    // A failing check only means the entry is absent: nothing to print.
+    let check = args
+        .iter()
+        .take(2)
+        .any(|word| ["get", "query", "is-enabled"].contains(&word.as_str()));
+    if !output.status.success() && !check {
         let stderr = String::from_utf8_lossy(&output.stderr);
         println!("     {program}: {}", stderr.trim());
     }
