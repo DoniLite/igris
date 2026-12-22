@@ -610,6 +610,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "igris-core",
+ "libc",
  "rcgen",
  "rustls",
  "serde",
@@ -618,6 +619,7 @@ dependencies = [
  "tokio",
  "tokio-rustls",
  "tower",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -643,6 +645,7 @@ dependencies = [
 name = "igris-hermes"
 version = "0.1.0"
 dependencies = [
+ "igris-core",
  "igris-harness",
 ]
 

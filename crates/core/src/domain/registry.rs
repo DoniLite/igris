@@ -26,6 +26,21 @@ pub struct Registry {
     pub node: Option<NodeConfig>,
     #[serde(default)]
     pub peers: Vec<Peer>,
+    /// The owner's settings per task executor, by harness id.
+    #[serde(default)]
+    pub executors: BTreeMap<String, ExecutorConfig>,
+}
+
+/// What the owner adds to a harness's task runs. These arguments may skip
+/// approvals or widen a sandbox; only the owner sets them, never a request.
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ExecutorConfig {
+    #[serde(default)]
+    pub args: Vec<String>,
+    /// Seconds before a task is ended; the default is two hours.
+    #[serde(default)]
+    pub time_limit: Option<u64>,
 }
 
 /// The local daemon. Without a port, the system picks a free one.

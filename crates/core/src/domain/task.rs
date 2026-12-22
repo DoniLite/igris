@@ -1,0 +1,292 @@
+//! Tasks: units of work an Igris node runs or observes. This module holds
+//! the model and the description of an executor; running belongs to the
+//! daemon.
+
+use crate::domain::session::session_id;
+use serde::{Deserialize, Serialize};
+
+pub const TITLE_LIMIT: usize = 120;
+/// Instruction size accepted for one task.
+pub const INSTRUCTION_LIMIT: usize = 64 * 1024;
+/// Default time limit of a launched task, in seconds.
+pub const DEFAULT_TIME_LIMIT: u64 = 2 * 60 * 60;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TaskStatus {
+    Queued,
+    Running,
+    Stopping,
+    Succeeded,
+    Failed,
+    Cancelled,
+}
+
+impl TaskStatus {
+    pub fn finished(self) -> bool {
+        matches!(
+            self,
+            TaskStatus::Succeeded | TaskStatus::Failed | TaskStatus::Cancelled
+        )
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TaskKind {
+    /// Igris started the harness process.
+    Launched,
+    /// A harness session started by hand, seen through its hooks.
+    Observed,
+}
+
+/// One task as the owner node records it. The instruction is not part of
+/// it: it stays in the running process's input, out of any record.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Task {
+    pub id: String,
+    pub kind: TaskKind,
+    pub harness: String,
+    pub project: String,
+    pub organization: String,
+    pub title: String,
+    #[serde(default)]
+    pub protected: bool,
+    /// Who asked for it: a session id, `cli`, or a peer node.
+    pub created_by: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    pub status: TaskStatus,
+    pub created: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended: Option<String>,
+    /// The final message the harness gave, bounded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit_code: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+/// A task id: `t-<YYYYMMDD-HHMMSS>-<harness>-<4 hex>`.
+pub fn task_id(timestamp: &str, harness: &str, random: u16) -> String {
+    format!("t-{}", session_id(timestamp, harness, random))
+}
+
+/// Checks what a requester gives for a new task.
+pub fn validate_request(title: &str, instruction: &str) -> Result<(), String> {
+    let title = title.trim();
+    if title.is_empty() || title.chars().count() > TITLE_LIMIT {
+        return Err(format!("a task title is 1 to {TITLE_LIMIT} characters"));
+    }
+    if instruction.trim().is_empty() {
+        return Err("a task needs an instruction".to_owned());
+    }
+    if instruction.len() > INSTRUCTION_LIMIT {
+        return Err(format!(
+            "the instruction exceeds {} KB",
+            INSTRUCTION_LIMIT / 1024
+        ));
+    }
+    Ok(())
+}
+
+/// How a harness runs one task without a person at the keyboard.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Executor {
+    pub harness: String,
+    pub program: String,
+    /// Arguments; `{result_file}` is replaced by a file the harness writes
+    /// its final message to, `{workdir}` by the folder the task runs in.
+    pub args: Vec<String>,
+    pub input: Input,
+    pub output: Output,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Input {
+    /// The instruction is written to standard input.
+    Stdin,
+    /// The instruction is the last argument.
+    LastArgument,
+}
+
+/// How the final message is found in what the harness prints.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Output {
+    /// The `{result_file}` the harness writes.
+    ResultFile,
+    /// The `result` field of the last JSON line with `"type": "result"`.
+    ResultEvent,
+    /// The last non-empty lines of plain output.
+    Text,
+}
+
+impl Executor {
+    /// The argument list with the owner's extra arguments placed before the
+    /// instruction and placeholders filled.
+    pub fn command_line(
+        &self,
+        extra: &[String],
+        result_file: &str,
+        workdir: &str,
+        instruction: &str,
+    ) -> Vec<String> {
+        let mut args: Vec<String> = extra.to_vec();
+        args.extend(self.args.iter().map(|arg| {
+            arg.replace("{result_file}", result_file)
+                .replace("{workdir}", workdir)
+        }));
+        if self.input == Input::LastArgument {
+            args.push(instruction.to_owned());
+        }
+        args
+    }
+}
+
+/// Finds the final message in a harness's output.
+pub fn final_message(
+    output: Output,
+    printed: &[String],
+    result_file: Option<&str>,
+) -> Option<String> {
+    let message = match output {
+        Output::ResultFile => result_file.map(str::to_owned),
+        Output::ResultEvent => printed.iter().rev().find_map(|line| {
+            let value: serde_json::Value = serde_json::from_str(line).ok()?;
+            (value["type"] == "result")
+                .then(|| value["result"].as_str().map(str::to_owned))
+                .flatten()
+        }),
+        Output::Text => {
+            let lines: Vec<&String> = printed
+                .iter()
+                .rev()
+                .filter(|line| !line.trim().is_empty())
+                .take(20)
+                .collect();
+            (!lines.is_empty()).then(|| {
+                lines
+                    .into_iter()
+                    .rev()
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            })
+        }
+    }?;
+    let message = message.trim();
+    (!message.is_empty()).then(|| bounded(message, 8 * 1024))
+}
+
+fn bounded(text: &str, limit: usize) -> String {
+    if text.len() <= limit {
+        return text.to_owned();
+    }
+    let mut end = limit;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}…", &text[..end])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn codex() -> Executor {
+        Executor {
+            harness: "codex".to_owned(),
+            program: "codex".to_owned(),
+            args: vec![
+                "exec".into(),
+                "--json".into(),
+                "-o".into(),
+                "{result_file}".into(),
+                "-".into(),
+            ],
+            input: Input::Stdin,
+            output: Output::ResultFile,
+        }
+    }
+
+    #[test]
+    fn ids_name_the_harness_and_time() {
+        assert_eq!(
+            task_id("2026-12-22T18:30:05Z", "codex", 0x3f2a),
+            "t-20261222-183005-codex-3f2a"
+        );
+    }
+
+    #[test]
+    fn owner_arguments_come_first_and_placeholders_are_filled() {
+        let args = codex().command_line(
+            &["--sandbox".into(), "workspace-write".into()],
+            "R.txt",
+            "W",
+            "do it",
+        );
+        assert_eq!(
+            args,
+            [
+                "--sandbox",
+                "workspace-write",
+                "exec",
+                "--json",
+                "-o",
+                "R.txt",
+                "-"
+            ]
+        );
+        let mut opencode = codex();
+        opencode.args = vec!["run".into()];
+        opencode.input = Input::LastArgument;
+        assert_eq!(
+            opencode.command_line(&[], "", "W", "do it"),
+            ["run", "do it"]
+        );
+        let mut hermes = codex();
+        hermes.args = vec!["chat".into(), "--in".into(), "{workdir}".into()];
+        assert_eq!(
+            hermes.command_line(&[], "", "W", "x"),
+            ["chat", "--in", "W"]
+        );
+    }
+
+    #[test]
+    fn final_messages_are_found_by_output_kind() {
+        let printed = vec![
+            r#"{"type":"system","session_id":"s"}"#.to_owned(),
+            r#"{"type":"result","result":"All done.","session_id":"s"}"#.to_owned(),
+        ];
+        assert_eq!(
+            final_message(Output::ResultEvent, &printed, None).as_deref(),
+            Some("All done.")
+        );
+        assert_eq!(
+            final_message(Output::ResultFile, &[], Some(" Done \n")).as_deref(),
+            Some("Done")
+        );
+        let text = vec!["working".to_owned(), String::new(), "finished".to_owned()];
+        assert_eq!(
+            final_message(Output::Text, &text, None).as_deref(),
+            Some("working\nfinished")
+        );
+        assert_eq!(final_message(Output::ResultEvent, &text, None), None);
+    }
+
+    #[test]
+    fn requests_are_checked() {
+        assert!(validate_request("Fix the build", "Make CI green").is_ok());
+        assert!(validate_request(" ", "x").is_err());
+        assert!(validate_request("t", " ").is_err());
+        assert!(validate_request("t", &"x".repeat(INSTRUCTION_LIMIT + 1)).is_err());
+    }
+}

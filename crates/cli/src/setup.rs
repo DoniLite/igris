@@ -254,7 +254,8 @@ fn run_program(
     path: &OsStr,
     extensions: &str,
 ) -> Result<bool, String> {
-    let executable = find_program(program, path, extensions).ok_or("not found on PATH")?;
+    let executable =
+        igris::adapters::program::find_in(program, path, extensions).ok_or("not found on PATH")?;
     let output = Command::new(&executable)
         .args(args)
         .output()
@@ -271,42 +272,9 @@ fn run_program(
     Ok(output.status.success())
 }
 
-/// The first `program` on `path`, trying each Windows extension too.
-fn find_program(program: &str, path: &OsStr, extensions: &str) -> Option<PathBuf> {
-    let names: Vec<String> = std::iter::once(program.to_owned())
-        .chain(
-            extensions
-                .split(';')
-                .filter(|extension| !extension.is_empty())
-                .map(|extension| format!("{program}{}", extension.to_ascii_lowercase())),
-        )
-        .collect();
-    env::split_paths(path).find_map(|dir| {
-        names
-            .iter()
-            .map(|name| dir.join(name))
-            .find(|candidate| candidate.is_file())
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn programs_are_found_with_windows_extensions() {
-        let dir = std::env::temp_dir().join(format!("igris-find-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(dir.join("bin")).expect("dir");
-        std::fs::write(dir.join("bin/claude.cmd"), "@echo off").expect("cmd");
-        let path = env::join_paths([dir.join("empty"), dir.join("bin")]).expect("path");
-        assert_eq!(
-            find_program("claude", &path, ".EXE;.CMD"),
-            Some(dir.join("bin/claude.cmd"))
-        );
-        assert_eq!(find_program("codex", &path, ".EXE;.CMD"), None);
-        let _ = std::fs::remove_dir_all(&dir);
-    }
 
     #[test]
     fn unknown_harnesses_are_refused() {

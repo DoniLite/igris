@@ -26,5 +26,9 @@ pub(super) fn serve(args: &[String]) -> Result<(), String> {
                 root,
             }
         });
-    mcp::serve_stdio(Server::new(context, harness))
+    let paths = ::daemon::runtime::Paths::for_registry(&registry_path)?;
+    let daemon: ::mcp::Daemon =
+        Box::new(move |method, path, body| ::daemon::lifecycle::call(&paths, method, path, body));
+    let task = env::var("IGRIS_TASK_ID").ok().filter(|id| !id.is_empty());
+    mcp::serve_stdio(Server::new(context, harness).with_daemon(daemon, task))
 }

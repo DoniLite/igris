@@ -1,0 +1,162 @@
+//! `igris task spawn|list|show|cancel`: tasks of this node, through its
+//! daemon.
+
+use ::daemon::lifecycle;
+use ::daemon::runtime::Paths;
+use serde_json::{Value, json};
+use std::io::Read;
+
+use super::{option_value, parse_path};
+
+pub(crate) fn run(command: &str, args: &[String]) -> Result<(), String> {
+    let paths = Paths::for_registry(&parse_path(args)?)?;
+    let as_json = args.iter().any(|arg| arg == "--json");
+    let answer = match command {
+        "spawn" => {
+            let required = |option: &str| {
+                option_value(args, option).ok_or_else(|| format!("task spawn needs {option}"))
+            };
+            let instruction = match (
+                option_value(args, "--instruction"),
+                option_value(args, "--instruction-file"),
+            ) {
+                (Some(text), None) => text,
+                (None, Some(file)) => std::fs::read_to_string(&file)
+                    .map_err(|error| format!("cannot read {file}: {error}"))?,
+                (None, None) => {
+                    let mut text = String::new();
+                    std::io::stdin()
+                        .read_to_string(&mut text)
+                        .map_err(|error| format!("cannot read the instruction: {error}"))?;
+                    text
+                }
+                (Some(_), Some(_)) => {
+                    return Err("give --instruction or --instruction-file, not both".to_owned());
+                }
+            };
+            let mut body = json!({
+                "harness": required("--harness")?,
+                "project": required("--project")?,
+                "title": required("--title")?,
+                "instruction": instruction,
+            });
+            if let Some(base) = option_value(args, "--base") {
+                body["base"] = json!(base);
+            }
+            send(&paths, "POST", "/v1/tasks", Some(&body.to_string()))?
+        }
+        "list" => send(&paths, "GET", "/v1/tasks", None)?,
+        "show" | "cancel" => {
+            let id = args
+                .first()
+                .filter(|id| !id.starts_with("--"))
+                .ok_or_else(|| format!("task {command} needs a task id"))?;
+            let method = if command == "show" { "GET" } else { "DELETE" };
+            send(&paths, method, &format!("/v1/tasks/{id}"), None)?
+        }
+        _ => {
+            return Err(format!(
+                "unknown task command `{command}`; use spawn, list, show, or cancel"
+            ));
+        }
+    };
+    if as_json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&answer).map_err(|error| error.to_string())?
+        );
+        return Ok(());
+    }
+    match command {
+        "list" => {
+            let tasks = answer["tasks"].as_array().cloned().unwrap_or_default();
+            if tasks.is_empty() {
+                println!("no tasks");
+            }
+            for task in tasks {
+                println!("{}", line(&task));
+            }
+        }
+        "show" => print!("{}", details(&answer)),
+        "cancel" => println!("cancellation requested: {}", line(&answer)),
+        _ => println!("started: {}", line(&answer)),
+    }
+    Ok(())
+}
+
+fn send(paths: &Paths, method: &str, path: &str, body: Option<&str>) -> Result<Value, String> {
+    let (status, text) = lifecycle::call(paths, method, path, body)?;
+    let value: Value = serde_json::from_str(&text)
+        .map_err(|error| format!("unexpected daemon answer ({status}): {error}"))?;
+    if (200..300).contains(&status) {
+        Ok(value)
+    } else {
+        Err(value["error"].as_str().unwrap_or(&text).to_owned())
+    }
+}
+
+fn text<'a>(task: &'a Value, field: &str) -> &'a str {
+    task[field].as_str().unwrap_or("-")
+}
+
+fn line(task: &Value) -> String {
+    format!(
+        "{}  {}  {}  {}  {}",
+        text(task, "id"),
+        text(task, "status"),
+        text(task, "harness"),
+        text(task, "project"),
+        text(task, "title")
+    )
+}
+
+fn details(task: &Value) -> String {
+    let mut out = format!("{}\n", line(task));
+    for field in [
+        "organization",
+        "branch",
+        "worktree",
+        "created",
+        "started",
+        "ended",
+        "error",
+    ] {
+        if let Some(value) = task[field].as_str() {
+            out.push_str(&format!("{field}: {value}\n"));
+        }
+    }
+    if let Some(code) = task["exit_code"].as_i64() {
+        out.push_str(&format!("exit code: {code}\n"));
+    }
+    if let Some(result) = task["result"].as_str() {
+        out.push_str(&format!("result:\n{result}\n"));
+    }
+    if let Some(log) = task["log"].as_array().filter(|log| !log.is_empty()) {
+        out.push_str("log:\n");
+        for entry in log.iter().skip(log.len().saturating_sub(20)) {
+            out.push_str(&format!("  {}\n", entry.as_str().unwrap_or("")));
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn details_show_the_outcome_and_the_end_of_the_log() {
+        let log: Vec<String> = (0..30).map(|line| format!("l{line}")).collect();
+        let task = json!({
+            "id": "t-1", "status": "failed", "harness": "codex", "project": "app",
+            "title": "Fix", "branch": "igris/task/t-1", "error": "exited with code 2",
+            "exit_code": 2, "result": "Partly done", "log": log,
+        });
+        let text = details(&task);
+        assert!(text.starts_with("t-1  failed  codex  app  Fix\n"));
+        assert!(text.contains("branch: igris/task/t-1\n"));
+        assert!(text.contains("exit code: 2\n"));
+        assert!(text.contains("result:\nPartly done\n"));
+        assert!(text.contains("  l29\n") && text.contains("  l10\n") && !text.contains("  l9\n"));
+    }
+}

@@ -10,6 +10,7 @@ pub mod merge;
 pub mod setup;
 
 use igris::domain::policy::PolicyRules;
+use igris::domain::task::Executor;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 
@@ -27,6 +28,9 @@ pub struct Harness {
     /// How policies are rendered into project configuration, when the
     /// harness has such a file.
     pub adapter: Option<Adapter>,
+    /// How Igris launches the harness for a task, without a person at the
+    /// keyboard.
+    pub executor: Option<fn() -> Executor>,
 }
 
 impl Harness {

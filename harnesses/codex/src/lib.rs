@@ -12,6 +12,7 @@ use harness::setup::{Format, Setup, SetupFile};
 use harness::{Adapter, OWNED_FILE_MARKER, Output, Rendered};
 use harness::{ManagedKey, ManagedList, command_line};
 use igris::domain::policy::PolicyRules;
+use igris::domain::task::{self, Executor, Input};
 use serde_json::json;
 use std::path::Path;
 
@@ -21,6 +22,7 @@ pub const HARNESS: Harness = Harness {
     config_var: Some("CODEX_HOME"),
     config_home: &[".codex"],
     setup,
+    executor: Some(executor),
     adapter: Some(ADAPTER),
 };
 
@@ -186,6 +188,20 @@ pub fn setup(exe: &str, home: &Path) -> Setup {
             "Codex runs new or changed hooks only once trusted: review them with /hooks."
                 .to_owned(),
         ],
+    }
+}
+
+/// `codex exec`: the instruction on standard input (`-`), JSON Lines out,
+/// the final message written to the result file.
+pub fn executor() -> Executor {
+    Executor {
+        harness: "codex".to_owned(),
+        program: "codex".to_owned(),
+        args: ["exec", "--json", "-o", "{result_file}", "-"]
+            .map(str::to_owned)
+            .to_vec(),
+        input: Input::Stdin,
+        output: task::Output::ResultFile,
     }
 }
 

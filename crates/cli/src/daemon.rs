@@ -23,7 +23,11 @@ pub(super) fn run(command: &str, args: &[String]) -> Result<(), String> {
             let doctor_args = args.to_vec();
             let doctor: ::daemon::server::Doctor =
                 std::sync::Arc::new(move || super::doctor::report(&doctor_args));
-            lifecycle::run(&registry_path, port, &clock::now(), Some(doctor))
+            let executors = super::harnesses::ALL
+                .iter()
+                .filter_map(|harness| harness.executor.map(|executor| executor()))
+                .collect();
+            lifecycle::run(&registry_path, port, &clock::now(), Some(doctor), executors)
         }
         "start" => {
             let exe = std::env::current_exe()

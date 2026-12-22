@@ -6,6 +6,7 @@
 use harness::Harness;
 use harness::command_line;
 use harness::setup::Setup;
+use igris::domain::task::{self, Executor, Input};
 use std::path::Path;
 
 /// This harness, for the CLI's table of harnesses.
@@ -14,6 +15,7 @@ pub const HARNESS: Harness = Harness {
     config_var: Some("HERMES_HOME"),
     config_home: &[".hermes"],
     setup,
+    executor: Some(executor),
     adapter: None,
 };
 
@@ -32,6 +34,29 @@ pub fn setup(exe: &str, home: &Path) -> Setup {
             "Hermes asks for consent the first time it runs the hook command.".to_owned(),
             "Hermes cannot add context at session start; keep the igris_context instruction line in its instructions.".to_owned(),
         ],
+    }
+}
+
+/// A one-shot Hermes chat: the instruction from standard input
+/// (`--query-file -`), run in the task folder (`--in`), JSONL out ending
+/// with a `result` event.
+pub fn executor() -> Executor {
+    Executor {
+        harness: "hermes".to_owned(),
+        program: "hermes".to_owned(),
+        args: [
+            "chat",
+            "--query-file",
+            "-",
+            "--format",
+            "stream-json",
+            "--in",
+            "{workdir}",
+        ]
+        .map(str::to_owned)
+        .to_vec(),
+        input: Input::Stdin,
+        output: task::Output::ResultEvent,
     }
 }
 

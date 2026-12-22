@@ -76,3 +76,14 @@ Background work runs as jobs: `{"id", "kind", "status", "created", "started", "e
 - `POST /v1/jobs` with `{"kind": "memory-reindex"}`: starts a job, `202` with the job. `409` with the running job when one of that kind already runs.
 - `GET /v1/jobs/{id}`: the job with its `log` (last 500 lines) and `log_dropped`.
 - `DELETE /v1/jobs/{id}`: asks the job to stop. Cancellation is cooperative: the job ends as `cancelled` at its next check, keeping the work it finished.
+
+### Tasks
+
+A task runs a harness CLI in its own Git worktree: `{"id", "kind", "harness", "project", "organization", "title", "protected", "created_by", "worktree", "branch", "status", "created", "started", "ended", "result", "exit_code", "error"}`, with `status` one of `queued`, `running`, `stopping`, `succeeded`, `failed`, `cancelled`. `result` is the harness's final message, at most 8 KB. A task found unfinished when the daemon starts is `failed` with `error: "node restarted"`.
+
+Every task endpoint takes an optional `organization`: with it, the request sees only that organization's tasks and projects, and anything else answers `404`. Agents pass their own.
+
+- `POST /v1/tasks` with `{"harness", "project", "title", "instruction", "base"?, "organization"?, "created_by"?}`: creates the worktree on branch `igris/task/<id>` from `base` (default `HEAD`) and starts the harness, `201` with the task. `400` for a malformed request, an unknown harness, an empty instruction, or one over 64 KB; `404` for an unknown project. The request cannot add harness arguments: those come only from `[executors.<harness>] args` in the registry.
+- `GET /v1/tasks?organization=`: the tasks, oldest first.
+- `GET /v1/tasks/{id}?organization=`: the task with its `log` (last 500 lines, standard output and error) and `log_dropped`.
+- `DELETE /v1/tasks/{id}?organization=`: asks the task to stop. On Unix the process group gets SIGTERM, then SIGKILL after 10 s; on Windows the Job Object is terminated at once. The task ends as `cancelled`; its worktree and branch stay.

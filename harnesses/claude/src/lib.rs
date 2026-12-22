@@ -10,6 +10,7 @@ use harness::Harness;
 use harness::setup::{Format, Registration, Setup, SetupFile};
 use harness::{Adapter, ManagedList, Output, Rendered};
 use igris::domain::policy::PolicyRules;
+use igris::domain::task::{self, Executor, Input};
 use serde_json::Value;
 use serde_json::json;
 use std::path::Path;
@@ -20,6 +21,7 @@ pub const HARNESS: Harness = Harness {
     config_var: Some("CLAUDE_CONFIG_DIR"),
     config_home: &[".claude"],
     setup,
+    executor: Some(executor),
     adapter: Some(ADAPTER),
 };
 
@@ -101,6 +103,20 @@ pub fn setup(exe: &str, home: &Path) -> Setup {
         }],
         manual: Vec::new(),
         notes: Vec::new(),
+    }
+}
+
+/// Headless Claude Code: the instruction on standard input, stream JSON
+/// out, the final `result` event read back.
+pub fn executor() -> Executor {
+    Executor {
+        harness: "claude-code".to_owned(),
+        program: "claude".to_owned(),
+        args: ["-p", "--output-format", "stream-json", "--verbose"]
+            .map(str::to_owned)
+            .to_vec(),
+        input: Input::Stdin,
+        output: task::Output::ResultEvent,
     }
 }
 

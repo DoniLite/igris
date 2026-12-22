@@ -6,7 +6,7 @@ First release. Igris observes coding harnesses, adds per-context restrictions th
 
 ### Sessions and context
 
-- MCP server (`igris mcp serve`) with four tools: `igris_context`, `igris_session_save`, `igris_session_read`, `igris_memory_search`.
+- MCP server (`igris mcp serve`) with the tools `igris_context`, `igris_session_save`, `igris_session_read`, `igris_memory_search`, and the task tools below.
 - Living session records in the memory folder, updated in parts as work evolves, with Git facts (branch, commits, changed files) computed by Igris. Size limits and secret detection on every save.
 - Bounded context package (under 8 KB): project, context policy, instruction files, the latest handoff with the changes since, earlier sessions. Also `igris context resolve` and `igris hook session-start` for Claude Code and Codex.
 - The MCP server and the context package tell the agent how to keep its record current.
@@ -26,6 +26,12 @@ First release. Igris observes coding harnesses, adds per-context restrictions th
 ### Nodes and peers
 
 - `igris node init|show|pair|peers|grant|revoke|unpair`: node identity (Ed25519, self-signed), pairing by code, per-organization grants. The daemon serves `/peer/v1` to paired nodes over mutual TLS with pinned fingerprints, default deny, and an audit log.
+
+### Tasks
+
+- `igris task spawn|list|show|cancel`, `/v1/tasks`, and the MCP tools `igris_task_spawn|list|read|cancel`: run Codex, Claude Code, Hermes Agent, or OpenCode headless on this machine, each task in its own Git worktree and branch.
+- The task's whole process tree is controlled (Job Object on Windows, process group on Unix): cancel, the time limit (two hours by default), and stopping the daemon end it.
+- Flags that skip approvals or widen a sandbox come only from the owner's `[executors.<harness>]` registry entry; the harness gets only `IGRIS_TASK_ID` added to its environment; agents see and act on their own organization's tasks only.
 
 ### Memory index
 

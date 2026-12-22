@@ -29,6 +29,20 @@ pub fn status(paths: &Paths) -> Result<Status, String> {
     })
 }
 
+/// Sends one request to the running daemon of `paths` with its token.
+pub fn call(
+    paths: &Paths,
+    method: &str,
+    path: &str,
+    body: Option<&str>,
+) -> Result<(u16, String), String> {
+    let Status::Running(info) = status(paths)? else {
+        return Err("the daemon is not running; start it with `igris daemon start`".to_owned());
+    };
+    let token = runtime::read_token(paths)?;
+    client::request(info.port, method, path, Some(&token), body)
+}
+
 /// Runs the daemon in this process until it is asked to stop. `port` 0
 /// lets the system choose.
 pub fn run(
@@ -36,6 +50,7 @@ pub fn run(
     port: u16,
     started: &str,
     doctor: Option<server::Doctor>,
+    executors: Vec<igris::domain::task::Executor>,
 ) -> Result<(), String> {
     let paths = Paths::for_registry(registry_path)?;
     if let Status::Running(info) = status(&paths)? {
@@ -70,6 +85,7 @@ pub fn run(
             doctor,
             reindex_on_start: true,
             peers,
+            executors,
         },
     );
     runtime::remove(&paths);
@@ -155,7 +171,7 @@ mod tests {
 
         let handle = {
             let registry = registry.clone();
-            thread::spawn(move || run(&registry, 0, "2026-12-22T00:00:00Z", None))
+            thread::spawn(move || run(&registry, 0, "2026-12-22T00:00:00Z", None, vec![]))
         };
         let Status::Running(info) = wait_for(&paths, true) else {
             panic!("daemon did not start");
@@ -163,7 +179,7 @@ mod tests {
         assert_eq!(info.pid, std::process::id());
         assert_eq!(info.version, env!("CARGO_PKG_VERSION"));
         assert!(
-            run(&registry, 0, "t", None)
+            run(&registry, 0, "t", None, vec![])
                 .expect_err("second instance")
                 .contains("already running")
         );
@@ -199,7 +215,7 @@ mod tests {
         let paths = Paths::for_registry(&registry).expect("paths");
         let handle = {
             let registry = registry.clone();
-            thread::spawn(move || run(&registry, 0, "t", None))
+            thread::spawn(move || run(&registry, 0, "t", None, vec![]))
         };
         let Status::Running(info) = wait_for(&paths, true) else {
             panic!("daemon did not start");

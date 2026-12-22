@@ -7,4 +7,5 @@ repository.workspace = true
 description = "Hermes Agent setup for Igris"
 
 [dependencies]
+igris = { package = "igris-core", path = "../../crates/core" }
 harness = { package = "igris-harness", path = "../../crates/harness" }

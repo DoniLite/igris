@@ -29,6 +29,9 @@ pub struct Config {
     pub reindex_on_start: bool,
     /// The peer listener, when this node accepts peers.
     pub peers: Option<PeerListener>,
+    /// How each harness runs a task; given by the caller, because the
+    /// daemon does not depend on harness crates.
+    pub executors: Vec<igris::domain::task::Executor>,
 }
 
 /// A bound peer listener and what it serves with.
@@ -43,6 +46,7 @@ pub struct PeerListener {
 pub(crate) struct AppState {
     pub(crate) config: Arc<Config>,
     pub(crate) jobs: Arc<crate::jobs::Jobs>,
+    pub(crate) tasks: Arc<crate::tasks::Tasks>,
     port: u16,
     shutdown: Arc<Notify>,
 }
@@ -72,8 +76,14 @@ pub fn serve(listener: TcpListener, config: Config) -> Result<(), String> {
         let listener =
             tokio::net::TcpListener::from_std(listener).map_err(|error| error.to_string())?;
         let shutdown = Arc::new(Notify::new());
+        let tasks_dir = config
+            .registry_path
+            .parent()
+            .ok_or_else(|| "registry path has no parent directory".to_owned())?
+            .join("tasks");
         let state = AppState {
             jobs: Arc::default(),
+            tasks: Arc::new(crate::tasks::Tasks::open(tasks_dir)?),
             config: Arc::new(config),
             port,
             shutdown: shutdown.clone(),
@@ -215,6 +225,7 @@ mod tests {
                 doctor: None,
                 reindex_on_start: false,
                 peers: None,
+                executors: vec![],
             };
             let handle = thread::spawn(move || serve(listener, config));
             Server {

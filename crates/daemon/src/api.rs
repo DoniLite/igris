@@ -26,6 +26,95 @@ pub(crate) fn routes() -> Router<AppState> {
         .route("/v1/jobs", get(list_jobs).post(create_job))
         .route("/v1/jobs/{id}", get(one_job).delete(cancel_job))
         .route("/v1/memory/search", get(search))
+        .route("/v1/tasks", get(list_tasks).post(create_task))
+        .route("/v1/tasks/{id}", get(one_task).delete(cancel_task))
+}
+
+/// `organization`, when given, limits a request to that organization's
+/// tasks: agents pass their own.
+fn scope(params: &HashMap<String, String>) -> Option<&str> {
+    params.get("organization").map(String::as_str)
+}
+
+async fn create_task(State(state): State<AppState>, body: axum::body::Bytes) -> Response {
+    let request: crate::tasks::Request = match serde_json::from_slice(&body) {
+        Ok(request) => request,
+        Err(problem) => {
+            return error(
+                StatusCode::BAD_REQUEST,
+                &format!("invalid request: {problem}"),
+            );
+        }
+    };
+    let started = tokio::task::spawn_blocking(move || {
+        use crate::tasks::{Refusal, prepare};
+        let registry = registry::load_if_exists(&state.config.registry_path)
+            .map_err(|message| Failure(StatusCode::INTERNAL_SERVER_ERROR, message))?
+            .ok_or_else(|| Failure(StatusCode::NOT_FOUND, "no registry".to_owned()))?;
+        let mut random = [0u8; 2];
+        getrandom::fill(&mut random)
+            .map_err(|problem| Failure::from(format!("cannot draw a task id: {problem}")))?;
+        let launch = prepare(
+            &registry,
+            state.tasks.dir(),
+            &state.config.executors,
+            request,
+            u16::from_be_bytes(random),
+        )
+        .map_err(|refusal| match refusal {
+            Refusal::Invalid(message) => Failure(StatusCode::BAD_REQUEST, message),
+            Refusal::NotFound(message) => Failure(StatusCode::NOT_FOUND, message),
+            Refusal::Failed(message) => Failure(StatusCode::INTERNAL_SERVER_ERROR, message),
+        })?;
+        let entry = state.tasks.start(launch)?;
+        Ok::<_, Failure>(entry.describe(false))
+    })
+    .await;
+    match started {
+        Ok(Ok(task)) => (StatusCode::CREATED, Json(task)).into_response(),
+        Ok(Err(failure)) => failure.into_response(),
+        Err(problem) => error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            &format!("request failed: {problem}"),
+        ),
+    }
+}
+
+async fn list_tasks(
+    State(state): State<AppState>,
+    Query(params): Query<HashMap<String, String>>,
+) -> Answer {
+    let tasks: Vec<Value> = state
+        .tasks
+        .list(scope(&params))
+        .iter()
+        .map(|entry| entry.describe(false))
+        .collect();
+    Ok(Json(json!({ "tasks": tasks })))
+}
+
+async fn one_task(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Query(params): Query<HashMap<String, String>>,
+) -> Answer {
+    state
+        .tasks
+        .get(&id, scope(&params))
+        .map(|entry| Json(entry.describe(true)))
+        .ok_or_else(|| Failure(StatusCode::NOT_FOUND, format!("no task `{id}`")))
+}
+
+async fn cancel_task(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Query(params): Query<HashMap<String, String>>,
+) -> Answer {
+    state
+        .tasks
+        .cancel(&id, scope(&params))
+        .map(|entry| Json(entry.describe(false)))
+        .ok_or_else(|| Failure(StatusCode::NOT_FOUND, format!("no task `{id}`")))
 }
 
 /// The job kind that brings the memory index up to date.
@@ -378,6 +467,7 @@ mod tests {
                 doctor,
                 reindex_on_start: false,
                 peers: None,
+                executors: vec![],
             };
             let handle = thread::spawn(move || serve(listener, config));
             Fixture {
@@ -572,5 +662,23 @@ mod tests {
         let (status, body) = fixture.get("/v1/doctor");
         assert_eq!(status, 200, "{body}");
         assert_eq!(body["problems"], 0);
+    }
+
+    #[test]
+    fn task_requests_are_checked_and_scoped() {
+        let fixture = Fixture::start("task-errors", None);
+        let (status, body) = fixture.get("/v1/tasks");
+        assert_eq!(status, 200, "{body}");
+        assert_eq!(body["tasks"], json!([]));
+        assert_eq!(fixture.call("POST", "/v1/tasks", Some("{}")).0, 400);
+        let unknown = r#"{"harness":"nope","project":"app","title":"t","instruction":"x"}"#;
+        let (status, body) = fixture.call("POST", "/v1/tasks", Some(unknown));
+        assert_eq!(status, 400, "{body}");
+        let elsewhere = r#"{"harness":"nope","project":"app","title":"t","instruction":"x","organization":"Other"}"#;
+        assert_eq!(fixture.call("POST", "/v1/tasks", Some(elsewhere)).0, 404);
+        let missing = r#"{"harness":"nope","project":"zzz","title":"t","instruction":"x"}"#;
+        assert_eq!(fixture.call("POST", "/v1/tasks", Some(missing)).0, 404);
+        assert_eq!(fixture.get("/v1/tasks/t-1").0, 404);
+        assert_eq!(fixture.call("DELETE", "/v1/tasks/t-1", None).0, 404);
     }
 }

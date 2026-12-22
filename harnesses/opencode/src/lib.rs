@@ -11,6 +11,7 @@ use harness::ManagedKey;
 use harness::setup::{Format, Setup, SetupFile};
 use harness::{Adapter, ManagedList, Output, Rendered};
 use igris::domain::policy::PolicyRules;
+use igris::domain::task::{self, Executor, Input};
 use serde_json::{Value, json};
 use std::path::Path;
 
@@ -20,6 +21,7 @@ pub const HARNESS: Harness = Harness {
     config_var: None,
     config_home: &[".config", "opencode"],
     setup,
+    executor: Some(executor),
     adapter: Some(ADAPTER),
 };
 
@@ -132,6 +134,18 @@ pub fn setup(exe: &str, home: &Path) -> Setup {
         registrations: Vec::new(),
         manual: Vec::new(),
         notes: vec!["OpenCode has no hooks: run `igris policy apply --harness opencode` per project to apply context policies.".to_owned()],
+    }
+}
+
+/// `opencode run` with the instruction as its argument; its documented
+/// output is plain text.
+pub fn executor() -> Executor {
+    Executor {
+        harness: "opencode".to_owned(),
+        program: "opencode".to_owned(),
+        args: vec!["run".to_owned()],
+        input: Input::LastArgument,
+        output: task::Output::Text,
     }
 }
 

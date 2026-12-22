@@ -65,6 +65,7 @@ The MCP tools are:
 - `igris_session_save`: update this session's living record with a partial update. `done` and `decisions` are appended; `title`, `goal`, `status`, `next_steps`, `open_questions`, and `notes` replace their current value. Igris adds the harness, project, branch, start and current commits, and changed files itself.
 - `igris_session_read`: read a record of the current project by id, to resume another session's work.
 - `igris_memory_search`: search session records and documents of the current project's organization and the `shared` scope, never another organization's.
+- `igris_task_spawn`, `igris_task_list`, `igris_task_read`, `igris_task_cancel`: start another harness on a task of the current project's organization, follow it, stop it. Listed only when the server can reach the daemon; never another organization's tasks.
 
 Records live in the memory folder (`[memory] path` in the registry, `memory/` next to the registry by default), under `sessions/<organization>/<project>/<id>/`. They hold summaries only: never prompts, transcripts, tool output, or values that look like secrets.
 
@@ -99,9 +100,33 @@ igris node peers                    # reachability and grants
 
 A peer may do nothing until you grant it capabilities (`context`, `workspace`, `tasks`, `control`) for an organization. The registry is read at every connection, so `igris node revoke` and `igris node unpair` apply at once. Every peer request is recorded in `node/audit.log`. The pairing code holds no secret, only the node's id, address, and fingerprint: pass it by a channel you trust, since whoever's code you enter is the node you pin.
 
+## Tasks
+
+A task is a harness run without a person at the keyboard: Codex (`codex exec`), Claude Code (`claude -p`), Hermes Agent (`hermes chat`), or OpenCode (`opencode run`), started by the daemon on this machine with your own credentials.
+
+```powershell
+igris daemon start
+igris task spawn --harness codex --project app --title "Fix the build" --instruction "Make CI green"
+igris task list
+igris task show t-20261222-183005-codex-3f2a
+igris task cancel t-20261222-183005-codex-3f2a
+```
+
+Each task runs in its own Git worktree on branch `igris/task/<id>`, created from the current head (or `--base`), never in your checkout; the worktree and branch stay when the task ends, for you to review and merge. The harness and every process it starts run as one group (a Job Object on Windows, a process group elsewhere): cancelling a task, reaching its time limit (two hours by default), or stopping the daemon ends the whole tree. The harness inherits your environment as if you had started it; Igris adds only `IGRIS_TASK_ID`.
+
+Igris passes no flag that skips approvals or widens a sandbox. If you want one, set it yourself, per harness, in the registry; a task request can never add arguments:
+
+```toml
+[executors.codex]
+args = ["--sandbox", "workspace-write"]
+time_limit = 3600      # seconds
+```
+
+Task records live in `tasks/<id>/` next to the registry, with the last 500 log lines; the instruction is not recorded.
+
 ## Daemon and HTTP API
 
-`igris daemon start` runs a user-level daemon that serves a versioned HTTP API on 127.0.0.1 for dashboards and other local clients: projects, context, sessions, policy decisions, doctor, memory search, and background jobs. Requests need the bearer token the daemon writes next to the registry. `igris daemon status` and `igris daemon stop` manage it. The MCP server and hooks never depend on it. See [docs/api.md](docs/api.md).
+`igris daemon start` runs a user-level daemon that serves a versioned HTTP API on 127.0.0.1 for dashboards and other local clients: projects, context, sessions, policy decisions, doctor, memory search, background jobs, and tasks. Requests need the bearer token the daemon writes next to the registry. `igris daemon status` and `igris daemon stop` manage it. The MCP server and hooks never depend on it. See [docs/api.md](docs/api.md).
 
 ## Architecture and status
 

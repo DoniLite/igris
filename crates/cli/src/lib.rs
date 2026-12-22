@@ -12,6 +12,7 @@ mod node;
 mod policy;
 mod registry;
 mod setup;
+mod task;
 mod update;
 
 use std::path::PathBuf;
@@ -52,6 +53,7 @@ fn dispatch(args: &[String]) -> Result<(), String> {
         [group, command, rest @ ..] if group == "daemon" => daemon::run(command, rest),
         [group, command, rest @ ..] if group == "memory" => memory::run(command, rest),
         [group, command, rest @ ..] if group == "node" => node::run(command, rest),
+        [group, command, rest @ ..] if group == "task" => task::run(command, rest),
         [command, rest @ ..] if command == "update" => update::run(rest),
         [group, command, rest @ ..] if group == "context" && command == "resolve" => {
             context::resolve(rest)
@@ -84,7 +86,7 @@ fn dispatch(args: &[String]) -> Result<(), String> {
             evolution::build(rest)
         }
         [group, command, rest @ ..] if group == "mcp" && command == "serve" => mcp::serve(rest),
-        _ => Err("usage: igris --version | registry init [--apply] [--path PATH] | registry validate [--path PATH] | models show --harness ID [--path PATH] | context resolve [--cwd PATH] [--json] [--path PATH] [--policies DIR] | setup [--harness claude-code|codex|opencode|hermes|daemon]... [--apply] [--remove] [--home DIR] [--exe PATH] [--path PATH] [--state DIR] | daemon run|start|stop|status [--path PATH] [--port PORT] | memory reindex [--json] [--path PATH] | memory search QUERY [--organization ORG] [--limit N] [--json] [--path PATH] | node init [--id ID] [--listen HOST:PORT] | node show | node pair [CODE] [--address HOST:PORT] | node peers | node grant PEER --organization ORG --capability NAMES|all | node revoke PEER [--organization ORG] [--capability NAMES] | node unpair PEER | update [--check] [--source URL] [--path PATH] | doctor [--path PATH] [--policies DIR] [--state DIR] | hook pre-tool-use --harness claude-code|codex|hermes [--path PATH] [--policies DIR] | hook session-start --harness claude-code|codex [--path PATH] [--policies DIR] | policy apply --harness claude-code|opencode|codex --project ID [--apply] [--path PATH] [--policies DIR] [--state DIR] | evolve export --source PATH --sync-root PATH --base REVISION [--apply] | evolve prepare --source PATH --sync-root PATH --set PATH --upstream REVISION --candidate PATH [--apply] [--build] | evolve continue --candidate PATH [--build] | evolve skip --candidate PATH | evolve abort --candidate PATH | evolve build --candidate PATH | mcp serve [--root PATH] [--harness NAME] [--path PATH]".to_owned()),
+        _ => Err("usage: igris --version | registry init [--apply] [--path PATH] | registry validate [--path PATH] | models show --harness ID [--path PATH] | context resolve [--cwd PATH] [--json] [--path PATH] [--policies DIR] | setup [--harness claude-code|codex|opencode|hermes|daemon]... [--apply] [--remove] [--home DIR] [--exe PATH] [--path PATH] [--state DIR] | daemon run|start|stop|status [--path PATH] [--port PORT] | memory reindex [--json] [--path PATH] | memory search QUERY [--organization ORG] [--limit N] [--json] [--path PATH] | node init [--id ID] [--listen HOST:PORT] | node show | node pair [CODE] [--address HOST:PORT] | node peers | node grant PEER --organization ORG --capability NAMES|all | node revoke PEER [--organization ORG] [--capability NAMES] | node unpair PEER | task spawn --harness ID --project ID --title TEXT [--instruction TEXT | --instruction-file FILE] [--base REF] | task list | task show ID | task cancel ID | update [--check] [--source URL] [--path PATH] | doctor [--path PATH] [--policies DIR] [--state DIR] | hook pre-tool-use --harness claude-code|codex|hermes [--path PATH] [--policies DIR] | hook session-start --harness claude-code|codex [--path PATH] [--policies DIR] | policy apply --harness claude-code|opencode|codex --project ID [--apply] [--path PATH] [--policies DIR] [--state DIR] | evolve export --source PATH --sync-root PATH --base REVISION [--apply] | evolve prepare --source PATH --sync-root PATH --set PATH --upstream REVISION --candidate PATH [--apply] [--build] | evolve continue --candidate PATH [--build] | evolve skip --candidate PATH | evolve abort --candidate PATH | evolve build --candidate PATH | mcp serve [--root PATH] [--harness NAME] [--path PATH]".to_owned()),
     }
 }
 
