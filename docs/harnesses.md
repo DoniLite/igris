@@ -47,6 +47,38 @@ Add this line to the instructions each harness loads (AGENTS.md, CLAUDE.md, or t
 
 `igris_context` returns the latest record of the project as a handoff, with the commits and uncommitted changes since, so a session started in another harness resumes where the previous one stopped. Run `igris context resolve` in a project to see the same package.
 
+### Context at session start
+
+Harnesses whose session-start hook can add context for the model receive the package without a tool call, from `igris hook session-start --harness NAME`. The hook reads the `cwd` of the payload and prints nothing outside a registered project.
+
+Claude Code (`hooks` in a settings file; `additionalContext` is capped at 10,000 characters, above the package's 8 KB):
+
+```json
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "matcher": "startup|resume|clear|compact",
+        "hooks": [{ "type": "command", "command": "C:/path/to/igris.exe hook session-start --harness claude-code" }]
+      }
+    ]
+  }
+}
+```
+
+Codex (`hooks.json` or inline `[hooks]` config). Codex cuts added context at `additionalContextLimit`, 2,500 characters by default; raise it so the package is not cut:
+
+```toml
+[[hooks.SessionStart]]
+matcher = "startup|resume|clear|compact"
+[[hooks.SessionStart.hooks]]
+type = "command"
+command = "C:/path/to/igris.exe hook session-start --harness codex"
+additionalContextLimit = 8192
+```
+
+Hermes cannot inject context at session start: `on_session_start` ignores its output, and `pre_llm_call` would add the package to every turn. Hermes sessions rely on the instruction line above.
+
 The session id is created at the first save and named after the harness. Pass `--harness <name>` to `igris mcp serve` when the client name a harness sends is not the name you want in records.
 
 ## Context policies

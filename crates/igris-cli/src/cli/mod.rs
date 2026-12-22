@@ -38,6 +38,9 @@ fn dispatch(args: &[String]) -> Result<(), String> {
         [group, command, rest @ ..] if group == "hook" && command == "pre-tool-use" => {
             hook::pre_tool_use(rest)
         }
+        [group, command, rest @ ..] if group == "hook" && command == "session-start" => {
+            hook::session_start(rest)
+        }
         [group, command, rest @ ..] if group == "policy" && command == "apply" => {
             policy::apply(rest)
         }
@@ -60,7 +63,7 @@ fn dispatch(args: &[String]) -> Result<(), String> {
             evolution::build(rest)
         }
         [group, command, rest @ ..] if group == "mcp" && command == "serve" => mcp::serve(rest),
-        _ => Err("usage: igris registry init [--apply] [--path PATH] | registry validate [--path PATH] | models show --harness ID [--path PATH] | context resolve [--cwd PATH] [--json] [--path PATH] [--policies DIR] | doctor [--path PATH] [--policies DIR] [--state DIR] | hook pre-tool-use --harness claude-code|codex|hermes [--path PATH] [--policies DIR] | policy apply --harness claude-code|opencode|codex --project ID [--apply] [--path PATH] [--policies DIR] [--state DIR] | evolve export --source PATH --sync-root PATH --base REVISION [--apply] | evolve prepare --source PATH --sync-root PATH --set PATH --upstream REVISION --candidate PATH [--apply] [--build] | evolve continue --candidate PATH [--build] | evolve skip --candidate PATH | evolve abort --candidate PATH | evolve build --candidate PATH | mcp serve [--root PATH] [--harness NAME] [--path PATH]".to_owned()),
+        _ => Err("usage: igris registry init [--apply] [--path PATH] | registry validate [--path PATH] | models show --harness ID [--path PATH] | context resolve [--cwd PATH] [--json] [--path PATH] [--policies DIR] | doctor [--path PATH] [--policies DIR] [--state DIR] | hook pre-tool-use --harness claude-code|codex|hermes [--path PATH] [--policies DIR] | hook session-start --harness claude-code|codex [--path PATH] [--policies DIR] | policy apply --harness claude-code|opencode|codex --project ID [--apply] [--path PATH] [--policies DIR] [--state DIR] | evolve export --source PATH --sync-root PATH --base REVISION [--apply] | evolve prepare --source PATH --sync-root PATH --set PATH --upstream REVISION --candidate PATH [--apply] [--build] | evolve continue --candidate PATH [--build] | evolve skip --candidate PATH | evolve abort --candidate PATH | evolve build --candidate PATH | mcp serve [--root PATH] [--harness NAME] [--path PATH]".to_owned()),
     }
 }
 

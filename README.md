@@ -46,7 +46,7 @@ Records live in the memory folder (`[memory] path` in the registry, `memory/` ne
 
 See [ARCHITECTURE.md](ARCHITECTURE.md) for the module map and contribution rules, [docs/architecture.md](docs/architecture.md) for the intended system architecture and current implementation gaps, and [docs/evolution.md](docs/evolution.md) for agent-driven local changes and cross-machine synchronization.
 
-Igris does not replace a harness's native tools. It observes actions, adds per-context restrictions through each harness's documented configuration, and never overrides the harness's own rules; the policy engine exists, but applying it to harnesses is in progress. The MCP tools resolve context and keep session records; session-start injection, persistent indexing, model-profile application, and a background daemon are future work.
+Igris does not replace a harness's native tools. It observes actions, adds per-context restrictions through each harness's documented configuration, and never overrides the harness's own rules; the policy engine exists, but applying it to harnesses is in progress. The MCP tools resolve context and keep session records, and `igris hook session-start` gives Claude Code and Codex the context package when a session starts; persistent indexing, model-profile application, and a background daemon are future work.
 
 ## Contributing
 

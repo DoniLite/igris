@@ -7,7 +7,7 @@ crates/igris-cli/          user-facing `igris` executable and command dispatch
 crates/igris-core/         domain rules, application operations, local adapters
 crates/igris-evolution/    source worktrees, change-set export, patch replay, candidate builds
 crates/igris-protocol-mcp/ MCP stdio transport and message mapping
-crates/igris-protocol-hooks/ harness pre-tool hook payloads and responses
+crates/igris-protocol-hooks/ harness hook payloads and responses (pre-tool, session start)
 integrations/shared/      Igris-owned harness config (merged JSON lists or owned files), Git check, writes, doctor
 integrations/claude-code/  Claude Code permission rules generated from Igris policies
 integrations/opencode/     OpenCode policies statements generated from Igris policies
@@ -54,4 +54,4 @@ Do not introduce a trait or extension point for hypothetical variation. Create a
 
 ## Current gaps
 
-There is no persistent code index, memory store, background job manager, Git synchronization, write capability, HTTP API, or user-level daemon yet. Policies are applied to Claude Code as generated deny and ask rules, and `igris hook pre-tool-use` serves pre-tool decisions to Claude Code, Codex, and Hermes Agent. OpenCode receives generated policies statements and Codex an Igris-owned rules file; `igris doctor` reports drift and unenforced rules. There is no hook installation command yet.
+There is no persistent code index, memory sync across machines, background job manager, Git synchronization, write capability, HTTP API, or user-level daemon yet. Policies are applied to Claude Code as generated deny and ask rules, and `igris hook pre-tool-use` serves pre-tool decisions to Claude Code, Codex, and Hermes Agent. OpenCode receives generated policies statements and Codex an Igris-owned rules file; `igris doctor` reports drift and unenforced rules. Session records live in the memory folder; `igris_context`, `igris context resolve`, and `igris hook session-start` serve the bounded context package. There is no hook installation command yet.

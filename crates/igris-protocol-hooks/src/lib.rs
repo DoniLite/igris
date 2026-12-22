@@ -1,5 +1,6 @@
-//! Translates harness pre-tool hook payloads into Igris actions, and Igris
-//! decisions back into each harness's hook response.
+//! Translates harness hook payloads: pre-tool payloads into Igris actions
+//! and decisions back into each harness's response, and session-start
+//! payloads into the context package the harness adds for the model.
 //!
 //! Unknown tools produce no action: Igris has no opinion on them. A harness
 //! whose hooks cannot ask for confirmation receives a block for `Ask`, which
@@ -198,10 +199,72 @@ fn collect_strings<'a>(value: &'a Value, out: &mut Vec<&'a str>) {
     }
 }
 
+/// The working directory of a session-start hook payload.
+pub fn session_start_cwd(harness: Harness, input: &str) -> Result<String, String> {
+    if harness == Harness::Hermes {
+        return Err("Hermes session-start hooks cannot add context; instruct the agent to call `igris_context` instead".into());
+    }
+    let payload: Value =
+        serde_json::from_str(input).map_err(|error| format!("invalid hook payload: {error}"))?;
+    payload
+        .get("cwd")
+        .and_then(Value::as_str)
+        .filter(|cwd| !cwd.is_empty())
+        .map(str::to_owned)
+        .ok_or_else(|| "hook payload has no `cwd`".to_owned())
+}
+
+/// The session-start hook response that adds `context` for the model.
+/// Empty context produces no output.
+pub fn render_session_start(harness: Harness, context: &str) -> String {
+    let _ = harness;
+    if context.is_empty() {
+        return String::new();
+    }
+    serde_json::json!({"hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":context}}).to_string()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn session_start_reads_the_cwd_of_claude_code_and_codex() {
+        let payload = json!({"session_id":"s","cwd":"C:/w/app","hook_event_name":"SessionStart","source":"startup"}).to_string();
+        for harness in [Harness::ClaudeCode, Harness::Codex] {
+            assert_eq!(
+                session_start_cwd(harness, &payload).expect("cwd"),
+                "C:/w/app"
+            );
+        }
+        assert!(session_start_cwd(Harness::Codex, "{}").is_err());
+    }
+
+    #[test]
+    fn hermes_session_start_hooks_cannot_add_context() {
+        let payload = json!({"cwd":"C:/w"}).to_string();
+        let error = session_start_cwd(Harness::Hermes, &payload).expect_err("refused");
+        assert!(error.contains("igris_context"), "{error}");
+    }
+
+    #[test]
+    fn session_start_context_is_additional_context() {
+        for harness in [Harness::ClaudeCode, Harness::Codex] {
+            let output: Value =
+                serde_json::from_str(&render_session_start(harness, "# Igris context\nline"))
+                    .expect("json");
+            assert_eq!(
+                output["hookSpecificOutput"]["hookEventName"],
+                "SessionStart"
+            );
+            assert_eq!(
+                output["hookSpecificOutput"]["additionalContext"],
+                "# Igris context\nline"
+            );
+        }
+        assert_eq!(render_session_start(Harness::ClaudeCode, ""), "");
+    }
 
     fn actions(harness: Harness, tool: &str, input: Value) -> Vec<ToolAction> {
         let payload =
