@@ -1,0 +1,9 @@
+//! The Igris daemon: a user-level process serving the loopback HTTP API.
+//! It binds 127.0.0.1 only, checks the `Host` header against DNS
+//! rebinding, and requires a bearer token on every endpoint but health.
+//! Runtime files live in `daemon/` next to the registry.
+
+pub mod client;
+pub mod lifecycle;
+pub mod runtime;
+pub mod server;

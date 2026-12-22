@@ -1,10 +1,11 @@
 # Architecture map
 
-Igris is a product repository and Cargo workspace. The CLI, capability core, and harness protocols are separate packages. A persistent daemon is a future runtime package, not the definition of the whole system.
+Igris is a product repository and Cargo workspace. The CLI, capability core, and harness protocols are separate packages. The daemon is one runtime package, not the definition of the whole system.
 
 ```text
 crates/igris-cli/          user-facing `igris` executable and command dispatch
 crates/igris-core/         domain rules, application operations, local adapters
+crates/igris-daemon/       user-level daemon: loopback HTTP API (token, Host check), runtime files, lifecycle
 crates/igris-evolution/    source worktrees, change-set export, patch replay, candidate builds
 crates/igris-protocol-mcp/ MCP stdio transport and message mapping
 crates/igris-protocol-hooks/ harness hook payloads and responses (pre-tool, session start)
@@ -21,7 +22,7 @@ install/update/           release download, checksum check, and self-replacement
 
 `igris-cli` and protocol packages call operations in `igris-core`. The core owns capability behavior and invariants; entry points translate user or protocol input and format results. Do not put workspace access policy or business rules in a protocol adapter.
 
-The current CLI process hosts MCP over stdio when invoked with `igris mcp serve`. Add `crates/igris-daemon` when a long-running user process, lifecycle management, and background jobs are implemented. Keep setup, installation, harness integration, project repositories, and machine data as separate parts of the product system; none belongs inside the daemon package by default.
+The current CLI process hosts MCP over stdio when invoked with `igris mcp serve`. `crates/igris-daemon` is the long-running user process: `igris daemon run` from the same executable, serving the loopback HTTP API documented in [docs/api.md](docs/api.md). MCP and hooks do not depend on it. Keep setup, installation, harness integration, project repositories, and machine data as separate parts of the product system; none belongs inside the daemon package by default.
 
 ## Where changes belong
 
@@ -32,6 +33,7 @@ The current CLI process hosts MCP over stdio when invoked with `igris mcp serve`
 | Change registry structure or validation | `crates/igris-core/src/domain/registry.rs` | Keep rules independent of TOML and machine paths. |
 | Change registry persistence | `crates/igris-core/src/adapters/registry_file.rs` | Keep filesystem and TOML details here. |
 | Change MCP translation or stdio | `crates/igris-protocol-mcp/` | Translate MCP messages to core operations; never grant extra privileges. |
+| Change the HTTP API or daemon lifecycle | `crates/igris-daemon/` and `docs/api.md` | Translate HTTP to core operations; keep loopback, token, and Host checks; additive changes stay in `/v1`. |
 | Change control policy rules | `crates/igris-core/src/domain/policy.rs` and `application/policy.rs` | Decisions stay deny, ask, or no objection; never add an allow. |
 | Change session records | `crates/igris-core/src/domain/session.rs`, `application/session.rs`, and `adapters/session_store.rs` | Records are living documents updated in parts; keep size limits and secret checks. |
 | Change the context package | `crates/igris-core/src/domain/context.rs` and `application/context.rs` | Every section keeps an item cap and a character budget; list instruction files, never copy them; read only the project's organization. |
@@ -56,4 +58,4 @@ Do not introduce a trait or extension point for hypothetical variation. Create a
 
 ## Current gaps
 
-There is no persistent code index, memory sync across machines, background job manager, Git synchronization, write capability, HTTP API, or user-level daemon yet. Policies are applied to Claude Code as generated deny and ask rules, and `igris hook pre-tool-use` serves pre-tool decisions to Claude Code, Codex, and Hermes Agent. OpenCode receives generated policies statements and Codex an Igris-owned rules file; `igris doctor` reports drift and unenforced rules. Session records live in the memory folder; `igris_context`, `igris context resolve`, and `igris hook session-start` serve the bounded context package. `igris setup` adds the MCP server and hooks to user harness configuration, through `integrations/<harness>` setups and the ownership machinery in `integrations/shared`.
+There is no persistent code index, memory sync across machines, Git synchronization, or write capability yet; the daemon, its HTTP API, background jobs, and the memory index are being built (spec 0006). Policies are applied to Claude Code as generated deny and ask rules, and `igris hook pre-tool-use` serves pre-tool decisions to Claude Code, Codex, and Hermes Agent. OpenCode receives generated policies statements and Codex an Igris-owned rules file; `igris doctor` reports drift and unenforced rules. Session records live in the memory folder; `igris_context`, `igris context resolve`, and `igris hook session-start` serve the bounded context package. `igris setup` adds the MCP server and hooks to user harness configuration, through `integrations/<harness>` setups and the ownership machinery in `integrations/shared`.

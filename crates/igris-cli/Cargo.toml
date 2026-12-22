@@ -19,6 +19,7 @@ igris-integration-opencode = { path = "../../integrations/opencode" }
 igris-integration-codex = { path = "../../integrations/codex" }
 igris-integration-hermes = { path = "../../integrations/hermes" }
 igris-update = { path = "../../install/update" }
+igris-daemon = { path = "../igris-daemon" }
 igris-integration-shared = { path = "../../integrations/shared" }
 igris-protocol-hooks = { path = "../igris-protocol-hooks" }
 serde_json = "1"

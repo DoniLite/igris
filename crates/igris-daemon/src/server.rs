@@ -1,0 +1,278 @@
+//! The loopback HTTP server.
+
+use axum::extract::{Request, State};
+use axum::http::{StatusCode, header};
+use axum::middleware::{self, Next};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use serde_json::json;
+use std::net::{SocketAddr, TcpListener};
+use std::path::PathBuf;
+use std::sync::Arc;
+use tokio::sync::Notify;
+
+pub const API_VERSION: &str = "v1";
+
+/// What a running server needs.
+#[derive(Debug, Clone)]
+pub struct Config {
+    pub registry_path: PathBuf,
+    pub token: String,
+}
+
+#[derive(Clone)]
+struct AppState {
+    config: Arc<Config>,
+    port: u16,
+    shutdown: Arc<Notify>,
+}
+
+/// Binds 127.0.0.1 on `port` (0: any free port).
+pub fn bind(port: u16) -> Result<(TcpListener, SocketAddr), String> {
+    let listener = TcpListener::bind(("127.0.0.1", port))
+        .map_err(|error| format!("cannot listen on 127.0.0.1:{port}: {error}"))?;
+    listener
+        .set_nonblocking(true)
+        .map_err(|error| error.to_string())?;
+    let address = listener.local_addr().map_err(|error| error.to_string())?;
+    Ok((listener, address))
+}
+
+/// Serves until `POST /v1/shutdown` or Ctrl+C. Blocks.
+pub fn serve(listener: TcpListener, config: Config) -> Result<(), String> {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .map_err(|error| format!("cannot start the async runtime: {error}"))?;
+    runtime.block_on(async move {
+        let port = listener
+            .local_addr()
+            .map_err(|error| error.to_string())?
+            .port();
+        let listener =
+            tokio::net::TcpListener::from_std(listener).map_err(|error| error.to_string())?;
+        let shutdown = Arc::new(Notify::new());
+        let state = AppState {
+            config: Arc::new(config),
+            port,
+            shutdown: shutdown.clone(),
+        };
+        axum::serve(listener, router(state))
+            .with_graceful_shutdown(async move {
+                tokio::select! {
+                    _ = shutdown.notified() => {}
+                    _ = tokio::signal::ctrl_c() => {}
+                }
+            })
+            .await
+            .map_err(|error| format!("server error: {error}"))
+    })
+}
+
+fn router(state: AppState) -> Router {
+    Router::new()
+        .route("/v1/health", get(health))
+        .route("/v1/shutdown", post(shutdown))
+        .fallback(not_found)
+        .layer(middleware::from_fn_with_state(state.clone(), guard))
+        .with_state(state)
+}
+
+/// Refuses foreign `Host` headers, then requires the token everywhere but
+/// health.
+async fn guard(State(state): State<AppState>, request: Request, next: Next) -> Response {
+    let host = request
+        .headers()
+        .get(header::HOST)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or("");
+    let allowed = [
+        format!("127.0.0.1:{}", state.port),
+        format!("localhost:{}", state.port),
+    ];
+    if !allowed.iter().any(|candidate| candidate == host) {
+        return error(
+            StatusCode::FORBIDDEN,
+            "requests must address the loopback interface",
+        );
+    }
+    if request.uri().path() != "/v1/health" {
+        let presented = request
+            .headers()
+            .get(header::AUTHORIZATION)
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.strip_prefix("Bearer "))
+            .unwrap_or("");
+        if !same(presented.as_bytes(), state.config.token.as_bytes()) {
+            return error(StatusCode::UNAUTHORIZED, "missing or wrong bearer token");
+        }
+    }
+    next.run(request).await
+}
+
+/// Compares in time independent of where the inputs differ.
+fn same(left: &[u8], right: &[u8]) -> bool {
+    left.len() == right.len()
+        && left
+            .iter()
+            .zip(right)
+            .fold(0u8, |acc, (a, b)| acc | (a ^ b))
+            == 0
+}
+
+pub(crate) fn error(status: StatusCode, message: &str) -> Response {
+    (status, Json(json!({ "error": message }))).into_response()
+}
+
+async fn health() -> Json<serde_json::Value> {
+    Json(json!({"status": "ok", "version": env!("CARGO_PKG_VERSION"), "api": API_VERSION}))
+}
+
+async fn shutdown(State(state): State<AppState>) -> Json<serde_json::Value> {
+    state.shutdown.notify_one();
+    Json(json!({"status": "stopping"}))
+}
+
+async fn not_found() -> Response {
+    error(StatusCode::NOT_FOUND, "no such endpoint")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{Read, Write};
+    use std::net::TcpStream;
+    use std::thread;
+    use std::time::Duration;
+
+    const TOKEN: &str = "test-token";
+
+    struct Server {
+        address: SocketAddr,
+        handle: Option<thread::JoinHandle<Result<(), String>>>,
+    }
+
+    impl Server {
+        fn start() -> Self {
+            let (listener, address) = bind(0).expect("bind");
+            let config = Config {
+                registry_path: std::env::temp_dir().join("igris-daemon-test-missing/registry.toml"),
+                token: TOKEN.to_owned(),
+            };
+            let handle = thread::spawn(move || serve(listener, config));
+            Server {
+                address,
+                handle: Some(handle),
+            }
+        }
+
+        /// Sends a raw request; returns the status code and body.
+        fn request(
+            &self,
+            method: &str,
+            path: &str,
+            host: Option<&str>,
+            token: Option<&str>,
+        ) -> (u16, String) {
+            let mut stream = TcpStream::connect(self.address).expect("connect");
+            stream
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .expect("timeout");
+            let host = host
+                .map(str::to_owned)
+                .unwrap_or_else(|| self.address.to_string());
+            let mut request = format!(
+                "{method} {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\nContent-Length: 0\r\n"
+            );
+            if let Some(token) = token {
+                request.push_str(&format!("Authorization: Bearer {token}\r\n"));
+            }
+            request.push_str("\r\n");
+            stream.write_all(request.as_bytes()).expect("write");
+            let mut response = String::new();
+            stream.read_to_string(&mut response).expect("read");
+            let status = response
+                .split_whitespace()
+                .nth(1)
+                .and_then(|code| code.parse().ok())
+                .unwrap_or(0);
+            let body = response
+                .split_once("\r\n\r\n")
+                .map(|(_, body)| body.to_owned())
+                .unwrap_or_default();
+            (status, body)
+        }
+
+        fn stop(mut self) -> Result<(), String> {
+            let (status, _) = self.request("POST", "/v1/shutdown", None, Some(TOKEN));
+            assert_eq!(status, 200);
+            self.handle.take().expect("handle").join().expect("join")
+        }
+    }
+
+    #[test]
+    fn health_needs_no_token_and_reports_the_version() {
+        let server = Server::start();
+        let (status, body) = server.request("GET", "/v1/health", None, None);
+        assert_eq!(status, 200, "{body}");
+        let value: serde_json::Value = serde_json::from_str(&body).expect("json");
+        assert_eq!(value["status"], "ok");
+        assert_eq!(value["api"], "v1");
+        assert_eq!(value["version"], env!("CARGO_PKG_VERSION"));
+        server.stop().expect("clean stop");
+    }
+
+    #[test]
+    fn other_endpoints_need_the_token() {
+        let server = Server::start();
+        assert_eq!(server.request("POST", "/v1/shutdown", None, None).0, 401);
+        assert_eq!(
+            server
+                .request("POST", "/v1/shutdown", None, Some("wrong"))
+                .0,
+            401
+        );
+        server.stop().expect("clean stop");
+    }
+
+    #[test]
+    fn a_foreign_host_is_refused_even_with_the_token() {
+        let server = Server::start();
+        assert_eq!(
+            server
+                .request("GET", "/v1/health", Some("evil.example:80"), None)
+                .0,
+            403
+        );
+        assert_eq!(
+            server
+                .request("POST", "/v1/shutdown", Some("evil.example"), Some(TOKEN))
+                .0,
+            403
+        );
+        let localhost = format!("localhost:{}", server.address.port());
+        assert_eq!(
+            server
+                .request("GET", "/v1/health", Some(&localhost), None)
+                .0,
+            200
+        );
+        server.stop().expect("clean stop");
+    }
+
+    #[test]
+    fn unknown_paths_are_not_found_as_json() {
+        let server = Server::start();
+        let (status, body) = server.request("GET", "/v1/nothing", None, Some(TOKEN));
+        assert_eq!(status, 404);
+        assert!(body.contains("error"), "{body}");
+        server.stop().expect("clean stop");
+    }
+
+    #[test]
+    fn the_server_binds_loopback_only() {
+        let (_, address) = bind(0).expect("bind");
+        assert!(address.ip().is_loopback());
+    }
+}

@@ -1,0 +1,29 @@
+# Igris HTTP API
+
+The Igris daemon serves a versioned HTTP API on the loopback interface. It is a first-class surface for dashboards, a TUI, or a web UI that a harness generates: clients read and drive Igris through it without touching the daemon's code.
+
+## Connection
+
+- Start the daemon with `igris daemon start` (or `igris daemon run` in the foreground). `igris daemon status` prints its address.
+- The daemon listens on `127.0.0.1` only. The port is chosen by the system unless `[daemon] port` is set in the registry.
+- Runtime files live in `daemon/` next to the registry: `daemon.json` (`pid`, `port`, `version`, `started`) and `token`. The token is regenerated at every start and readable by the user only.
+- Every endpoint except `GET /v1/health` requires `Authorization: Bearer <token>`.
+- The `Host` header must be `127.0.0.1:<port>` or `localhost:<port>`; other hosts get `403`, which stops DNS-rebinding pages in a browser.
+
+## Versioning
+
+Paths start with `/v1`. Additive changes (new endpoints, new fields) keep `v1`; a breaking change adds `/v2` alongside. Clients ignore fields they do not know.
+
+## Errors
+
+Errors are JSON objects `{"error": "<message>"}` with a 4xx or 5xx status: `401` without a valid token, `403` for a foreign host, `404` for an unknown endpoint or resource.
+
+## Endpoints
+
+### `GET /v1/health`
+
+No token. `{"status": "ok", "version": "0.1.0", "api": "v1"}`.
+
+### `POST /v1/shutdown`
+
+Stops the daemon after answering `{"status": "stopping"}`.

@@ -1,0 +1,76 @@
+//! A minimal loopback HTTP client for the CLI to talk to its daemon.
+
+use std::io::{Read, Write};
+use std::net::TcpStream;
+use std::time::Duration;
+
+/// Sends one request to the daemon on `port`; returns status and body.
+pub fn request(
+    port: u16,
+    method: &str,
+    path: &str,
+    token: Option<&str>,
+    body: Option<&str>,
+) -> Result<(u16, String), String> {
+    let address = format!("127.0.0.1:{port}");
+    let mut stream = TcpStream::connect(&address)
+        .map_err(|error| format!("cannot reach the daemon on {address}: {error}"))?;
+    let timeout = Some(Duration::from_secs(30));
+    stream
+        .set_read_timeout(timeout)
+        .map_err(|error| error.to_string())?;
+    stream
+        .set_write_timeout(timeout)
+        .map_err(|error| error.to_string())?;
+    let body = body.unwrap_or("");
+    let mut text = format!(
+        "{method} {path} HTTP/1.1\r\nHost: {address}\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n",
+        body.len()
+    );
+    if let Some(token) = token {
+        text.push_str(&format!("Authorization: Bearer {token}\r\n"));
+    }
+    text.push_str("\r\n");
+    text.push_str(body);
+    stream
+        .write_all(text.as_bytes())
+        .map_err(|error| format!("cannot send to the daemon: {error}"))?;
+    let mut response = Vec::new();
+    stream
+        .read_to_end(&mut response)
+        .map_err(|error| format!("cannot read the daemon's answer: {error}"))?;
+    let response = String::from_utf8_lossy(&response);
+    let (head, payload) = response
+        .split_once("\r\n\r\n")
+        .ok_or("malformed answer from the daemon")?;
+    let status = head
+        .split_whitespace()
+        .nth(1)
+        .and_then(|code| code.parse().ok())
+        .ok_or("malformed status from the daemon")?;
+    let chunked = head.lines().any(|line| {
+        line.to_ascii_lowercase()
+            .starts_with("transfer-encoding: chunked")
+    });
+    let payload = if chunked {
+        dechunk(payload)
+    } else {
+        payload.to_owned()
+    };
+    Ok((status, payload))
+}
+
+fn dechunk(mut payload: &str) -> String {
+    let mut body = String::new();
+    while let Some((size, rest)) = payload.split_once("\r\n") {
+        let Ok(size) = usize::from_str_radix(size.trim(), 16) else {
+            break;
+        };
+        if size == 0 || rest.len() < size {
+            break;
+        }
+        body.push_str(&rest[..size]);
+        payload = rest[size..].trim_start_matches("\r\n");
+    }
+    body
+}

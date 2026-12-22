@@ -19,6 +19,16 @@ pub struct Registry {
     pub models: ModelDefaults,
     #[serde(default)]
     pub memory: Option<MemoryConfig>,
+    #[serde(default)]
+    pub daemon: Option<DaemonConfig>,
+}
+
+/// The local daemon. Without a port, the system picks a free one.
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct DaemonConfig {
+    #[serde(default)]
+    pub port: Option<u16>,
 }
 
 /// Where long memory (session records) lives on this machine.
@@ -91,6 +101,14 @@ fn default_credential_ref() -> String {
 impl Registry {
     /// Returns the registered project whose checkout contains `path`.
     /// When projects are nested, the deepest one wins.
+    /// The daemon's loopback port; 0 lets the system choose.
+    pub fn daemon_port(&self) -> u16 {
+        self.daemon
+            .as_ref()
+            .and_then(|daemon| daemon.port)
+            .unwrap_or(0)
+    }
+
     pub fn project_containing(&self, path: &str) -> Option<&Project> {
         self.projects
             .iter()
@@ -217,6 +235,16 @@ mod tests {
             ));
         }
         toml::from_str(&text).expect("test registry parses")
+    }
+
+    #[test]
+    fn the_daemon_port_is_optional() {
+        let base = "schema_version = 1\n[machine]\nid = \"m\"\nos = \"windows\"\n[control_plane]\nremote = \"r\"\nrevision = \"main\"\n";
+        let without: Registry = toml::from_str(base).expect("parses");
+        assert_eq!(without.daemon_port(), 0);
+        let with: Registry =
+            toml::from_str(&format!("{base}[daemon]\nport = 7419\n")).expect("parses");
+        assert_eq!(with.daemon_port(), 7419);
     }
 
     #[test]
