@@ -6,12 +6,12 @@
 
 | Harness | Written by `igris setup` | Left to you (printed) |
 |---|---|---|
-| Claude Code | pre-tool and session-start hooks in `settings.json`, exec form (no shell quoting) | `claude mcp add-json --scope user igris ...`: user MCP servers live in `~/.claude.json`, which Claude Code manages |
-| Codex | pre-tool and session-start hooks in `hooks.json` | the `[mcp_servers.igris]` table in `config.toml`; trusting the new hooks with `/hooks` |
+| Claude Code | pre-tool and session-start hooks in `settings.json`, exec form (no shell quoting); the MCP server through `claude mcp add-json --scope user`, since `~/.claude.json` is managed by Claude Code | nothing when `claude` is on `PATH` |
+| Codex | pre-tool and session-start hooks in `hooks.json`; the `[mcp_servers.igris]` table in `config.toml`, edited in place so comments and layout stay | trusting the new hooks with `/hooks` |
 | OpenCode | the `igris` entry of `mcp.servers` in the global `opencode.json` | nothing; files with comments are refused rather than rewritten |
 | Hermes | nothing | the `mcp_servers` and `pre_tool_call` entries of `config.yaml`, printed as a snippet |
 
-Harness directories follow `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, and `HERMES_HOME`, then the user's home. Harnesses whose directory does not exist are skipped unless named with `--harness`. `--home DIR` replaces the home directory and ignores those variables, to try setup in a throwaway directory; `--exe PATH` sets the executable the entries call (default: the running `igris`).
+Harness directories follow `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, and `HERMES_HOME`, then the user's home. Harnesses whose directory does not exist are skipped unless named with `--harness`. Igris registers the Claude Code MCP server only when `claude mcp get igris` finds none, records that it did, and removes it on `--remove` only if it is still its own; a server you registered yourself is reported and left alone. `--home DIR` replaces the home directory and ignores those variables, to try setup in a throwaway directory; with `--home`, Igris never runs a harness CLI, because that CLI would change your real configuration, and only shows the command; `--exe PATH` sets the executable the entries call (default: the running `igris`).
 
 The MVP exposes Igris through a local MCP stdio process. Configure the executable path for each machine. The process resolves the registered project that contains the harness's active directory, or `--root` when supplied, and keeps that session's record in Igris memory. Each harness session starts its own server process.
 

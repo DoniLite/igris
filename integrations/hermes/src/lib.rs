@@ -13,6 +13,7 @@ pub fn setup(exe: &str, home: &Path) -> Setup {
     Setup {
         harness: "hermes",
         files: Vec::new(),
+        registrations: Vec::new(),
         manual: vec![format!(
             "Add to {}:\nmcp_servers:\n  igris:\n    command: \"{exe}\"\n    args: [\"mcp\", \"serve\"]\nhooks:\n  pre_tool_call:\n    - matcher: \"terminal|write_file|patch|read_file|search_files\"\n      command: '{hook}'",
             home.join("config.yaml").display()

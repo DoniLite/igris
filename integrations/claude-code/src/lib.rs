@@ -7,7 +7,7 @@
 pub mod rules;
 
 use igris_core::domain::policy::PolicyRules;
-use igris_integration_shared::setup::{Setup, SetupFile};
+use igris_integration_shared::setup::{Format, Registration, Setup, SetupFile};
 use igris_integration_shared::{Adapter, ManagedList, Output, Rendered};
 use serde_json::Value;
 use serde_json::json;
@@ -36,7 +36,7 @@ fn render(policy: &PolicyRules) -> Result<Rendered, String> {
     })
 }
 
-/// User-level setup: the Igris pre-tool and session-start hooks in `settings.json`, and the MCP server through the `claude` CLI.
+/// User-level setup: the Igris pre-tool and session-start hooks in `settings.json`, and the MCP server registered through the `claude` CLI.
 pub fn setup(exe: &str, home: &Path) -> Setup {
     // Exec form (`command` plus `args`) runs without a shell, so a path
     // with spaces needs no quoting on any platform.
@@ -47,9 +47,15 @@ pub fn setup(exe: &str, home: &Path) -> Setup {
         })
     };
     let server = json!({"command": exe, "args": ["mcp", "serve"]});
+    let words = |list: &[&str]| {
+        list.iter()
+            .map(|word| (*word).to_owned())
+            .collect::<Vec<_>>()
+    };
     Setup {
         harness: "claude-code",
         files: vec![SetupFile {
+            format: Format::Json,
             path: home.join("settings.json"),
             lists: vec![
                 ManagedList {
@@ -68,9 +74,22 @@ pub fn setup(exe: &str, home: &Path) -> Setup {
         }],
         // User-scope MCP servers live in ~/.claude.json, which Claude Code
         // rewrites itself; its CLI is the documented way to add one.
-        manual: vec![format!(
-            "Register the MCP server (skip if `claude mcp get igris` already shows it): claude mcp add-json --scope user igris '{server}'"
-        )],
+        registrations: vec![Registration {
+            name: "mcp-server",
+            program: "claude",
+            check: words(&["mcp", "get", "igris"]),
+            add: words(&[
+                "mcp",
+                "add-json",
+                "--scope",
+                "user",
+                "igris",
+                &server.to_string(),
+            ]),
+            remove: words(&["mcp", "remove", "--scope", "user", "igris"]),
+            value: server,
+        }],
+        manual: Vec::new(),
         notes: Vec::new(),
     }
 }
@@ -163,13 +182,23 @@ mod setup_tests {
     #[test]
     fn the_mcp_server_is_registered_with_the_claude_cli() {
         let setup = setup("C:/bin/igris.exe", Path::new("C:/home/.claude"));
-        assert!(
-            setup.manual.iter().any(
-                |step| step.contains("claude mcp add-json --scope user igris")
-                    && step.contains("C:/bin/igris.exe")
-            ),
-            "{:?}",
-            setup.manual
+        assert!(setup.manual.is_empty());
+        let registration = &setup.registrations[0];
+        assert_eq!(registration.program, "claude");
+        assert_eq!(registration.check, ["mcp", "get", "igris"]);
+        assert_eq!(
+            registration.remove,
+            ["mcp", "remove", "--scope", "user", "igris"]
+        );
+        assert_eq!(
+            &registration.add[..5],
+            ["mcp", "add-json", "--scope", "user", "igris"]
+        );
+        let added: serde_json::Value = serde_json::from_str(&registration.add[5]).expect("json");
+        assert_eq!(added, registration.value);
+        assert_eq!(
+            added,
+            serde_json::json!({"command": "C:/bin/igris.exe", "args": ["mcp", "serve"]})
         );
     }
 }

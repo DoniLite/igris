@@ -8,7 +8,7 @@
 
 use igris_core::domain::policy::PolicyRules;
 use igris_integration_shared::ManagedKey;
-use igris_integration_shared::setup::{Setup, SetupFile};
+use igris_integration_shared::setup::{Format, Setup, SetupFile};
 use igris_integration_shared::{Adapter, ManagedList, Output, Rendered};
 use serde_json::{Value, json};
 use std::path::Path;
@@ -111,6 +111,7 @@ pub fn setup(exe: &str, home: &Path) -> Setup {
     Setup {
         harness: "opencode",
         files: vec![SetupFile {
+            format: Format::Json,
             path: home.join("opencode.json"),
             lists: Vec::new(),
             keys: vec![ManagedKey {
@@ -118,6 +119,7 @@ pub fn setup(exe: &str, home: &Path) -> Setup {
                 value: json!({"type": "local", "command": [exe, "mcp", "serve"]}),
             }],
         }],
+        registrations: Vec::new(),
         manual: Vec::new(),
         notes: vec!["OpenCode has no hooks: run `igris policy apply --harness opencode` per project to apply context policies.".to_owned()],
     }

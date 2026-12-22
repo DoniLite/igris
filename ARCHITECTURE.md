@@ -8,7 +8,7 @@ crates/igris-core/         domain rules, application operations, local adapters
 crates/igris-evolution/    source worktrees, change-set export, patch replay, candidate builds
 crates/igris-protocol-mcp/ MCP stdio transport and message mapping
 crates/igris-protocol-hooks/ harness hook payloads and responses (pre-tool, session start)
-integrations/shared/      Igris-owned harness config (JSON lists and keys, owned files), Git check, writes, setup, doctor
+integrations/shared/      Igris-owned harness config (JSON lists and keys, TOML keys, owned files, CLI registrations), Git check, writes, setup, doctor
 integrations/claude-code/  Claude Code permission rules from Igris policies; user hooks setup
 integrations/opencode/     OpenCode policies statements from Igris policies; MCP server setup
 integrations/codex/        Codex prefix rules in an Igris-owned rules file; user hooks setup

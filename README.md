@@ -25,7 +25,7 @@ igris setup            # preview
 igris setup --apply    # write
 ```
 
-Igris adds its MCP server and hooks to the user configuration of Claude Code, Codex, and OpenCode, changing only entries it owns, and prints what it cannot write itself (Claude Code's MCP registration, Codex's `config.toml` table, Hermes's `config.yaml`). `igris setup --remove --apply` takes its entries out. See [docs/harnesses.md](docs/harnesses.md).
+Igris adds its MCP server and hooks to the user configuration of Claude Code, Codex, and OpenCode, changing only entries it owns: hooks and MCP server entries in their files, Codex's `config.toml` edited in place, and Claude Code's MCP server registered through the `claude` CLI. It prints what it cannot write itself, Hermes's `config.yaml` entries. `igris setup --remove --apply` takes its entries out. See [docs/harnesses.md](docs/harnesses.md).
 
 ## Use as an MCP server
 

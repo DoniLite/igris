@@ -8,9 +8,9 @@
 //! reports the gap instead.
 
 use igris_core::domain::policy::PolicyRules;
-use igris_integration_shared::setup::{Setup, SetupFile};
+use igris_integration_shared::setup::{Format, Setup, SetupFile};
 use igris_integration_shared::{Adapter, OWNED_FILE_MARKER, Output, Rendered};
-use igris_integration_shared::{ManagedList, command_line};
+use igris_integration_shared::{ManagedKey, ManagedList, command_line};
 use serde_json::json;
 use std::path::Path;
 
@@ -121,7 +121,7 @@ fn starlark_string(text: &str) -> String {
     format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\""))
 }
 
-/// User-level setup: the Igris pre-tool and session-start hooks in `hooks.json`, and the MCP server entry for `config.toml`.
+/// User-level setup: the Igris pre-tool and session-start hooks in `hooks.json`, and the MCP server in `config.toml`.
 pub fn setup(exe: &str, home: &Path) -> Setup {
     let hook = |matcher: &str, event: &str, message: &str| {
         json!({
@@ -136,32 +136,42 @@ pub fn setup(exe: &str, home: &Path) -> Setup {
     };
     Setup {
         harness: "codex",
-        files: vec![SetupFile {
-            path: home.join("hooks.json"),
-            lists: vec![
-                ManagedList {
-                    path: vec!["hooks", "PreToolUse"],
-                    entries: vec![hook(
-                        "Bash|apply_patch",
-                        "pre-tool-use",
-                        "Igris policy check",
-                    )],
-                },
-                ManagedList {
-                    path: vec!["hooks", "SessionStart"],
-                    entries: vec![hook(
-                        "startup|resume|clear|compact",
-                        "session-start",
-                        "Loading Igris context",
-                    )],
-                },
-            ],
-            keys: Vec::new(),
-        }],
-        manual: vec![format!(
-            "Add the MCP server to {}:\n[mcp_servers.igris]\ncommand = \"{exe}\"\nargs = [\"mcp\", \"serve\"]",
-            home.join("config.toml").display()
-        )],
+        files: vec![
+            SetupFile {
+                format: Format::Json,
+                path: home.join("hooks.json"),
+                lists: vec![
+                    ManagedList {
+                        path: vec!["hooks", "PreToolUse"],
+                        entries: vec![hook(
+                            "Bash|apply_patch",
+                            "pre-tool-use",
+                            "Igris policy check",
+                        )],
+                    },
+                    ManagedList {
+                        path: vec!["hooks", "SessionStart"],
+                        entries: vec![hook(
+                            "startup|resume|clear|compact",
+                            "session-start",
+                            "Loading Igris context",
+                        )],
+                    },
+                ],
+                keys: Vec::new(),
+            },
+            SetupFile {
+                path: home.join("config.toml"),
+                format: Format::Toml,
+                lists: Vec::new(),
+                keys: vec![ManagedKey {
+                    path: vec!["mcp_servers", "igris"],
+                    value: json!({"command": exe, "args": ["mcp", "serve"]}),
+                }],
+            },
+        ],
+        registrations: Vec::new(),
+        manual: Vec::new(),
         notes: vec![
             "Codex runs new or changed hooks only once trusted: review them with /hooks."
                 .to_owned(),
@@ -307,11 +317,14 @@ mod setup_tests {
             "C:/bin/igris.exe hook session-start --harness codex"
         );
         assert!(setup.notes.iter().any(|note| note.contains("/hooks")));
-        assert!(
-            setup
-                .manual
-                .iter()
-                .any(|step| step.contains("[mcp_servers.igris]"))
+        assert!(setup.manual.is_empty());
+        let config = &setup.files[1];
+        assert_eq!(config.path, Path::new("C:/home/.codex/config.toml"));
+        assert_eq!(config.format, Format::Toml);
+        assert_eq!(config.keys[0].path, ["mcp_servers", "igris"]);
+        assert_eq!(
+            config.keys[0].value,
+            serde_json::json!({"command": "C:/bin/igris.exe", "args": ["mcp", "serve"]})
         );
     }
 }

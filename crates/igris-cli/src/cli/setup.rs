@@ -2,9 +2,11 @@
 //! user configuration. Preview by default; `--apply` writes; `--remove`
 //! takes out what Igris added.
 
-use igris_integration_shared::setup::{self, Setup};
+use igris_integration_shared::setup::{self, RegistrationAction, Setup};
 use std::env;
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 use super::{option_value, policy::locations};
 
@@ -38,7 +40,12 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
             continue;
         }
         let setup = harness_setup(harness, &exe, &dir);
-        if let Err(error) = report(&setup, &state_dir, apply, remove) {
+        let registrations = if home_option.is_some() {
+            Registrations::Shown
+        } else {
+            Registrations::Run
+        };
+        if let Err(error) = report(&setup, &state_dir, apply, remove, registrations) {
             println!("   error: {error}");
             failed = true;
         }
@@ -112,7 +119,22 @@ fn harness_setup(harness: &str, exe: &str, dir: &Path) -> Setup {
     }
 }
 
-fn report(setup: &Setup, state_dir: &Path, apply: bool, remove: bool) -> Result<(), String> {
+/// Whether registrations call the harness's CLI. With `--home` they are
+/// only shown: the CLI writes the real user configuration whatever the
+/// home directory given to Igris.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Registrations {
+    Run,
+    Shown,
+}
+
+fn report(
+    setup: &Setup,
+    state_dir: &Path,
+    apply: bool,
+    remove: bool,
+    registrations: Registrations,
+) -> Result<(), String> {
     let files = setup::prepare(setup, state_dir, remove)?;
     for file in &files {
         let plan = &file.plan;
@@ -134,6 +156,7 @@ fn report(setup: &Setup, state_dir: &Path, apply: bool, remove: bool) -> Result<
             setup::write(file)?;
         }
     }
+    report_registrations(setup, state_dir, apply, remove, registrations)?;
     if !remove {
         for step in &setup.manual {
             println!("   to do by hand: {}", step.replace('\n', "\n     "));
@@ -143,6 +166,106 @@ fn report(setup: &Setup, state_dir: &Path, apply: bool, remove: bool) -> Result<
         }
     }
     Ok(())
+}
+
+fn report_registrations(
+    setup: &Setup,
+    state_dir: &Path,
+    apply: bool,
+    remove: bool,
+    registrations: Registrations,
+) -> Result<(), String> {
+    if setup.registrations.is_empty() {
+        return Ok(());
+    }
+    if registrations == Registrations::Shown {
+        for registration in &setup.registrations {
+            println!(
+                "   {} not registered with --home (`{}` would change your real configuration): {} {}",
+                registration.name,
+                registration.program,
+                registration.program,
+                registration.add.join(" ")
+            );
+        }
+        return Ok(());
+    }
+    let path = env::var_os("PATH").unwrap_or_default();
+    let extensions = env::var("PATHEXT").unwrap_or_else(|_| ".EXE;.CMD;.BAT".to_owned());
+    let run = |program: &str, args: &[String]| run_program(program, args, &path, &extensions);
+    let prepared = match setup::prepare_registrations(setup, state_dir, remove, &run) {
+        Ok(prepared) => prepared,
+        Err(error) => {
+            for registration in &setup.registrations {
+                println!(
+                    "   {}: {error}; to do by hand: {} {}",
+                    registration.name,
+                    registration.program,
+                    registration.add.join(" ")
+                );
+            }
+            return Ok(());
+        }
+    };
+    for item in &prepared {
+        let name = item.registration.name;
+        let program = item.registration.program;
+        let text = match item.action {
+            RegistrationAction::UpToDate => format!("{name}: up to date"),
+            RegistrationAction::Add => format!("{name}: + {}", item.registration.value),
+            RegistrationAction::Replace => {
+                format!("{name}: replaced by {}", item.registration.value)
+            }
+            RegistrationAction::Remove => format!("{name}: - removed through `{program}`"),
+            RegistrationAction::Forget => format!("{name}: already removed; forgotten"),
+            RegistrationAction::Kept => {
+                format!("{name}: = already registered, not by Igris; left unchanged")
+            }
+            RegistrationAction::Nothing => continue,
+        };
+        println!("   {text}");
+        if apply {
+            setup::write_registration(item, &run)?;
+        }
+    }
+    Ok(())
+}
+
+/// Runs a harness CLI found on `path`, with its output captured.
+fn run_program(
+    program: &str,
+    args: &[String],
+    path: &OsStr,
+    extensions: &str,
+) -> Result<bool, String> {
+    let executable = find_program(program, path, extensions).ok_or("not found on PATH")?;
+    let output = Command::new(&executable)
+        .args(args)
+        .output()
+        .map_err(|error| format!("cannot run {}: {error}", executable.display()))?;
+    if !output.status.success() && args.get(1).is_some_and(|word| word != "get") {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        println!("     {program}: {}", stderr.trim());
+    }
+    Ok(output.status.success())
+}
+
+/// The first `program` on `path`, trying each Windows extension too.
+fn find_program(program: &str, path: &OsStr, extensions: &str) -> Option<PathBuf> {
+    let names: Vec<String> = std::iter::once(program.to_owned())
+        .chain(
+            extensions
+                .split(';')
+                .filter(|extension| !extension.is_empty())
+                .map(|extension| format!("{program}{}", extension.to_ascii_lowercase())),
+        )
+        .collect();
+    env::split_paths(path).find_map(|dir| {
+        names
+            .iter()
+            .map(|name| dir.join(name))
+            .find(|candidate| candidate.is_file())
+    })
 }
 
 #[cfg(test)]
@@ -186,6 +309,21 @@ mod tests {
             harness_dir("codex", Some(Path::new("T:/tmp")), &env).expect("dir"),
             Path::new("T:/tmp/.codex")
         );
+    }
+
+    #[test]
+    fn programs_are_found_with_windows_extensions() {
+        let dir = std::env::temp_dir().join(format!("igris-find-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("bin")).expect("dir");
+        std::fs::write(dir.join("bin/claude.cmd"), "@echo off").expect("cmd");
+        let path = env::join_paths([dir.join("empty"), dir.join("bin")]).expect("path");
+        assert_eq!(
+            find_program("claude", &path, ".EXE;.CMD"),
+            Some(dir.join("bin/claude.cmd"))
+        );
+        assert_eq!(find_program("codex", &path, ".EXE;.CMD"), None);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

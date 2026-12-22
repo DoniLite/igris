@@ -241,7 +241,7 @@ pub(crate) fn write_atomically(path: &Path, contents: &str) -> Result<(), String
         .map_err(|error| format!("cannot replace {}: {error}", path.display()))
 }
 
-fn remove_if_exists(path: &Path) -> Result<(), String> {
+pub(crate) fn remove_if_exists(path: &Path) -> Result<(), String> {
     match fs::remove_file(path) {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
