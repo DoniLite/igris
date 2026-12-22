@@ -8,7 +8,9 @@ crates/igris-core/         domain rules, application operations, local adapters
 crates/igris-evolution/    source worktrees, change-set export, patch replay, candidate builds
 crates/igris-protocol-mcp/ MCP stdio transport and message mapping
 crates/igris-protocol-hooks/ harness pre-tool hook payloads and responses
+integrations/shared/      Igris-owned entries in harness config: merge, ownership, Git check, writes
 integrations/claude-code/  Claude Code permission rules generated from Igris policies
+integrations/opencode/     OpenCode policies statements generated from Igris policies
 docs/                     product architecture, decisions, and distribution
 .github/                  source CI and release automation
 install/                  future end-user installers and update bootstrap
@@ -30,7 +32,7 @@ The current CLI process hosts MCP over stdio when invoked with `igris mcp serve`
 | Change control policy rules | `crates/igris-core/src/domain/policy.rs` and `application/policy.rs` | Decisions stay deny, ask, or no objection; never add an allow. |
 | Change project traversal or reads | `crates/igris-core/src/adapters/workspace_fs.rs` and `application/workspace.rs` | Preserve workspace scoping, ignore behavior, bounded output, and secret exclusions. |
 | Add installation or update behavior | `install/` and `docs/distribution.md` | Keep installed binaries and machine data separate. |
-| Add harness-specific setup | `integrations/<harness>/` | Keep configuration adapters outside capability policy. |
+| Add harness-specific setup | `integrations/<harness>/` | Provide an `Adapter` (file, render, gaps); reuse `integrations/shared` for ownership and writes. Report what the harness cannot enforce. |
 | Evolve Igris locally | `docs/evolution.md` | Keep shared changes as patches against public upstream; build candidates before activation. |
 
 ## Workspace traversal contract
@@ -53,4 +55,4 @@ Do not introduce a trait or extension point for hypothetical variation. Create a
 
 ## Current gaps
 
-There is no persistent code index, memory store, background job manager, Git synchronization, write capability, HTTP API, or user-level daemon yet. Policies are applied to Claude Code as generated deny and ask rules, and `igris hook pre-tool-use` serves pre-tool decisions to Claude Code, Codex, and Hermes Agent. There is no drift check, no hook installation command, and no static-rule adapter for OpenCode or Codex yet.
+There is no persistent code index, memory store, background job manager, Git synchronization, write capability, HTTP API, or user-level daemon yet. Policies are applied to Claude Code as generated deny and ask rules, and `igris hook pre-tool-use` serves pre-tool decisions to Claude Code, Codex, and Hermes Agent. OpenCode receives generated policies statements. There is no drift check, no hook installation command, and no static-rule adapter for Codex yet.

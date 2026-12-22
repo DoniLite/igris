@@ -5,7 +5,9 @@ members = [
     "crates/igris-protocol-mcp",
     "crates/igris-protocol-hooks",
     "crates/igris-cli",
+    "integrations/shared",
     "integrations/claude-code",
+    "integrations/opencode",
 ]
 resolver = "3"
 

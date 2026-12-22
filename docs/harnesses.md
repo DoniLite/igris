@@ -65,9 +65,22 @@ igris policy apply --harness claude-code --project <registry project id> --apply
 
 The command writes deny and ask rules into the project's `.claude/settings.local.json`. A denied path becomes a `Read(...)` and an `Edit(...)` rule; command rules become `Bash(...)` rules. Claude Code merges permission lists across settings files and no allow rule can lift a deny, so these rules only add restrictions.
 
-Igris records the rules it added under `state/claude-code/<project id>.json` next to the registry and later replaces only those. Rules written by a person stay untouched. Writing is refused when Git would track the settings file, because generated rules name other contexts; ignore `.claude/settings.local.json` in the project or in your global Git excludes first.
+Igris records the rules it added under `state/<harness>/<project id>.json` next to the registry and later replaces only those. Rules written by a person stay untouched. Writing is refused when Git would track the settings file, because generated rules name other contexts; ignore `.claude/settings.local.json` in the project or in your global Git excludes first.
 
 Bash rules are pattern matches, not a security boundary: a command can be written in forms a pattern does not catch. Path deny rules and the harness sandbox carry the guarantee.
+
+### OpenCode
+
+```powershell
+igris policy apply --harness opencode --project <registry project id>           # dry run
+igris policy apply --harness opencode --project <registry project id> --apply
+```
+
+The command writes into the project's `.opencode/opencode.json` (V2 format). Denied paths and commands become `policies` statements (`{"action": "tool.use", "resource": "read:<pattern>", "effect": "deny"}`), which only tighten and outrank permissions. Confirmation rules become `permissions` entries with `"effect": "ask"`, appended after existing entries.
+
+OpenCode patterns support `*` (which crosses `/`) and `?`. Igris converts `**` to `*`, which can only deny more paths, and a leading `**/` also covers the project root. Patterns using `[...]` or `{...}` are refused.
+
+The command prints what OpenCode cannot enforce: `grep` and `glob` match their pattern rather than the searched path, shell commands are not path-checked, and an `ask` permission can be lifted by a later matching permission rule. As with Claude Code, writing is refused when Git would track the file; the file must be ignored even if the repository commits other `.opencode/` content. The file must be plain JSON: Igris refuses to rewrite a file it cannot parse.
 
 ### Pre-tool hook
 

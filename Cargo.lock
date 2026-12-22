@@ -173,8 +173,11 @@ dependencies = [
  "igris-core",
  "igris-evolution",
  "igris-integration-claude",
+ "igris-integration-opencode",
+ "igris-integration-shared",
  "igris-protocol-hooks",
  "igris-protocol-mcp",
+ "serde_json",
 ]
 
 [[package]]
@@ -199,6 +202,24 @@ dependencies = [
 
 [[package]]
 name = "igris-integration-claude"
+version = "0.1.0"
+dependencies = [
+ "igris-core",
+ "igris-integration-shared",
+ "serde_json",
+]
+
+[[package]]
+name = "igris-integration-opencode"
+version = "0.1.0"
+dependencies = [
+ "igris-core",
+ "igris-integration-shared",
+ "serde_json",
+]
+
+[[package]]
+name = "igris-integration-shared"
 version = "0.1.0"
 dependencies = [
  "igris-core",

@@ -1,0 +1,229 @@
+//! OpenCode adapter: translates Igris policies into OpenCode V2 `policies`
+//! statements in a project's `.opencode/opencode.json`.
+//!
+//! OpenCode policies only tighten what permissions allow, never prompt, and
+//! outrank permissions, so denials are written as `tool.use` deny
+//! statements. Confirmation rules can only be expressed as `permissions`
+//! entries, where a later matching rule can lift them; that gap is reported.
+
+use igris_core::domain::policy::PolicyRules;
+use igris_integration_shared::{Adapter, ManagedList, Rendered};
+use serde_json::{Value, json};
+
+pub const ADAPTER: Adapter = Adapter {
+    name: "opencode",
+    config_file: |root| root.join(".opencode").join("opencode.json"),
+    render,
+};
+
+fn render(policy: &PolicyRules) -> Result<Rendered, String> {
+    let mut statements = Vec::new();
+    let mut permissions = Vec::new();
+    let mut gaps = Vec::new();
+
+    let mut paths = Vec::new();
+    for pattern in &policy.paths.deny {
+        paths.extend(path_patterns(pattern)?);
+    }
+    for action in ["read", "edit"] {
+        for path in &paths {
+            statements.push(deny(&format!("{action}:{path}")));
+        }
+    }
+    if !paths.is_empty() {
+        gaps.push(
+            "OpenCode `grep` and `glob` match their pattern, not the searched path, and shell \
+             commands such as `cat` are not path-checked: denied paths are not covered there"
+                .to_owned(),
+        );
+    }
+    for pattern in &policy.commands.deny {
+        statements.push(deny(&format!("shell:{}", command_pattern(pattern)?)));
+    }
+    for pattern in &policy.commands.ask {
+        let pattern = command_pattern(pattern)?;
+        gaps.push(format!(
+            "confirmation for `{pattern}` is an OpenCode permission, which a later matching \
+             permission rule can lift"
+        ));
+        permissions.push(json!({"action": "shell", "resource": pattern, "effect": "ask"}));
+    }
+
+    let mut lists = Vec::new();
+    if !statements.is_empty() {
+        lists.push(ManagedList {
+            path: vec!["policies"],
+            entries: statements,
+        });
+    }
+    if !permissions.is_empty() {
+        lists.push(ManagedList {
+            path: vec!["permissions"],
+            entries: permissions,
+        });
+    }
+    Ok(Rendered { lists, gaps })
+}
+
+fn deny(resource: &str) -> Value {
+    json!({"action": "tool.use", "resource": resource, "effect": "deny"})
+}
+
+/// OpenCode patterns have `*` (crossing `/`) and `?` only. `**` becomes `*`,
+/// which can only match more paths: over-denying is safe. A leading `**/`
+/// also yields the bare pattern so files at the project root are covered.
+fn path_patterns(pattern: &str) -> Result<Vec<String>, String> {
+    reject_unsupported(pattern)?;
+    let path = pattern.replace('\\', "/");
+    let collapse = |text: &str| {
+        text.replace("/**/", "/*")
+            .replace("/**", "/*")
+            .replace("**", "*")
+    };
+    Ok(match path.strip_prefix("**/") {
+        Some(rest) => vec![collapse(rest), format!("*/{}", collapse(rest))],
+        None => vec![collapse(&path)],
+    })
+}
+
+fn command_pattern(pattern: &str) -> Result<String, String> {
+    reject_unsupported(pattern)?;
+    Ok(pattern.split_whitespace().collect::<Vec<_>>().join(" "))
+}
+
+fn reject_unsupported(pattern: &str) -> Result<(), String> {
+    if pattern.contains(['[', ']', '{', '}']) {
+        return Err(format!(
+            "pattern `{pattern}` uses wildcards OpenCode cannot express; use only `*` and `?`"
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use igris_core::domain::policy::{CommandRules, PathRules, SCHEMA_VERSION};
+
+    use std::path::Path;
+
+    fn rules(paths_deny: &[&str], ask: &[&str], deny: &[&str]) -> PolicyRules {
+        let to_vec = |items: &[&str]| items.iter().map(|item| item.to_string()).collect();
+        PolicyRules {
+            schema_version: SCHEMA_VERSION,
+            paths: PathRules {
+                deny: to_vec(paths_deny),
+            },
+            commands: CommandRules {
+                ask: to_vec(ask),
+                deny: to_vec(deny),
+            },
+        }
+    }
+
+    fn policies(rendered: &Rendered) -> Vec<Value> {
+        rendered
+            .lists
+            .iter()
+            .find(|list| list.path == vec!["policies"])
+            .map(|list| list.entries.clone())
+            .unwrap_or_default()
+    }
+
+    fn permissions(rendered: &Rendered) -> Vec<Value> {
+        rendered
+            .lists
+            .iter()
+            .find(|list| list.path == vec!["permissions"])
+            .map(|list| list.entries.clone())
+            .unwrap_or_default()
+    }
+
+    fn deny(resource: &str) -> Value {
+        json!({"action": "tool.use", "resource": resource, "effect": "deny"})
+    }
+
+    #[test]
+    fn the_adapter_writes_the_project_opencode_directory() {
+        assert_eq!(
+            (ADAPTER.config_file)(Path::new("/p")),
+            Path::new("/p").join(".opencode").join("opencode.json")
+        );
+    }
+
+    #[test]
+    fn a_denied_path_becomes_read_and_edit_policies() {
+        let rendered = render(&rules(&["C:/Projects/OBAAS/**"], &[], &[])).expect("render");
+        assert_eq!(
+            policies(&rendered),
+            vec![
+                deny("read:C:/Projects/OBAAS/*"),
+                deny("edit:C:/Projects/OBAAS/*")
+            ]
+        );
+    }
+
+    #[test]
+    fn backslashes_are_converted() {
+        let rendered = render(&rules(&[r"D:\Work\**"], &[], &[])).expect("render");
+        assert_eq!(policies(&rendered)[0], deny("read:D:/Work/*"));
+    }
+
+    #[test]
+    fn a_leading_any_depth_prefix_also_covers_the_root() {
+        let rendered = render(&rules(&["**/.env*"], &[], &[])).expect("render");
+        assert_eq!(
+            policies(&rendered),
+            vec![
+                deny("read:.env*"),
+                deny("read:*/.env*"),
+                deny("edit:.env*"),
+                deny("edit:*/.env*")
+            ]
+        );
+    }
+
+    #[test]
+    fn a_denied_command_becomes_a_shell_policy() {
+        let rendered = render(&rules(&[], &[], &["rm -rf*"])).expect("render");
+        assert_eq!(policies(&rendered), vec![deny("shell:rm -rf*")]);
+    }
+
+    #[test]
+    fn a_confirmation_rule_becomes_an_ask_permission_and_a_reported_gap() {
+        let rendered = render(&rules(&[], &["git push*"], &[])).expect("render");
+        assert_eq!(
+            permissions(&rendered),
+            vec![json!({"action": "shell", "resource": "git push*", "effect": "ask"})]
+        );
+        assert!(
+            rendered.gaps.iter().any(|gap| gap.contains("git push*")),
+            "{:?}",
+            rendered.gaps
+        );
+    }
+
+    #[test]
+    fn path_denials_report_that_search_tools_are_not_covered() {
+        let rendered = render(&rules(&["C:/x/**"], &[], &[])).expect("render");
+        assert!(
+            rendered.gaps.iter().any(|gap| gap.contains("grep")),
+            "{:?}",
+            rendered.gaps
+        );
+    }
+
+    #[test]
+    fn a_pattern_opencode_cannot_express_is_rejected() {
+        assert!(render(&rules(&["C:/[ab]/**"], &[], &[])).is_err());
+        assert!(render(&rules(&[], &["git {push,pull}"], &[])).is_err());
+    }
+
+    #[test]
+    fn an_empty_policy_renders_nothing() {
+        let rendered = render(&rules(&[], &[], &[])).expect("render");
+        assert!(policies(&rendered).is_empty());
+        assert!(permissions(&rendered).is_empty());
+        assert!(rendered.gaps.is_empty());
+    }
+}

@@ -8,5 +8,5 @@ description = "Claude Code configuration adapter for Igris policies"
 
 [dependencies]
 igris-core = { path = "../../crates/igris-core" }
-serde = { version = "1", features = ["derive"] }
-serde_json = { version = "1", features = ["preserve_order"] }
+igris-integration-shared = { path = "../shared" }
+serde_json = "1"

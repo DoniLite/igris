@@ -1,7 +1,7 @@
-//! Applies a context policy to one project's Claude Code local settings.
+//! Applies a context policy to one project's harness configuration file.
 
-use crate::rules;
-use crate::settings::{self, Owned, Plan};
+use crate::merge::{self, Owned, Plan};
+use crate::{Adapter, Rendered};
 use igris_core::application::policy as policy_app;
 use igris_core::domain::policy::{PolicyRules, SCHEMA_VERSION};
 use igris_core::domain::registry::Registry;
@@ -10,16 +10,21 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-/// Where a project's generated rules and Igris's ownership record live.
+/// Where a project's generated entries and Igris's ownership record live.
 #[derive(Debug, Clone)]
 pub struct Target {
     pub project_root: PathBuf,
-    pub settings_path: PathBuf,
+    pub config_path: PathBuf,
     pub state_path: PathBuf,
 }
 
 impl Target {
-    pub fn new(project_root: &Path, state_dir: &Path, project_id: &str) -> Result<Self, String> {
+    pub fn new(
+        adapter: &Adapter,
+        project_root: &Path,
+        state_dir: &Path,
+        project_id: &str,
+    ) -> Result<Self, String> {
         if project_id.is_empty()
             || !project_id.chars().all(|character| {
                 character.is_ascii_alphanumeric() || matches!(character, '-' | '_')
@@ -31,9 +36,9 @@ impl Target {
         }
         Ok(Target {
             project_root: project_root.to_path_buf(),
-            settings_path: project_root.join(".claude").join("settings.local.json"),
+            config_path: (adapter.config_file)(project_root),
             state_path: state_dir
-                .join("claude-code")
+                .join(adapter.name)
                 .join(format!("{project_id}.json")),
         })
     }
@@ -50,6 +55,8 @@ pub enum GitStatus {
 pub struct Prepared {
     pub plan: Plan,
     pub git: GitStatus,
+    /// Policy rules the harness cannot enforce.
+    pub gaps: Vec<String>,
     previous: Owned,
 }
 
@@ -63,9 +70,10 @@ pub struct ProjectChange {
     pub prepared: Prepared,
 }
 
-/// Prepares the Claude Code rules of a registered project from the policy
-/// of its organization. Writes nothing.
+/// Prepares a registered project's harness configuration from the policy of
+/// its organization. Writes nothing.
 pub fn prepare_project(
+    adapter: &Adapter,
     registry: &Registry,
     project_id: &str,
     policies_dir: &Path,
@@ -77,8 +85,8 @@ pub fn prepare_project(
         .find(|project| project.id == project_id)
         .ok_or_else(|| format!("no registered project has id `{project_id}`"))?;
     let rules = policy_app::load_rules(policies_dir, &project.organization)?;
-    let target = Target::new(Path::new(&project.path), state_dir, &project.id)?;
-    let prepared = prepare(&target, rules.as_ref())?;
+    let target = Target::new(adapter, Path::new(&project.path), state_dir, &project.id)?;
+    let prepared = prepare(adapter, &target, rules.as_ref())?;
     Ok(ProjectChange {
         project_id: project.id.clone(),
         context: project.organization.clone(),
@@ -89,14 +97,18 @@ pub fn prepare_project(
 }
 
 /// Computes the change without writing anything. A missing policy yields
-/// no rules, so rules Igris added earlier are removed.
-pub fn prepare(target: &Target, rules: Option<&PolicyRules>) -> Result<Prepared, String> {
+/// no entries, so entries Igris added earlier are removed.
+pub fn prepare(
+    adapter: &Adapter,
+    target: &Target,
+    rules: Option<&PolicyRules>,
+) -> Result<Prepared, String> {
     let empty = PolicyRules {
         schema_version: SCHEMA_VERSION,
         paths: Default::default(),
         commands: Default::default(),
     };
-    let generated = rules::render(rules.unwrap_or(&empty))?;
+    let Rendered { lists, gaps } = (adapter.render)(rules.unwrap_or(&empty))?;
     let previous = match read_if_exists(&target.state_path)? {
         Some(text) => serde_json::from_str(&text).map_err(|error| {
             format!(
@@ -106,44 +118,38 @@ pub fn prepare(target: &Target, rules: Option<&PolicyRules>) -> Result<Prepared,
         })?,
         None => Owned::default(),
     };
-    let current = read_if_exists(&target.settings_path)?;
-    let plan = settings::plan(current.as_deref(), &previous, &generated)
-        .map_err(|error| format!("{}: {error}", target.settings_path.display()))?;
+    let current = read_if_exists(&target.config_path)?;
+    let plan = merge::plan(current.as_deref(), &previous, &lists)
+        .map_err(|error| format!("{}: {error}", target.config_path.display()))?;
     Ok(Prepared {
         plan,
         git: git_status(target)?,
+        gaps,
         previous,
     })
 }
 
-/// Writes a prepared change. Refuses when Git would track the settings file:
-/// generated rules name other contexts and must not reach a shared repository.
+/// Writes a prepared change. Refuses when Git would track the file:
+/// generated entries name other contexts and must not reach a shared
+/// repository.
 pub fn write(target: &Target, prepared: &Prepared) -> Result<(), String> {
     if prepared.git == GitStatus::NotIgnored {
         return Err(format!(
             "refusing to write {}: Git does not ignore it, so generated rules could be committed; \
-             add `.claude/settings.local.json` to the project's .gitignore or your global excludes",
-            target.settings_path.display()
+             add it to the project's .gitignore or your global Git excludes",
+            target.config_path.display()
         ));
     }
     if prepared.plan.changes_nothing() {
         return Ok(());
     }
-    // Record the union first: if writing the settings fails, no rule Igris
-    // added is ever mistaken for a rule a person wrote.
-    let mut union = prepared.previous.clone();
-    for rule in &prepared.plan.owned.deny {
-        if !union.deny.contains(rule) {
-            union.deny.push(rule.clone());
-        }
-    }
-    for rule in &prepared.plan.owned.ask {
-        if !union.ask.contains(rule) {
-            union.ask.push(rule.clone());
-        }
-    }
-    write_state(&target.state_path, &union)?;
-    write_atomically(&target.settings_path, &prepared.plan.settings)?;
+    // Record the union first: if writing the configuration fails, no entry
+    // Igris added is ever mistaken for an entry a person wrote.
+    write_state(
+        &target.state_path,
+        &prepared.previous.union(&prepared.plan.owned),
+    )?;
+    write_atomically(&target.config_path, &prepared.plan.document)?;
     write_state(&target.state_path, &prepared.plan.owned)
 }
 
@@ -189,7 +195,7 @@ fn git_status(target: &Target) -> Result<GitStatus, String> {
         .arg("-C")
         .arg(&target.project_root)
         .args(["check-ignore", "-q", "--"])
-        .arg(&target.settings_path)
+        .arg(&target.config_path)
         .status()
         .map_err(|error| format!("cannot run git: {error}"))?;
     match status.code() {
@@ -197,7 +203,7 @@ fn git_status(target: &Target) -> Result<GitStatus, String> {
         Some(1) => Ok(GitStatus::NotIgnored),
         _ => Err(format!(
             "git check-ignore failed for {}",
-            target.settings_path.display()
+            target.config_path.display()
         )),
     }
 }
@@ -205,14 +211,33 @@ fn git_status(target: &Target) -> Result<GitStatus, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ManagedList;
     use igris_core::domain::policy::{CommandRules, PathRules};
+    use serde_json::json;
+
+    /// A minimal adapter: each denied path becomes one string entry.
+    fn render(rules: &PolicyRules) -> Result<Rendered, String> {
+        Ok(Rendered {
+            lists: vec![ManagedList {
+                path: vec!["rules", "deny"],
+                entries: rules.paths.deny.iter().map(|path| json!(path)).collect(),
+            }],
+            gaps: vec!["test gap".to_owned()],
+        })
+    }
+
+    const ADAPTER: Adapter = Adapter {
+        name: "test-harness",
+        config_file: |root| root.join(".harness").join("local.json"),
+        render,
+    };
 
     struct TempDir(PathBuf);
 
     impl TempDir {
         fn new(name: &str) -> Self {
             let path =
-                std::env::temp_dir().join(format!("igris-claude-{name}-{}", std::process::id()));
+                std::env::temp_dir().join(format!("igris-shared-{name}-{}", std::process::id()));
             let _ = fs::remove_dir_all(&path);
             fs::create_dir_all(&path).expect("create temp dir");
             TempDir(path)
@@ -239,12 +264,9 @@ mod tests {
         PolicyRules {
             schema_version: SCHEMA_VERSION,
             paths: PathRules {
-                deny: vec!["C:/Projects/OBAAS/**".to_owned()],
+                deny: vec!["C:/Projects/OBAAS/**".to_owned(), "**/.env*".to_owned()],
             },
-            commands: CommandRules {
-                ask: vec!["git push*".to_owned()],
-                deny: Vec::new(),
-            },
+            commands: CommandRules::default(),
         }
     }
 
@@ -252,99 +274,87 @@ mod tests {
         let dir = TempDir::new(name);
         let project = dir.0.join("project");
         fs::create_dir_all(&project).expect("project dir");
-        let target = Target::new(&project, &dir.0.join("state"), "app").expect("target");
+        let target = Target::new(&ADAPTER, &project, &dir.0.join("state"), "app").expect("target");
         (dir, target)
     }
 
     #[test]
-    fn the_target_points_at_the_project_local_settings() {
+    fn the_target_uses_the_adapter_file_and_state_directory() {
         let (dir, target) = setup("target");
         assert_eq!(
-            target.settings_path,
-            dir.0
-                .join("project")
-                .join(".claude")
-                .join("settings.local.json")
+            target.config_path,
+            dir.0.join("project").join(".harness").join("local.json")
         );
         assert_eq!(
             target.state_path,
-            dir.0.join("state").join("claude-code").join("app.json")
+            dir.0.join("state").join("test-harness").join("app.json")
         );
     }
 
     #[test]
     fn an_unsafe_project_id_is_rejected() {
         let dir = TempDir::new("unsafe-id");
-        assert!(Target::new(&dir.0, &dir.0, "../app").is_err());
+        assert!(Target::new(&ADAPTER, &dir.0, &dir.0, "../app").is_err());
     }
 
     #[test]
-    fn preparing_writes_nothing() {
+    fn preparing_writes_nothing_and_reports_gaps() {
         let (_dir, target) = setup("dry-run");
-        let prepared = prepare(&target, Some(&policy())).expect("prepare");
+        let prepared = prepare(&ADAPTER, &target, Some(&policy())).expect("prepare");
         assert!(!prepared.plan.added.is_empty());
-        assert!(!target.settings_path.exists());
+        assert_eq!(prepared.gaps, vec!["test gap".to_owned()]);
+        assert!(!target.config_path.exists());
         assert!(!target.state_path.exists());
     }
 
     #[test]
-    fn outside_a_git_repository_the_rules_and_ownership_are_written() {
+    fn outside_a_git_repository_entries_and_ownership_are_written() {
         let (_dir, target) = setup("no-repo");
-        let prepared = prepare(&target, Some(&policy())).expect("prepare");
+        let prepared = prepare(&ADAPTER, &target, Some(&policy())).expect("prepare");
         assert_eq!(prepared.git, GitStatus::NotARepository);
         write(&target, &prepared).expect("write");
-        let settings = fs::read_to_string(&target.settings_path).expect("settings");
-        assert!(
-            settings.contains("Read(//c/Projects/OBAAS/**)"),
-            "{settings}"
-        );
+        let written = fs::read_to_string(&target.config_path).expect("config");
+        assert!(written.contains("C:/Projects/OBAAS/**"), "{written}");
         assert!(target.state_path.exists());
-        let again = prepare(&target, Some(&policy())).expect("prepare again");
+        let again = prepare(&ADAPTER, &target, Some(&policy())).expect("prepare again");
         assert!(again.plan.changes_nothing());
     }
 
     #[test]
-    fn a_settings_file_git_would_track_is_refused() {
+    fn a_file_git_would_track_is_refused() {
         let (_dir, target) = setup("tracked");
         git(&target.project_root, &["init", "-q"]);
         git(
             &target.project_root,
             &["config", "core.excludesFile", "/dev/null/none"],
         );
-        let prepared = prepare(&target, Some(&policy())).expect("prepare");
+        let prepared = prepare(&ADAPTER, &target, Some(&policy())).expect("prepare");
         assert_eq!(prepared.git, GitStatus::NotIgnored);
         let error = write(&target, &prepared).expect_err("must refuse");
-        assert!(
-            error.contains("gitignore") || error.contains("ignored"),
-            "{error}"
-        );
-        assert!(!target.settings_path.exists());
+        assert!(error.contains("ignore"), "{error}");
+        assert!(!target.config_path.exists());
     }
 
     #[test]
-    fn a_settings_file_git_ignores_is_written() {
+    fn a_file_git_ignores_is_written() {
         let (_dir, target) = setup("ignored");
         git(&target.project_root, &["init", "-q"]);
-        fs::write(
-            target.project_root.join(".gitignore"),
-            ".claude/settings.local.json\n",
-        )
-        .expect("gitignore");
-        let prepared = prepare(&target, Some(&policy())).expect("prepare");
+        fs::write(target.project_root.join(".gitignore"), ".harness/\n").expect("gitignore");
+        let prepared = prepare(&ADAPTER, &target, Some(&policy())).expect("prepare");
         assert_eq!(prepared.git, GitStatus::Ignored);
         write(&target, &prepared).expect("write");
-        assert!(target.settings_path.exists());
+        assert!(target.config_path.exists());
     }
 
     #[test]
-    fn without_a_policy_rules_igris_added_are_removed() {
+    fn without_a_policy_entries_igris_added_are_removed() {
         let (_dir, target) = setup("removed");
-        let prepared = prepare(&target, Some(&policy())).expect("prepare");
+        let prepared = prepare(&ADAPTER, &target, Some(&policy())).expect("prepare");
         write(&target, &prepared).expect("write");
-        let cleared = prepare(&target, None).expect("prepare without policy");
-        assert_eq!(cleared.plan.removed.len(), 3);
+        let cleared = prepare(&ADAPTER, &target, None).expect("prepare without policy");
+        assert_eq!(cleared.plan.removed.len(), 2);
         write(&target, &cleared).expect("write");
-        let settings = fs::read_to_string(&target.settings_path).expect("settings");
-        assert!(!settings.contains("OBAAS"), "{settings}");
+        let written = fs::read_to_string(&target.config_path).expect("config");
+        assert!(!written.contains("OBAAS"), "{written}");
     }
 }
