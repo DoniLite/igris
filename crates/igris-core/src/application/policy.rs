@@ -1,0 +1,216 @@
+//! Policy operations: load the policy of the active context and decide on a
+//! harness action. Igris has no opinion outside registered projects and for
+//! contexts without a policy file.
+
+use crate::adapters::policy_file;
+use crate::domain::policy::{Action, Decision, Policy, PolicyRules};
+use crate::domain::registry::Registry;
+use std::path::{Path, PathBuf};
+
+/// The machine-local directory holding one `<context>.toml` per context.
+pub fn default_dir() -> Result<PathBuf, String> {
+    let registry = super::registry::default_path()?;
+    let config = registry
+        .parent()
+        .ok_or_else(|| "registry path has no parent directory".to_owned())?;
+    Ok(config.join("policies"))
+}
+
+/// Loads and compiles the policy of `context`, if one exists.
+pub fn load(dir: &Path, context: &str) -> Result<Option<Policy>, String> {
+    if context.is_empty()
+        || !context
+            .chars()
+            .all(|character| character.is_ascii_alphanumeric() || matches!(character, '-' | '_'))
+    {
+        return Err(format!(
+            "context name `{context}` must use only letters, digits, '-' or '_'"
+        ));
+    }
+    let path = dir.join(format!("{context}.toml"));
+    let Some(contents) = policy_file::read_if_exists(&path)? else {
+        return Ok(None);
+    };
+    let rules: PolicyRules = toml::from_str(&contents)
+        .map_err(|error| format!("invalid policy {}: {error}", path.display()))?;
+    Policy::compile(&rules)
+        .map(Some)
+        .map_err(|error| format!("invalid policy {}: {error}", path.display()))
+}
+
+/// Decides on `action`, performed by a harness working in `cwd`. The policy
+/// is the one of the context `cwd` belongs to; relative action paths are
+/// resolved against `cwd`.
+pub fn decide(
+    registry: &Registry,
+    dir: &Path,
+    cwd: &str,
+    action: Action<'_>,
+) -> Result<Decision, String> {
+    let Some(project) = registry.project_containing(cwd) else {
+        return Ok(Decision::NoObjection);
+    };
+    let Some(policy) = load(dir, &project.organization)? else {
+        return Ok(Decision::NoObjection);
+    };
+    let decision = match action {
+        Action::Read(path) => policy.evaluate(Action::Read(&absolute(cwd, path))),
+        Action::Write(path) => policy.evaluate(Action::Write(&absolute(cwd, path))),
+        Action::Command(command) => policy.evaluate(Action::Command(command)),
+    };
+    Ok(decision)
+}
+
+fn absolute(cwd: &str, path: &str) -> String {
+    let bytes = path.as_bytes();
+    let has_drive = bytes.len() >= 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && matches!(bytes[2], b'/' | b'\\');
+    if has_drive || path.starts_with(['/', '\\']) {
+        path.to_owned()
+    } else {
+        format!("{cwd}/{path}")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new(name: &str) -> Self {
+            let path =
+                std::env::temp_dir().join(format!("igris-policy-{name}-{}", std::process::id()));
+            let _ = fs::remove_dir_all(&path);
+            fs::create_dir_all(&path).expect("create temp dir");
+            TempDir(path)
+        }
+
+        fn write(&self, file: &str, contents: &str) {
+            fs::write(self.0.join(file), contents).expect("write policy");
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn registry() -> Registry {
+        toml::from_str(
+            r#"
+schema_version = 1
+[machine]
+id = "m"
+os = "windows"
+[control_plane]
+remote = "r"
+revision = "main"
+[[projects]]
+id = "app"
+organization = "Gurren"
+remote = "r"
+revision = "main"
+path = "C:/Projects/Gurren/app"
+"#,
+        )
+        .expect("test registry parses")
+    }
+
+    const GURREN: &str = r#"
+schema_version = 1
+[paths]
+deny = ["C:/Projects/OBAAS/**", "**/.env*"]
+[commands]
+ask = ["git push*"]
+"#;
+
+    #[test]
+    fn the_working_context_policy_denies_another_organization() {
+        let dir = TempDir::new("cross-org");
+        dir.write("Gurren.toml", GURREN);
+        let decision = decide(
+            &registry(),
+            &dir.0,
+            "C:/Projects/Gurren/app",
+            Action::Read("C:/Projects/OBAAS/api/main.rs"),
+        )
+        .expect("decision");
+        assert!(matches!(decision, Decision::Deny(_)), "{decision:?}");
+    }
+
+    #[test]
+    fn relative_paths_are_resolved_against_the_working_directory() {
+        let dir = TempDir::new("relative");
+        dir.write("Gurren.toml", GURREN);
+        let decision = decide(
+            &registry(),
+            &dir.0,
+            "C:/Projects/Gurren/app/src",
+            Action::Read("../../../OBAAS/api/main.rs"),
+        )
+        .expect("decision");
+        assert!(matches!(decision, Decision::Deny(_)), "{decision:?}");
+    }
+
+    #[test]
+    fn commands_follow_the_working_context_policy() {
+        let dir = TempDir::new("command");
+        dir.write("Gurren.toml", GURREN);
+        let decision = decide(
+            &registry(),
+            &dir.0,
+            "C:/Projects/Gurren/app",
+            Action::Command("git push origin main"),
+        )
+        .expect("decision");
+        assert!(matches!(decision, Decision::Ask(_)), "{decision:?}");
+    }
+
+    #[test]
+    fn outside_registered_projects_igris_has_no_objection() {
+        let dir = TempDir::new("unregistered");
+        dir.write("Gurren.toml", GURREN);
+        let decision = decide(
+            &registry(),
+            &dir.0,
+            "C:/Users/me/scratch",
+            Action::Read("C:/Projects/OBAAS/api/main.rs"),
+        )
+        .expect("decision");
+        assert_eq!(decision, Decision::NoObjection);
+    }
+
+    #[test]
+    fn a_context_without_a_policy_file_has_no_objection() {
+        let dir = TempDir::new("no-file");
+        assert!(load(&dir.0, "Gurren").expect("load").is_none());
+    }
+
+    #[test]
+    fn an_existing_policy_file_is_loaded() {
+        let dir = TempDir::new("load");
+        dir.write("Gurren.toml", GURREN);
+        assert!(load(&dir.0, "Gurren").expect("load").is_some());
+    }
+
+    #[test]
+    fn a_malformed_policy_names_its_file() {
+        let dir = TempDir::new("malformed");
+        dir.write("Gurren.toml", "schema_version = 1\n[paths]\nunknown = []\n");
+        let error = load(&dir.0, "Gurren").expect_err("unknown field is an error");
+        assert!(error.contains("Gurren.toml"), "{error}");
+    }
+
+    #[test]
+    fn a_context_name_cannot_point_outside_the_policy_directory() {
+        let dir = TempDir::new("traversal");
+        let error = load(&dir.0, "../secrets").expect_err("unsafe context name");
+        assert!(error.contains("context"), "{error}");
+    }
+}

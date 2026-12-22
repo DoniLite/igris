@@ -80,6 +80,15 @@ fn default_credential_ref() -> String {
 }
 
 impl Registry {
+    /// Returns the registered project whose checkout contains `path`.
+    /// When projects are nested, the deepest one wins.
+    pub fn project_containing(&self, path: &str) -> Option<&Project> {
+        self.projects
+            .iter()
+            .filter(|project| crate::domain::path::is_within(&project.path, path))
+            .max_by_key(|project| crate::domain::path::normalize(&project.path).len())
+    }
+
     pub fn validate(&self) -> Result<(), String> {
         if self.schema_version != SCHEMA_VERSION {
             return Err(format!(
@@ -183,4 +192,53 @@ fn validate_credential_ref(value: &str) -> Result<(), String> {
         }
     }
     Err("credential_ref must be 'none', 'env:VARIABLE', or 'keyring:SERVICE/ACCOUNT'".to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn registry(projects: &[(&str, &str, &str)]) -> Registry {
+        let mut text = String::from(
+            "schema_version = 1\n[machine]\nid = \"m\"\nos = \"windows\"\n\
+             [control_plane]\nremote = \"r\"\nrevision = \"main\"\n",
+        );
+        for (id, organization, path) in projects {
+            text.push_str(&format!(
+                "[[projects]]\nid = \"{id}\"\norganization = \"{organization}\"\n\
+                 remote = \"r\"\nrevision = \"main\"\npath = \"{path}\"\n"
+            ));
+        }
+        toml::from_str(&text).expect("test registry parses")
+    }
+
+    #[test]
+    fn finds_the_project_containing_a_path() {
+        let registry = registry(&[
+            ("app", "Gurren", "C:/Projects/Gurren/app"),
+            ("api", "OBAAS", "C:/Projects/OBAAS/api"),
+        ]);
+        let project = registry
+            .project_containing(r"C:\Projects\OBAAS\api\src")
+            .expect("path belongs to a project");
+        assert_eq!(project.id, "api");
+    }
+
+    #[test]
+    fn a_path_outside_every_project_has_no_project() {
+        let registry = registry(&[("app", "Gurren", "C:/Projects/Gurren/app")]);
+        assert!(registry.project_containing("C:/Users/me/notes").is_none());
+    }
+
+    #[test]
+    fn the_deepest_nested_project_wins() {
+        let registry = registry(&[
+            ("mono", "Gurren", "C:/Projects/Gurren/mono"),
+            ("web", "Personal", "C:/Projects/Gurren/mono/web"),
+        ]);
+        let project = registry
+            .project_containing("C:/Projects/Gurren/mono/web/src/app.ts")
+            .expect("path belongs to a project");
+        assert_eq!(project.id, "web");
+    }
 }
