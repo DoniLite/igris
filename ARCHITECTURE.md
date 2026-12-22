@@ -15,7 +15,8 @@ integrations/codex/        Codex prefix rules in an Igris-owned rules file; user
 integrations/hermes/       Hermes setup snippet (config.yaml is not rewritten)
 docs/                     product architecture, decisions, and distribution
 .github/                  source CI and release automation
-install/                  future end-user installers and update bootstrap
+install/scripts/          end-user installers (PowerShell, POSIX shell), published with each release
+install/update/           release download, checksum check, and self-replacement for `igris update`
 ```
 
 `igris-cli` and protocol packages call operations in `igris-core`. The core owns capability behavior and invariants; entry points translate user or protocol input and format results. Do not put workspace access policy or business rules in a protocol adapter.

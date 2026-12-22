@@ -1,0 +1,11 @@
+[package]
+name = "igris-update"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Release download, verification, and self-replacement for Igris"
+
+[dependencies]
+sha2 = "0.10"
+ureq = "3"

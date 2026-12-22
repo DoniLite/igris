@@ -18,6 +18,22 @@ cargo build --release
 
 The executable is `target/release/igris.exe` on Windows and `target/release/igris` on Linux and macOS. Its source package is `crates/igris-cli`.
 
+## Install
+
+Windows (PowerShell):
+
+```powershell
+irm https://github.com/DoniLite/igris/releases/latest/download/install.ps1 | iex
+```
+
+Linux and macOS:
+
+```sh
+curl -fsSL https://github.com/DoniLite/igris/releases/latest/download/install.sh | sh
+```
+
+The installers verify each download against the release's `SHA256SUMS`, and its build provenance when the GitHub CLI (`gh`) is installed. Update later with `igris update` (`igris update --check` only reports). See [docs/distribution.md](docs/distribution.md).
+
 ## Set up the harnesses
 
 ```powershell

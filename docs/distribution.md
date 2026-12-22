@@ -24,4 +24,10 @@ Removing the Igris executable and its harness registrations must leave project c
 
 Release assets are built by the public repository's CI from a version tag. Each release includes checksums and build provenance. Releases should be published as immutable GitHub releases after all platform assets have been attached. The installer and `igris update` use the same verification policy.
 
-This document describes the target distribution contract. Release automation, platform installers, update commands, and managed-daemon replacement are not implemented yet.
+## Current implementation
+
+- `.github/workflows/release.yml` builds `igris-<target>` binaries for `x86_64-pc-windows-msvc`, `x86_64-unknown-linux-musl`, `aarch64-unknown-linux-musl`, `aarch64-apple-darwin`, and `x86_64-apple-darwin` from a `v*` tag that matches the package version. It publishes them with `VERSION`, the two install scripts, `SHA256SUMS` covering every asset, and build provenance attestations, in one release. A manual run builds the same assets without publishing.
+- `install/scripts/install.ps1` installs to `%LOCALAPPDATA%\Programs\Igris\igris.exe` and adds that directory to the user `PATH`; `install/scripts/install.sh` installs to `~/.local/bin/igris`. Both verify `SHA256SUMS`, and the build provenance with `gh attestation verify` when the GitHub CLI is installed. `IGRIS_INSTALL_DIR`, `IGRIS_RELEASE_SOURCE`, and `IGRIS_NO_PATH_UPDATE` (PowerShell) or `IGRIS_TARGET` (shell) override the defaults.
+- `igris update [--check] [--source URL]` (`install/update`) reads `VERSION` and `SHA256SUMS` from the latest release, downloads the binary for the platform, verifies its checksum and, with `gh`, its provenance, then replaces the running executable: the old file is renamed to `igris.exe.old` (removed by the next update), so Windows can replace a running executable. `IGRIS_RELEASE_SOURCE` points it at a mirror.
+
+Managed-daemon replacement and an opt-in update check are not implemented yet.
