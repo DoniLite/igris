@@ -33,3 +33,5 @@ jobs:
         run: cargo fmt --check
       - name: Check compilation
         run: cargo check --locked
+      - name: Run tests
+        run: cargo test --locked --workspace
