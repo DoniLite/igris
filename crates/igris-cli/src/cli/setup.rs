@@ -10,7 +10,7 @@ use std::process::Command;
 
 use super::{option_value, policy::locations};
 
-const HARNESSES: [&str; 4] = ["claude-code", "codex", "opencode", "hermes"];
+pub(super) const HARNESSES: [&str; 4] = ["claude-code", "codex", "opencode", "hermes"];
 
 pub(super) fn run(args: &[String]) -> Result<(), String> {
     let apply = args.iter().any(|arg| arg == "--apply");
@@ -79,7 +79,7 @@ fn chosen_harnesses(args: &[String]) -> Result<Vec<String>, String> {
 
 /// The harness's user configuration directory. `home` replaces the user's
 /// home and ignores the harnesses' own variables, for disposable setups.
-fn harness_dir(
+pub(super) fn harness_dir(
     harness: &str,
     home: Option<&Path>,
     var: &dyn Fn(&str) -> Option<String>,
@@ -110,7 +110,7 @@ fn harness_dir(
     })
 }
 
-fn harness_setup(harness: &str, exe: &str, dir: &Path) -> Setup {
+pub(super) fn harness_setup(harness: &str, exe: &str, dir: &Path) -> Setup {
     match harness {
         "claude-code" => igris_integration_claude::setup(exe, dir),
         "codex" => igris_integration_codex::setup(exe, dir),
@@ -190,9 +190,7 @@ fn report_registrations(
         }
         return Ok(());
     }
-    let path = env::var_os("PATH").unwrap_or_default();
-    let extensions = env::var("PATHEXT").unwrap_or_else(|_| ".EXE;.CMD;.BAT".to_owned());
-    let run = |program: &str, args: &[String]| run_program(program, args, &path, &extensions);
+    let run = cli_runner();
     let prepared = match setup::prepare_registrations(setup, state_dir, remove, &run) {
         Ok(prepared) => prepared,
         Err(error) => {
@@ -229,6 +227,13 @@ fn report_registrations(
         }
     }
     Ok(())
+}
+
+/// Runs harness CLIs found on the process `PATH`.
+pub(super) fn cli_runner() -> impl Fn(&str, &[String]) -> Result<bool, String> {
+    let path = env::var_os("PATH").unwrap_or_default();
+    let extensions = env::var("PATHEXT").unwrap_or_else(|_| ".EXE;.CMD;.BAT".to_owned());
+    move |program: &str, args: &[String]| run_program(program, args, &path, &extensions)
 }
 
 /// Runs a harness CLI found on `path`, with its output captured.

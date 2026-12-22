@@ -169,6 +169,13 @@ pub struct PreparedFile {
     previous: Owned,
 }
 
+impl PreparedFile {
+    /// Igris has written entries into this file before.
+    pub fn applied(&self) -> bool {
+        !self.previous.lists.values().all(Vec::is_empty) || !self.previous.keys.is_empty()
+    }
+}
+
 /// Plans every file of `setup`; with `remove`, plans taking Igris's
 /// entries out instead.
 pub fn prepare(setup: &Setup, state_dir: &Path, remove: bool) -> Result<Vec<PreparedFile>, String> {

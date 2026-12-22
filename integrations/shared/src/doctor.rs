@@ -4,6 +4,7 @@
 
 use crate::Adapter;
 use crate::apply::{self, GitStatus, Target};
+use crate::setup::{self, RegistrationAction, Runner, Setup};
 use igris_core::application::policy as policy_app;
 use igris_core::domain::registry::Registry;
 use std::path::Path;
@@ -14,6 +15,9 @@ pub enum Severity {
     Problem,
     /// A rule the harness cannot enforce.
     Gap,
+    /// Worth knowing, nothing to fix: not set up yet, or an entry someone
+    /// else set.
+    Notice,
     /// Everything as expected.
     Ok,
 }
@@ -109,6 +113,238 @@ pub fn check(
         }
     }
     findings
+}
+
+/// Checks one harness's user setup against what `igris setup` would write.
+/// Runs only read-only commands. Findings use the harness as `project`.
+pub fn check_setup(setup: &Setup, state_dir: &Path, run: Option<Runner<'_>>) -> Vec<Finding> {
+    let mut findings = Vec::new();
+    let mut report = |severity, message: String| {
+        findings.push(Finding {
+            severity,
+            project: setup.harness.to_owned(),
+            harness: Some(setup.harness),
+            message,
+        })
+    };
+    match setup::prepare(setup, state_dir, false) {
+        Err(error) => report(Severity::Problem, error),
+        Ok(files) => {
+            for file in files {
+                let path = file.path.display();
+                let plan = &file.plan;
+                if !plan.changes_nothing() {
+                    if file.applied() {
+                        report(
+                            Severity::Problem,
+                            format!(
+                                "{path}: entries Igris installed are missing or changed; run `igris setup --apply`"
+                            ),
+                        );
+                    } else {
+                        report(
+                            Severity::Notice,
+                            format!("{path}: not set up; run `igris setup --apply`"),
+                        );
+                    }
+                } else if !plan.kept.is_empty() {
+                    report(
+                        Severity::Notice,
+                        format!(
+                            "{path}: `{}` set, not by Igris; left as it is",
+                            plan.kept.join("`, `")
+                        ),
+                    );
+                } else {
+                    report(Severity::Ok, format!("{path}: up to date"));
+                }
+            }
+        }
+    }
+    if setup.files.is_empty() && setup.registrations.is_empty() && !setup.manual.is_empty() {
+        report(
+            Severity::Notice,
+            "set up by hand (see `igris setup`); Igris cannot verify it".to_owned(),
+        );
+    }
+    let Some(run) = run else {
+        return findings;
+    };
+    match setup::prepare_registrations(setup, state_dir, false, run) {
+        Err(error) => report(
+            Severity::Gap,
+            format!("cannot check registrations: {error}"),
+        ),
+        Ok(items) => {
+            for item in items {
+                let name = item.registration.name;
+                let program = item.registration.program;
+                let (severity, message) = match item.action {
+                    RegistrationAction::UpToDate => {
+                        (Severity::Ok, format!("{name}: registered with `{program}`"))
+                    }
+                    RegistrationAction::Add => (
+                        Severity::Notice,
+                        format!("{name}: not registered; run `igris setup --apply`"),
+                    ),
+                    RegistrationAction::Replace => (
+                        Severity::Problem,
+                        format!(
+                            "{name}: registered by Igris but missing or outdated; run `igris setup --apply`"
+                        ),
+                    ),
+                    RegistrationAction::Kept => (
+                        Severity::Notice,
+                        format!("{name}: registered with `{program}`, not by Igris; left as it is"),
+                    ),
+                    RegistrationAction::Remove
+                    | RegistrationAction::Forget
+                    | RegistrationAction::Nothing => continue,
+                };
+                report(severity, message);
+            }
+        }
+    }
+    findings
+}
+
+#[cfg(test)]
+mod setup_tests {
+    use super::*;
+    use crate::ManagedKey;
+    use crate::setup::{Format, Registration, SetupFile};
+    use serde_json::json;
+    use std::fs;
+    use std::path::PathBuf;
+
+    struct TempDir(PathBuf);
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn temp(name: &str) -> TempDir {
+        let path =
+            std::env::temp_dir().join(format!("igris-doctor-setup-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&path);
+        fs::create_dir_all(&path).expect("dir");
+        TempDir(path)
+    }
+
+    fn harness(dir: &Path) -> Setup {
+        let value = json!({"command": "igris"});
+        Setup {
+            harness: "test-harness",
+            files: vec![SetupFile {
+                path: dir.join("home/config.json"),
+                format: Format::Json,
+                lists: Vec::new(),
+                keys: vec![ManagedKey {
+                    path: vec!["servers", "igris"],
+                    value: value.clone(),
+                }],
+            }],
+            registrations: vec![Registration {
+                name: "mcp-server",
+                program: "cli",
+                check: vec!["get".into()],
+                add: vec!["add".into()],
+                remove: vec!["remove".into()],
+                value,
+            }],
+            manual: Vec::new(),
+            notes: Vec::new(),
+        }
+    }
+
+    fn severities(findings: &[Finding]) -> Vec<Severity> {
+        findings.iter().map(|finding| finding.severity).collect()
+    }
+
+    #[test]
+    fn a_harness_not_set_up_is_a_notice() {
+        let dir = temp("fresh");
+        let absent = |_: &str, _: &[String]| Ok(false);
+        let findings = check_setup(&harness(&dir.0), &dir.0.join("state"), Some(&absent));
+        assert_eq!(
+            severities(&findings),
+            [Severity::Notice, Severity::Notice],
+            "{findings:?}"
+        );
+        assert!(
+            findings
+                .iter()
+                .all(|finding| finding.message.contains("igris setup")),
+            "{findings:?}"
+        );
+    }
+
+    #[test]
+    fn an_applied_setup_is_ok_until_an_entry_is_removed() {
+        let dir = temp("drift");
+        let setup = harness(&dir.0);
+        let state = dir.0.join("state");
+        let present = |_: &str, _: &[String]| Ok(true);
+        for file in crate::setup::prepare(&setup, &state, false).expect("prepare") {
+            crate::setup::write(&file).expect("write");
+        }
+        let absent = |_: &str, args: &[String]| Ok(args[0] != "get");
+        for item in
+            crate::setup::prepare_registrations(&setup, &state, false, &absent).expect("prepare")
+        {
+            crate::setup::write_registration(&item, &present).expect("register");
+        }
+        let findings = check_setup(&setup, &state, Some(&present));
+        assert_eq!(
+            severities(&findings),
+            [Severity::Ok, Severity::Ok],
+            "{findings:?}"
+        );
+        fs::write(dir.0.join("home/config.json"), "{}").expect("edit");
+        let gone = |_: &str, _: &[String]| Ok(false);
+        let findings = check_setup(&setup, &state, Some(&gone));
+        assert_eq!(
+            severities(&findings),
+            [Severity::Problem, Severity::Problem],
+            "{findings:?}"
+        );
+    }
+
+    #[test]
+    fn entries_someone_else_set_are_notices() {
+        let dir = temp("kept");
+        fs::create_dir_all(dir.0.join("home")).expect("home");
+        fs::write(
+            dir.0.join("home/config.json"),
+            r#"{"servers":{"igris":{"command":"mine"}}}"#,
+        )
+        .expect("mine");
+        let present = |_: &str, _: &[String]| Ok(true);
+        let findings = check_setup(&harness(&dir.0), &dir.0.join("state"), Some(&present));
+        assert_eq!(
+            severities(&findings),
+            [Severity::Notice, Severity::Notice],
+            "{findings:?}"
+        );
+        assert!(
+            findings
+                .iter()
+                .all(|finding| finding.message.contains("not by Igris")),
+            "{findings:?}"
+        );
+    }
+
+    #[test]
+    fn registrations_are_not_checked_without_a_runner_or_cli() {
+        let dir = temp("no-cli");
+        let missing = |_: &str, _: &[String]| Err("not found on PATH".to_owned());
+        let findings = check_setup(&harness(&dir.0), &dir.0.join("state"), Some(&missing));
+        assert_eq!(findings[1].severity, Severity::Gap, "{findings:?}");
+        let findings = check_setup(&harness(&dir.0), &dir.0.join("state"), None);
+        assert_eq!(findings.len(), 1, "{findings:?}");
+    }
 }
 
 #[cfg(test)]

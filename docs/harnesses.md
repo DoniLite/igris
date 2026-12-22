@@ -149,7 +149,9 @@ Codex prefix rules compare whole words without wildcards. A trailing ` *` is wha
 
 ### Doctor
 
-`igris doctor` checks every registered project: the project path exists, the context policy is valid, and for each harness Igris has configured, the generated file is ignored by Git and still matches the policy. A file edited by hand or a policy changed since the last `apply` is reported as drift. It also lists what each configured harness cannot enforce. It writes nothing and exits with status 1 when it finds a problem.
+`igris doctor` checks every registered project: the project path exists, the context policy is valid, and for each harness Igris has configured, the generated file is ignored by Git and still matches the policy. A file edited by hand or a policy changed since the last `apply` is reported as drift. It also lists what each configured harness cannot enforce.
+
+It then checks the user setup of each harness found, or set up before: an entry `igris setup` installed that is missing or changed is a problem; a harness not set up yet, or an entry someone else set, is a note. For Claude Code it runs the read-only `claude mcp get igris` (not with `--home`). Hermes, set up by hand, is not verified. `igris doctor` writes nothing and exits with status 1 when it finds a problem.
 
 ### Pre-tool hook
 
@@ -159,7 +161,7 @@ Codex prefix rules compare whole words without wildcards. A trailing ` *` is wha
 - No objection prints nothing (Claude Code, Codex) or `{}` (Hermes): the harness follows its own permissions. Unknown tools get no objection.
 - Without a registry, or outside registered projects, Igris has no objection. An invalid payload or policy exits with status 1, so the harness's own failure setting decides.
 
-Register the hook with each harness's documented hook configuration, with the installed executable path:
+`igris setup` registers these hooks for you. To register them by hand, use each harness's documented hook configuration with the installed executable path:
 
 Claude Code, in `~/.claude/settings.json` (global, since the context comes from `cwd`):
 
