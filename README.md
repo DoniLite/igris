@@ -44,7 +44,7 @@ Traversal honors `.gitignore`, `.ignore`, global Git exclusions, and Igris's gen
 
 See [ARCHITECTURE.md](ARCHITECTURE.md) for the module map and contribution rules, [docs/architecture.md](docs/architecture.md) for the intended system architecture and current implementation gaps, and [docs/evolution.md](docs/evolution.md) for agent-driven local changes and cross-machine synchronization.
 
-Igris does not yet route every local capability of Codex or another harness. The current MCP tools are read-only; writes, command execution, Git operations, persistent indexing, memory, model-profile application, and a background daemon are future work.
+Igris does not replace a harness's native tools. It observes actions, adds per-context restrictions through each harness's documented configuration, and never overrides the harness's own rules; the policy engine exists, but applying it to harnesses is in progress. The current MCP tools are read-only; writes, command execution, Git operations, persistent indexing, memory, model-profile application, and a background daemon are future work.
 
 ## Contributing
 

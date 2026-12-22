@@ -34,7 +34,9 @@ Igris is installed per user from a stable release and updated through its own CL
 
 ## Data and trust rules
 
-- All harness-local capabilities configured for Igris must use an officially supported Igris interface. A missing capability is an Igris implementation gap, not a reason to silently bypass Igris.
+- Native harness tools (reads, edits, search, shell) stay in the harness. Igris keeps control in layers: a static floor of deny/ask rules generated into each harness's documented configuration and enforced by the harness; a dynamic pre-tool decision through official hooks; observation through hook events, Git, and the file system; and reconciliation of generated against actual configuration. Security never depends on a hook alone.
+- Igris never overrides harness rules. A policy decision is deny, ask, or no objection; Igris never grants an explicit allow, and it changes only the harness configuration entries it owns. Harness, organization-managed, and user settings remain authoritative.
+- Capabilities that Igris owns (context, memory, code index, managed jobs, registry sync) are used through an officially supported Igris interface.
 - Model conversation requests remain in the harness. Igris may apply a model profile through documented harness configuration or launch options, but does not proxy prompts or read credential values.
 - Project code is indexed locally, including relevant uncommitted changes. Index results are scoped to the active organization and repository and are derived data, not a replacement for the checkout.
 - Shared memory contains documented summaries and handoffs, not raw prompts or raw session traces.
@@ -46,7 +48,7 @@ Igris is installed per user from a stable release and updated through its own CL
 
 The Cargo workspace currently contains `igris-core` for domain/application behavior and local adapters, `igris-protocol-mcp` for the read-only MCP stdio transport, and `igris-cli` for registry initialization/validation and model-profile resolution. Search honors Git and ripgrep ignore files and uses ripgrep's parallel walker and streaming line searcher; it does not impose a 1 MB whole-file cutoff.
 
-The following target modules are not implemented yet: persistent incremental code index, memory, Git sync, job orchestration, HTTP API, background daemon, write operations, model-profile application, and complete exclusive harness routing. The current file search rescans the active checkout per query; very large repositories need the planned local index.
+The following target modules are not implemented yet: persistent incremental code index, memory, Git sync, job orchestration, HTTP API, background daemon, write operations, model-profile application, and applying policies to harnesses (generated configuration, pre-tool hook, drift check). The per-context policy engine exists. The current file search rescans the active checkout per query; very large repositories need the planned local index.
 
 ## Evolution rule
 

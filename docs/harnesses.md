@@ -16,7 +16,7 @@ startup_timeout_sec = 10
 tool_timeout_sec = 30
 ```
 
-Codex uses this MCP server for the three read-only workspace tools. The current Igris tools do not cover native edits or shell commands, so this setup does not disable those tools and does not establish exclusive routing.
+Codex uses this MCP server for the three read-only workspace tools. The current Igris tools do not cover native edits or shell commands, and Igris does not aim to replace them. Native tools stay enabled; Igris restricts them only through generated, additive configuration.
 
 ## OpenCode
 
@@ -37,7 +37,7 @@ Add this server to `opencode.json` or `opencode.jsonc`:
 }
 ```
 
-Do not deny native read, edit, write, patch, or shell tools until Igris implements equivalent operations and the harness's complete routing behavior is verified. Organization-managed permissions remain authoritative.
+Keep native read, edit, write, patch, and shell tools enabled. Igris adds deny or ask rules for paths and commands that a context policy restricts, and never loosens a harness or organization rule. Organization-managed permissions remain authoritative.
 
 ## Model profiles
 

@@ -26,6 +26,7 @@ The current CLI process hosts MCP over stdio when invoked with `igris mcp serve`
 | Change registry structure or validation | `crates/igris-core/src/domain/registry.rs` | Keep rules independent of TOML and machine paths. |
 | Change registry persistence | `crates/igris-core/src/adapters/registry_file.rs` | Keep filesystem and TOML details here. |
 | Change MCP translation or stdio | `crates/igris-protocol-mcp/` | Translate MCP messages to core operations; never grant extra privileges. |
+| Change control policy rules | `crates/igris-core/src/domain/policy.rs` and `application/policy.rs` | Decisions stay deny, ask, or no objection; never add an allow. |
 | Change project traversal or reads | `crates/igris-core/src/adapters/workspace_fs.rs` and `application/workspace.rs` | Preserve workspace scoping, ignore behavior, bounded output, and secret exclusions. |
 | Add installation or update behavior | `install/` and `docs/distribution.md` | Keep installed binaries and machine data separate. |
 | Add harness-specific setup | `integrations/<harness>/` | Keep configuration adapters outside capability policy. |
@@ -51,4 +52,4 @@ Do not introduce a trait or extension point for hypothetical variation. Create a
 
 ## Current gaps
 
-There is no persistent code index, memory store, background job manager, Git synchronization, write capability, HTTP API, or user-level daemon yet. Codex and OpenCode configuration is separate from this crate, and registering MCP does not prove that all harness-local capabilities are routed through Igris.
+There is no persistent code index, memory store, background job manager, Git synchronization, write capability, HTTP API, or user-level daemon yet. The policy engine decides on actions but is not yet applied to any harness: there is no generated harness configuration, pre-tool hook, or drift check yet.
