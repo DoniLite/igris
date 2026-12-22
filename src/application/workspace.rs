@@ -120,11 +120,17 @@ impl Workspace {
                     let display = display_path(relative);
                     let hits = Arc::clone(&hits);
                     let sink = UTF8(move |line_number, line: &str| {
+                        let line = line.trim_end();
+                        let snippet = truncate_utf8(line, MAX_MATCH_SNIPPET_BYTES);
+                        let snippet = if snippet.len() < line.len() {
+                            format!("{snippet}…")
+                        } else {
+                            snippet.to_owned()
+                        };
                         let hit = SearchHit {
                             path: display.clone(),
                             line_number,
-                            snippet: truncate_utf8(line.trim_end(), MAX_MATCH_SNIPPET_BYTES)
-                                .to_owned(),
+                            snippet,
                         };
                         if let Ok(mut hits) = hits.lock() {
                             hits.insert(hit);
