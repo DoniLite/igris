@@ -1,0 +1,15 @@
+[package]
+name = "igris"
+version = "0.1.0"
+edition = "2024"
+description = "A local control plane for AI coding harnesses"
+license = "MIT"
+repository = "https://github.com/DoniLite/igris"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "0.9"
+ignore = "0.4.35"
+grep-regex = "0.1.14"
+grep-searcher = "0.1.17"
