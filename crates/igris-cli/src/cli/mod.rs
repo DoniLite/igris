@@ -21,8 +21,17 @@ pub fn run(args: Vec<String>) -> ExitCode {
     }
 }
 
+/// `igris <version>`, as `--version` prints it.
+pub fn version_text() -> String {
+    format!("igris {}", env!("CARGO_PKG_VERSION"))
+}
+
 fn dispatch(args: &[String]) -> Result<(), String> {
     match args {
+        [flag] if flag == "--version" || flag == "-V" => {
+            println!("{}", version_text());
+            Ok(())
+        }
         [group, command, rest @ ..] if group == "registry" && command == "init" => {
             registry::init(rest)
         }
@@ -65,7 +74,7 @@ fn dispatch(args: &[String]) -> Result<(), String> {
             evolution::build(rest)
         }
         [group, command, rest @ ..] if group == "mcp" && command == "serve" => mcp::serve(rest),
-        _ => Err("usage: igris registry init [--apply] [--path PATH] | registry validate [--path PATH] | models show --harness ID [--path PATH] | context resolve [--cwd PATH] [--json] [--path PATH] [--policies DIR] | setup [--harness NAME]... [--apply] [--remove] [--home DIR] [--exe PATH] [--path PATH] [--state DIR] | doctor [--path PATH] [--policies DIR] [--state DIR] | hook pre-tool-use --harness claude-code|codex|hermes [--path PATH] [--policies DIR] | hook session-start --harness claude-code|codex [--path PATH] [--policies DIR] | policy apply --harness claude-code|opencode|codex --project ID [--apply] [--path PATH] [--policies DIR] [--state DIR] | evolve export --source PATH --sync-root PATH --base REVISION [--apply] | evolve prepare --source PATH --sync-root PATH --set PATH --upstream REVISION --candidate PATH [--apply] [--build] | evolve continue --candidate PATH [--build] | evolve skip --candidate PATH | evolve abort --candidate PATH | evolve build --candidate PATH | mcp serve [--root PATH] [--harness NAME] [--path PATH]".to_owned()),
+        _ => Err("usage: igris --version | registry init [--apply] [--path PATH] | registry validate [--path PATH] | models show --harness ID [--path PATH] | context resolve [--cwd PATH] [--json] [--path PATH] [--policies DIR] | setup [--harness NAME]... [--apply] [--remove] [--home DIR] [--exe PATH] [--path PATH] [--state DIR] | doctor [--path PATH] [--policies DIR] [--state DIR] | hook pre-tool-use --harness claude-code|codex|hermes [--path PATH] [--policies DIR] | hook session-start --harness claude-code|codex [--path PATH] [--policies DIR] | policy apply --harness claude-code|opencode|codex --project ID [--apply] [--path PATH] [--policies DIR] [--state DIR] | evolve export --source PATH --sync-root PATH --base REVISION [--apply] | evolve prepare --source PATH --sync-root PATH --set PATH --upstream REVISION --candidate PATH [--apply] [--build] | evolve continue --candidate PATH [--build] | evolve skip --candidate PATH | evolve abort --candidate PATH | evolve build --candidate PATH | mcp serve [--root PATH] [--harness NAME] [--path PATH]".to_owned()),
     }
 }
 
@@ -94,4 +103,15 @@ pub(super) fn option_value(args: &[String], option: &str) -> Option<String> {
     args.windows(2)
         .find(|pair| pair[0] == option)
         .map(|pair| pair[1].clone())
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_version_comes_from_the_package() {
+        assert_eq!(
+            super::version_text(),
+            format!("igris {}", env!("CARGO_PKG_VERSION"))
+        );
+    }
 }
