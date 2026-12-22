@@ -3,6 +3,7 @@
 
 use igris_core::application::context;
 use igris_core::application::session::{self, ActiveSession};
+use igris_core::domain::context::SESSION_GUIDANCE;
 use igris_core::domain::registry::Project;
 use igris_core::domain::session::{SessionUpdate, Status};
 use serde_json::{Map, Value, json};
@@ -68,7 +69,9 @@ impl Server {
                 .and_then(Value::as_str)
                 .map(str::to_owned);
         }
-        json!({"protocolVersion":"2025-03-26","capabilities":{"tools":{}},"serverInfo":{"name":"igris","version":env!("CARGO_PKG_VERSION")}})
+        let instructions =
+            format!("At the start of a session, call `igris_context`. {SESSION_GUIDANCE}");
+        json!({"protocolVersion":"2025-03-26","capabilities":{"tools":{}},"serverInfo":{"name":"igris","version":env!("CARGO_PKG_VERSION")},"instructions":instructions})
     }
 
     fn call_tool(&mut self, params: &Value) -> Result<Value, String> {
@@ -295,6 +298,21 @@ mod tests {
             .expect("id in reply")
             .trim_end_matches(['.', ','])
             .to_owned()
+    }
+
+    #[test]
+    fn initialize_tells_the_agent_to_keep_its_record_current() {
+        let mut server = Server::new(None, None);
+        let response = server
+            .handle(&json!({"jsonrpc":"2.0","id":0,"method":"initialize","params":{"clientInfo":{"name":"codex"}}}))
+            .expect("response");
+        let instructions = response["result"]["instructions"]
+            .as_str()
+            .expect("instructions");
+        assert!(
+            instructions.contains("igris_context") && instructions.contains("igris_session_save"),
+            "{instructions}"
+        );
     }
 
     #[test]

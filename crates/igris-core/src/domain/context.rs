@@ -8,6 +8,10 @@ use crate::domain::session::SessionRecord;
 use serde::Serialize;
 
 pub const PACKAGE_LIMIT: usize = 8 * 1024;
+
+/// How an agent keeps its session record, given wherever Igris speaks to
+/// it: the context package and the MCP server's instructions.
+pub const SESSION_GUIDANCE: &str = "Keep this session's record current with `igris_session_save` as work evolves: after a decision, when the plan or next steps change, and when something is done. Each call is a partial update; never include secrets, prompts, or tool output.";
 const LINE_LIMIT: usize = 200;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -36,6 +40,9 @@ impl ContextPackage {
                 text.push_str(&format!("- … {} more\n", section.omitted));
             }
         }
+        text.push('\n');
+        text.push_str(SESSION_GUIDANCE);
+        text.push('\n');
         text
     }
 }
@@ -434,6 +441,14 @@ mod tests {
         });
         let text = package.render();
         assert!(text.len() < PACKAGE_LIMIT, "{} bytes", text.len());
+        assert!(
+            SESSION_GUIDANCE.contains("igris_session_save"),
+            "{SESSION_GUIDANCE}"
+        );
+        assert!(
+            text.trim_end().ends_with(SESSION_GUIDANCE),
+            "guidance must close the package"
+        );
         assert!(text.contains("more"), "truncation is not marked");
         let json = serde_json::to_string(&package).expect("json");
         assert!(json.len() < PACKAGE_LIMIT + 2048, "{} bytes", json.len());

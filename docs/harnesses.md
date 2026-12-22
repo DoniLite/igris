@@ -54,7 +54,7 @@ Keep native read, edit, write, patch, and shell tools enabled. Igris adds deny o
 
 ## Session records
 
-Add this line to the instructions each harness loads (AGENTS.md, CLAUDE.md, or the harness's equivalent):
+Igris tells the agent how to keep its record without any instruction file: the MCP server returns the guidance in the `instructions` of its `initialize` response (Claude Code adds server instructions to the system prompt), and the context package ends with it, so it also arrives through the session-start hook and every `igris_context` call. For a harness that ignores server instructions and has no session-start hook (Hermes, possibly OpenCode), add this line to the instructions it loads (AGENTS.md or its equivalent):
 
 > At the start of a session, call `igris_context`. Keep the session record current with `igris_session_save` as work evolves: after a decision, when the plan or next steps change, and when something is done. Each call is a partial update.
 
