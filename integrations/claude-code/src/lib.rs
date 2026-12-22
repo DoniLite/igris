@@ -7,7 +7,7 @@
 pub mod rules;
 
 use igris_core::domain::policy::PolicyRules;
-use igris_integration_shared::{Adapter, ManagedList, Rendered};
+use igris_integration_shared::{Adapter, ManagedList, Output, Rendered};
 use serde_json::Value;
 
 pub const ADAPTER: Adapter = Adapter {
@@ -19,7 +19,7 @@ pub const ADAPTER: Adapter = Adapter {
 fn render(policy: &PolicyRules) -> Result<Rendered, String> {
     let rules = rules::render(policy)?;
     Ok(Rendered {
-        lists: vec![
+        output: Output::JsonLists(vec![
             ManagedList {
                 path: vec!["permissions", "deny"],
                 entries: rules.deny.into_iter().map(Value::String).collect(),
@@ -28,7 +28,7 @@ fn render(policy: &PolicyRules) -> Result<Rendered, String> {
                 path: vec!["permissions", "ask"],
                 entries: rules.ask.into_iter().map(Value::String).collect(),
             },
-        ],
+        ]),
         gaps: Vec::new(),
     })
 }
@@ -60,12 +60,12 @@ mod tests {
             },
         })
         .expect("render");
-        assert_eq!(rendered.lists[0].path, vec!["permissions", "deny"]);
-        assert_eq!(rendered.lists[0].entries.len(), 2);
-        assert_eq!(rendered.lists[1].path, vec!["permissions", "ask"]);
-        assert_eq!(
-            rendered.lists[1].entries,
-            vec![Value::from("Bash(git push*)")]
-        );
+        let Output::JsonLists(lists) = rendered.output else {
+            panic!("Claude Code merges JSON lists");
+        };
+        assert_eq!(lists[0].path, vec!["permissions", "deny"]);
+        assert_eq!(lists[0].entries.len(), 2);
+        assert_eq!(lists[1].path, vec!["permissions", "ask"]);
+        assert_eq!(lists[1].entries, vec![Value::from("Bash(git push*)")]);
     }
 }

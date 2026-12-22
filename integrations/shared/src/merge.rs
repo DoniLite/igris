@@ -33,8 +33,8 @@ impl Owned {
 /// The result of merging generated entries into a document.
 #[derive(Debug)]
 pub struct Plan {
-    /// The new document, pretty-printed.
-    pub document: String,
+    /// The new document; `None` removes the file.
+    pub document: Option<String>,
     /// The entries Igris owns after the merge.
     pub owned: Owned,
     pub added: Vec<Value>,
@@ -127,7 +127,7 @@ pub fn plan(current: Option<&str>, owned: &Owned, wanted: &[ManagedList]) -> Res
         .map_err(|error| format!("cannot serialize: {error}"))?;
     text.push('\n');
     Ok(Plan {
-        document: text,
+        document: Some(text),
         owned: new_owned,
         added,
         removed,
@@ -183,8 +183,9 @@ mod tests {
         )
     }
 
-    fn at(document: &str, pointer: &str) -> Value {
-        let value: Value = serde_json::from_str(document).expect("valid JSON");
+    fn at(document: &Option<String>, pointer: &str) -> Value {
+        let value: Value =
+            serde_json::from_str(document.as_deref().expect("a document")).expect("valid JSON");
         value.pointer(pointer).cloned().unwrap_or(Value::Null)
     }
 
@@ -251,7 +252,7 @@ mod tests {
     fn applying_the_same_entries_twice_changes_nothing() {
         let wanted = [deny(&["Read(//c/x/**)"])];
         let first = plan(None, &Owned::default(), &wanted).expect("first");
-        let second = plan(Some(&first.document), &first.owned, &wanted).expect("second");
+        let second = plan(first.document.as_deref(), &first.owned, &wanted).expect("second");
         assert!(second.changes_nothing());
         assert_eq!(second.owned, first.owned);
     }

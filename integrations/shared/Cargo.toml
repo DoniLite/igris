@@ -10,3 +10,6 @@ description = "Shared machinery for writing Igris-owned rules into harness confi
 igris-core = { path = "../../crates/igris-core" }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
+
+[dev-dependencies]
+toml = "0.9"

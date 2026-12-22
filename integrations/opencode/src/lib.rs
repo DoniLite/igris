@@ -7,7 +7,7 @@
 //! entries, where a later matching rule can lift them; that gap is reported.
 
 use igris_core::domain::policy::PolicyRules;
-use igris_integration_shared::{Adapter, ManagedList, Rendered};
+use igris_integration_shared::{Adapter, ManagedList, Output, Rendered};
 use serde_json::{Value, json};
 
 pub const ADAPTER: Adapter = Adapter {
@@ -62,7 +62,10 @@ fn render(policy: &PolicyRules) -> Result<Rendered, String> {
             entries: permissions,
         });
     }
-    Ok(Rendered { lists, gaps })
+    Ok(Rendered {
+        output: Output::JsonLists(lists),
+        gaps,
+    })
 }
 
 fn deny(resource: &str) -> Value {
@@ -121,9 +124,15 @@ mod tests {
         }
     }
 
+    fn lists(rendered: &Rendered) -> &[ManagedList] {
+        match &rendered.output {
+            Output::JsonLists(lists) => lists,
+            Output::OwnedFile(_) => panic!("OpenCode merges JSON lists"),
+        }
+    }
+
     fn policies(rendered: &Rendered) -> Vec<Value> {
-        rendered
-            .lists
+        lists(rendered)
             .iter()
             .find(|list| list.path == vec!["policies"])
             .map(|list| list.entries.clone())
@@ -131,8 +140,7 @@ mod tests {
     }
 
     fn permissions(rendered: &Rendered) -> Vec<Value> {
-        rendered
-            .lists
+        lists(rendered)
             .iter()
             .find(|list| list.path == vec!["permissions"])
             .map(|list| list.entries.clone())

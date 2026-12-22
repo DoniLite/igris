@@ -173,6 +173,7 @@ dependencies = [
  "igris-core",
  "igris-evolution",
  "igris-integration-claude",
+ "igris-integration-codex",
  "igris-integration-opencode",
  "igris-integration-shared",
  "igris-protocol-hooks",
@@ -210,6 +211,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "igris-integration-codex"
+version = "0.1.0"
+dependencies = [
+ "igris-core",
+ "igris-integration-shared",
+]
+
+[[package]]
 name = "igris-integration-opencode"
 version = "0.1.0"
 dependencies = [
@@ -225,6 +234,7 @@ dependencies = [
  "igris-core",
  "serde",
  "serde_json",
+ "toml",
 ]
 
 [[package]]

@@ -1,0 +1,11 @@
+[package]
+name = "igris-integration-codex"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Codex configuration adapter for Igris policies"
+
+[dependencies]
+igris-core = { path = "../../crates/igris-core" }
+igris-integration-shared = { path = "../shared" }
