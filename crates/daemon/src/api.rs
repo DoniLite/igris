@@ -377,6 +377,7 @@ mod tests {
                 token: TOKEN.to_owned(),
                 doctor,
                 reindex_on_start: false,
+                peers: None,
             };
             let handle = thread::spawn(move || serve(listener, config));
             Fixture {

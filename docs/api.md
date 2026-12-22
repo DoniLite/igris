@@ -18,6 +18,12 @@ Paths start with `/v1`. Additive changes (new endpoints, new fields) keep `v1`; 
 
 Errors are JSON objects `{"error": "<message>"}` with a 4xx or 5xx status: `401` without a valid token, `403` for a foreign host, `404` for an unknown endpoint or resource.
 
+## Peer API
+
+When `[node] listen` is set, the daemon also serves `/peer/v1` on that address to paired nodes only: TLS 1.3, mutual authentication, certificates pinned by fingerprint. Each request is checked against the grants of the calling peer and recorded in `node/audit.log`.
+
+- `GET /peer/v1/health`: `{"status", "node", "version", "api", "peer", "grants"}`, where `peer` is the caller as this node knows it and `grants` what it may do here.
+
 ## Endpoints
 
 ### `GET /v1/health`

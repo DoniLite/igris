@@ -22,9 +22,21 @@ pub fn request(
     stream
         .set_write_timeout(timeout)
         .map_err(|error| error.to_string())?;
+    exchange(&mut stream, &address, method, path, token, body)
+}
+
+/// Sends one HTTP/1.1 request on `stream` and reads the whole answer.
+pub(crate) fn exchange(
+    stream: &mut (impl Read + Write),
+    host: &str,
+    method: &str,
+    path: &str,
+    token: Option<&str>,
+    body: Option<&str>,
+) -> Result<(u16, String), String> {
     let body = body.unwrap_or("");
     let mut text = format!(
-        "{method} {path} HTTP/1.1\r\nHost: {address}\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n",
+        "{method} {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n",
         body.len()
     );
     if let Some(token) = token {
@@ -34,20 +46,21 @@ pub fn request(
     text.push_str(body);
     stream
         .write_all(text.as_bytes())
-        .map_err(|error| format!("cannot send to the daemon: {error}"))?;
+        .map_err(|error| format!("cannot send the request: {error}"))?;
     let mut response = Vec::new();
-    stream
-        .read_to_end(&mut response)
-        .map_err(|error| format!("cannot read the daemon's answer: {error}"))?;
+    if let Err(error) = stream.read_to_end(&mut response) {
+        // A peer may close TLS without notice once the answer is sent.
+        if error.kind() != std::io::ErrorKind::UnexpectedEof || response.is_empty() {
+            return Err(format!("cannot read the answer: {error}"));
+        }
+    }
     let response = String::from_utf8_lossy(&response);
-    let (head, payload) = response
-        .split_once("\r\n\r\n")
-        .ok_or("malformed answer from the daemon")?;
+    let (head, payload) = response.split_once("\r\n\r\n").ok_or("malformed answer")?;
     let status = head
         .split_whitespace()
         .nth(1)
         .and_then(|code| code.parse().ok())
-        .ok_or("malformed status from the daemon")?;
+        .ok_or("malformed status")?;
     let chunked = head.lines().any(|line| {
         line.to_ascii_lowercase()
             .starts_with("transfer-encoding: chunked")

@@ -11,6 +11,7 @@ name = "igris"
 path = "src/main.rs"
 
 [dependencies]
+base64 = "0.22"
 igris = { package = "igris-core", path = "../core" }
 evolution = { package = "igris-evolution", path = "../evolution" }
 mcp = { package = "igris-mcp", path = "../mcp" }

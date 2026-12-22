@@ -1,0 +1,312 @@
+//! This node and its peers in the registry: pairing, grants, and their
+//! removal. Every change keeps the registry's comments and layout.
+
+use crate::adapters::registry_file;
+use crate::domain::peer::{Capability, Peer};
+use std::path::Path;
+use toml_edit::{Array, ArrayOfTables, DocumentMut, Item, Table, value};
+
+/// Sets this node's id and, when given, its peer listener address.
+pub fn set_node(registry_path: &Path, id: &str, listen: Option<&str>) -> Result<(), String> {
+    registry_file::update(registry_path, |document| {
+        let node = document
+            .entry("node")
+            .or_insert_with(|| Item::Table(Table::new()))
+            .as_table_mut()
+            .ok_or("`node` in the registry is not a table")?;
+        node["id"] = value(id);
+        if let Some(listen) = listen {
+            node["listen"] = value(listen);
+        }
+        Ok(())
+    })
+}
+
+/// Records `peer` without grants, or updates the address of a peer already
+/// known with the same fingerprint. A different peer under the same id is
+/// refused: unpair it first.
+pub fn add_peer(registry_path: &Path, peer: &Peer) -> Result<(), String> {
+    registry_file::update(registry_path, |document| {
+        let peers = peers(document)?;
+        if let Some(existing) = peers
+            .iter_mut()
+            .find(|table| table.get("id").and_then(Item::as_str) == Some(peer.id.as_str()))
+        {
+            if existing.get("fingerprint").and_then(Item::as_str) != Some(peer.fingerprint.as_str())
+            {
+                return Err(format!(
+                    "peer {} is already paired with another certificate; run `igris node unpair {}` first",
+                    peer.id, peer.id
+                ));
+            }
+            existing["address"] = value(&peer.address);
+            return Ok(());
+        }
+        let mut table = Table::new();
+        table["id"] = value(&peer.id);
+        table["address"] = value(&peer.address);
+        table["fingerprint"] = value(&peer.fingerprint);
+        peers.push(table);
+        Ok(())
+    })
+}
+
+/// Adds `capabilities` for `organization` to a peer's grants.
+pub fn grant(
+    registry_path: &Path,
+    peer_id: &str,
+    organization: &str,
+    capabilities: &[Capability],
+) -> Result<(), String> {
+    registry_file::update(registry_path, |document| {
+        let peer = peer_table(document, peer_id)?;
+        let grants = grants(peer)?;
+        if let Some(grant) = grants
+            .iter_mut()
+            .find(|grant| grant.get("organization").and_then(Item::as_str) == Some(organization))
+        {
+            let mut current = capabilities_of(grant);
+            current.extend_from_slice(capabilities);
+            grant["capabilities"] = capability_array(current);
+            return Ok(());
+        }
+        let mut grant = Table::new();
+        grant["organization"] = value(organization);
+        grant["capabilities"] = capability_array(capabilities.to_vec());
+        grants.push(grant);
+        Ok(())
+    })
+}
+
+/// Takes capabilities back: all of them for every organization when
+/// `organization` is `None`, all of one organization's when `capabilities`
+/// is empty.
+pub fn revoke(
+    registry_path: &Path,
+    peer_id: &str,
+    organization: Option<&str>,
+    capabilities: &[Capability],
+) -> Result<(), String> {
+    registry_file::update(registry_path, |document| {
+        let peer = peer_table(document, peer_id)?;
+        let grants = grants(peer)?;
+        let mut kept = ArrayOfTables::new();
+        for mut grant in grants.iter().cloned() {
+            let matches = organization.is_none_or(|organization| {
+                grant.get("organization").and_then(Item::as_str) == Some(organization)
+            });
+            if matches {
+                if capabilities.is_empty() {
+                    continue;
+                }
+                let remaining: Vec<Capability> = capabilities_of(&grant)
+                    .into_iter()
+                    .filter(|capability| !capabilities.contains(capability))
+                    .collect();
+                if remaining.is_empty() {
+                    continue;
+                }
+                grant["capabilities"] = capability_array(remaining);
+            }
+            kept.push(grant);
+        }
+        *grants = kept;
+        Ok(())
+    })
+}
+
+/// Forgets a peer and its grants.
+pub fn unpair(registry_path: &Path, peer_id: &str) -> Result<(), String> {
+    registry_file::update(registry_path, |document| {
+        let peers = peers(document)?;
+        let before = peers.len();
+        peers.retain(|table| table.get("id").and_then(Item::as_str) != Some(peer_id));
+        if peers.len() == before {
+            return Err(format!("no peer `{peer_id}` in the registry"));
+        }
+        Ok(())
+    })
+}
+
+fn peers(document: &mut DocumentMut) -> Result<&mut ArrayOfTables, String> {
+    document
+        .entry("peers")
+        .or_insert_with(|| Item::ArrayOfTables(ArrayOfTables::new()))
+        .as_array_of_tables_mut()
+        .ok_or_else(|| "`peers` in the registry is not an array of tables".to_owned())
+}
+
+fn peer_table<'a>(document: &'a mut DocumentMut, peer_id: &str) -> Result<&'a mut Table, String> {
+    peers(document)?
+        .iter_mut()
+        .find(|table| table.get("id").and_then(Item::as_str) == Some(peer_id))
+        .ok_or_else(|| format!("no peer `{peer_id}` in the registry; pair it first"))
+}
+
+fn grants(peer: &mut Table) -> Result<&mut ArrayOfTables, String> {
+    peer.entry("grants")
+        .or_insert_with(|| Item::ArrayOfTables(ArrayOfTables::new()))
+        .as_array_of_tables_mut()
+        .ok_or_else(|| "`grants` of a peer is not an array of tables".to_owned())
+}
+
+fn capabilities_of(grant: &Table) -> Vec<Capability> {
+    grant
+        .get("capabilities")
+        .and_then(Item::as_array)
+        .map(|array| {
+            array
+                .iter()
+                .filter_map(|item| item.as_str())
+                .filter_map(|name| Capability::parse(name).ok())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn capability_array(mut capabilities: Vec<Capability>) -> Item {
+    capabilities.sort();
+    capabilities.dedup();
+    let mut array = Array::new();
+    for capability in capabilities {
+        array.push(capability.name());
+    }
+    value(array)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::application::registry;
+    use std::fs;
+
+    struct Fixture(std::path::PathBuf);
+
+    impl Fixture {
+        fn new(name: &str) -> Self {
+            let dir =
+                std::env::temp_dir().join(format!("igris-node-{name}-{}", std::process::id()));
+            let _ = fs::remove_dir_all(&dir);
+            fs::create_dir_all(&dir).expect("dir");
+            fs::write(
+                dir.join("registry.toml"),
+                "# my registry\nschema_version = 1\n[machine]\nid = \"m\"\nos = \"windows\"\n[control_plane]\nremote = \"r\"\nrevision = \"main\"\n",
+            )
+            .expect("registry");
+            Fixture(dir)
+        }
+
+        fn path(&self) -> std::path::PathBuf {
+            self.0.join("registry.toml")
+        }
+    }
+
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn cloud() -> Peer {
+        Peer {
+            id: "cloud-1".to_owned(),
+            address: "100.64.0.9:7843".to_owned(),
+            fingerprint: format!("sha256:{}", "ab".repeat(32)),
+            grants: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn pairing_and_grants_edit_the_registry_keeping_comments() {
+        let fixture = Fixture::new("grants");
+        set_node(&fixture.path(), "laptop", Some("127.0.0.1:7843")).expect("node");
+        add_peer(&fixture.path(), &cloud()).expect("pair");
+        grant(
+            &fixture.path(),
+            "cloud-1",
+            "Gurren",
+            &[Capability::Tasks, Capability::Context],
+        )
+        .expect("grant");
+        grant(&fixture.path(), "cloud-1", "Gurren", &[Capability::Control]).expect("grant");
+        let text = fs::read_to_string(fixture.path()).expect("read");
+        assert!(text.starts_with("# my registry\n"), "{text}");
+        let loaded = registry::load(&fixture.path()).expect("valid");
+        assert_eq!(
+            loaded.node.as_ref().map(|node| node.id.as_str()),
+            Some("laptop")
+        );
+        let peer = loaded.peer("cloud-1").expect("peer");
+        assert!(peer.allows("Gurren", Capability::Control));
+        assert!(peer.allows("Gurren", Capability::Context));
+        assert!(!peer.allows("Gurren", Capability::Workspace));
+        assert!(!peer.allows("OBAAS", Capability::Tasks));
+    }
+
+    #[test]
+    fn revoking_takes_back_capabilities_then_organizations() {
+        let fixture = Fixture::new("revoke");
+        add_peer(&fixture.path(), &cloud()).expect("pair");
+        grant(&fixture.path(), "cloud-1", "Gurren", &Capability::ALL).expect("grant");
+        grant(&fixture.path(), "cloud-1", "OBAAS", &[Capability::Context]).expect("grant");
+        revoke(
+            &fixture.path(),
+            "cloud-1",
+            Some("Gurren"),
+            &[Capability::Control],
+        )
+        .expect("revoke");
+        let peer = registry::load(&fixture.path())
+            .expect("valid")
+            .peer("cloud-1")
+            .cloned()
+            .expect("peer");
+        assert!(!peer.allows("Gurren", Capability::Control));
+        assert!(peer.allows("Gurren", Capability::Tasks));
+        revoke(&fixture.path(), "cloud-1", None, &[]).expect("revoke all");
+        let peer = registry::load(&fixture.path())
+            .expect("valid")
+            .peer("cloud-1")
+            .cloned()
+            .expect("peer");
+        assert!(peer.grants.is_empty());
+    }
+
+    #[test]
+    fn a_different_certificate_under_a_known_id_is_refused() {
+        let fixture = Fixture::new("conflict");
+        add_peer(&fixture.path(), &cloud()).expect("pair");
+        let mut moved = cloud();
+        moved.address = "10.0.0.2:7843".to_owned();
+        add_peer(&fixture.path(), &moved).expect("same certificate, new address");
+        assert_eq!(
+            registry::load(&fixture.path()).expect("valid").peers[0].address,
+            "10.0.0.2:7843"
+        );
+        let mut other = cloud();
+        other.fingerprint = format!("sha256:{}", "cd".repeat(32));
+        assert!(add_peer(&fixture.path(), &other).is_err());
+        unpair(&fixture.path(), "cloud-1").expect("unpair");
+        assert!(
+            registry::load(&fixture.path())
+                .expect("valid")
+                .peers
+                .is_empty()
+        );
+        assert!(unpair(&fixture.path(), "cloud-1").is_err());
+    }
+
+    #[test]
+    fn an_edit_that_breaks_the_registry_is_not_written() {
+        let fixture = Fixture::new("invalid");
+        let mut bad = cloud();
+        bad.fingerprint = "md5:nope".to_owned();
+        assert!(add_peer(&fixture.path(), &bad).is_err());
+        assert!(
+            registry::load(&fixture.path())
+                .expect("unchanged")
+                .peers
+                .is_empty()
+        );
+    }
+}

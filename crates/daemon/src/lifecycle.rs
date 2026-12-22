@@ -1,5 +1,6 @@
 //! Running, finding, and stopping a registry's daemon.
 
+use crate::identity::Identity;
 use crate::runtime::{self, Info, Paths};
 use crate::{client, server};
 use std::path::Path;
@@ -44,12 +45,17 @@ pub fn run(
         ));
     }
     let token = runtime::new_token()?;
+    let peers = peer_listener(registry_path)?;
     let (listener, address) = server::bind(port)?;
     let info = Info {
         pid: std::process::id(),
         port: address.port(),
         version: env!("CARGO_PKG_VERSION").to_owned(),
         started: started.to_owned(),
+        peer_address: peers
+            .as_ref()
+            .and_then(|peers| peers.listener.local_addr().ok())
+            .map(|address| address.to_string()),
     };
     runtime::write(&paths, &info, &token)?;
     let result = server::serve(
@@ -63,10 +69,35 @@ pub fn run(
             token,
             doctor,
             reindex_on_start: true,
+            peers,
         },
     );
     runtime::remove(&paths);
     result
+}
+
+/// The peer listener of `[node] listen`, bound, with this node's identity.
+/// Nothing when the registry sets no listener.
+fn peer_listener(registry_path: &Path) -> Result<Option<server::PeerListener>, String> {
+    let Some(node) = igris::application::registry::load_if_exists(registry_path)?
+        .and_then(|registry| registry.node)
+    else {
+        return Ok(None);
+    };
+    let Some(listen) = node.listen else {
+        return Ok(None);
+    };
+    let identity = Identity::load(&Identity::dir(registry_path)?)?;
+    let listener = std::net::TcpListener::bind(&listen)
+        .map_err(|error| format!("cannot listen for peers on {listen}: {error}"))?;
+    listener
+        .set_nonblocking(true)
+        .map_err(|error| error.to_string())?;
+    Ok(Some(server::PeerListener {
+        listener: std::sync::Arc::new(listener),
+        tls: crate::peer::server_config(&identity, registry_path)?,
+        node: node.id,
+    }))
 }
 
 /// Asks a running daemon to stop.
@@ -146,6 +177,51 @@ mod tests {
     }
 
     #[test]
+    fn a_node_daemon_answers_a_paired_peer_and_still_stops() {
+        let dir = std::env::temp_dir().join(format!("igris-lifecycle-peer-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let server = Identity::create(&dir.join("node"), "server").expect("identity");
+        let client = Identity::create(&dir.join("client"), "client").expect("identity");
+        let port = {
+            let (listener, address) = server::bind(0).expect("free port");
+            drop(listener);
+            address.port()
+        };
+        let registry = dir.join("registry.toml");
+        fs::write(
+            &registry,
+            format!(
+                "schema_version = 1\n[machine]\nid = \"m\"\nos = \"windows\"\n[control_plane]\nremote = \"r\"\nrevision = \"main\"\n[node]\nid = \"server\"\nlisten = \"127.0.0.1:{port}\"\n[[peers]]\nid = \"client\"\naddress = \"127.0.0.1:1\"\nfingerprint = \"{}\"\n",
+                client.fingerprint()
+            ),
+        )
+        .expect("registry");
+        let paths = Paths::for_registry(&registry).expect("paths");
+        let handle = {
+            let registry = registry.clone();
+            thread::spawn(move || run(&registry, 0, "t", None))
+        };
+        let Status::Running(info) = wait_for(&paths, true) else {
+            panic!("daemon did not start");
+        };
+        assert_eq!(info.peer_address, Some(format!("127.0.0.1:{port}")));
+        let target = igris::domain::peer::Peer {
+            id: "server".to_owned(),
+            address: format!("127.0.0.1:{port}"),
+            fingerprint: server.fingerprint(),
+            grants: Vec::new(),
+        };
+        let (status_code, body) =
+            crate::peer::request(&client, &target, "GET", "/peer/v1/health", None)
+                .expect("peer request");
+        assert_eq!(status_code, 200, "{body}");
+        assert!(body.contains("\"node\":\"server\""), "{body}");
+        assert!(stop(&paths).expect("stop"));
+        handle.join().expect("join").expect("clean exit");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn a_leftover_info_file_is_stale() {
         let dir =
             std::env::temp_dir().join(format!("igris-lifecycle-stale-{}", std::process::id()));
@@ -158,6 +234,7 @@ mod tests {
             port: address.port(),
             version: "0.0.0".into(),
             started: "t".into(),
+            peer_address: None,
         };
         runtime::write(&paths, &info, "token").expect("write");
         assert_eq!(status(&paths).expect("status"), Status::Stale(info));

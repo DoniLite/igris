@@ -27,6 +27,16 @@ pub struct Config {
     pub doctor: Option<Doctor>,
     /// Queues a `memory-reindex` job as the server starts.
     pub reindex_on_start: bool,
+    /// The peer listener, when this node accepts peers.
+    pub peers: Option<PeerListener>,
+}
+
+/// A bound peer listener and what it serves with.
+#[derive(Clone)]
+pub struct PeerListener {
+    pub listener: Arc<TcpListener>,
+    pub tls: Arc<rustls::ServerConfig>,
+    pub node: String,
 }
 
 #[derive(Clone)]
@@ -68,6 +78,31 @@ pub fn serve(listener: TcpListener, config: Config) -> Result<(), String> {
             port,
             shutdown: shutdown.clone(),
         };
+        let peers_stop = Arc::new(Notify::new());
+        if let Some(peers) = &state.config.peers {
+            // A duplicated socket does not keep non-blocking mode on
+            // Windows, which tokio requires: set it again.
+            let listener = peers
+                .listener
+                .try_clone()
+                .and_then(|listener| listener.set_nonblocking(true).map(|()| listener))
+                .map_err(|error| error.to_string())
+                .and_then(|listener| {
+                    tokio::net::TcpListener::from_std(listener).map_err(|error| error.to_string())
+                })?;
+            let app = crate::peer::router(crate::peer::PeerState {
+                registry_path: state.config.registry_path.clone(),
+                node: peers.node.clone(),
+                audit: crate::identity::Identity::dir(&state.config.registry_path)?
+                    .join("audit.log"),
+            });
+            tokio::spawn(crate::peer::serve(
+                listener,
+                peers.tls.clone(),
+                app,
+                peers_stop.clone(),
+            ));
+        }
         if state.config.reindex_on_start {
             crate::api::start_job(&state, crate::api::MEMORY_REINDEX)?;
         }
@@ -79,7 +114,9 @@ pub fn serve(listener: TcpListener, config: Config) -> Result<(), String> {
                 }
             })
             .await
-            .map_err(|error| format!("server error: {error}"))
+            .map_err(|error| format!("server error: {error}"))?;
+        peers_stop.notify_one();
+        Ok(())
     })
 }
 
@@ -177,6 +214,7 @@ mod tests {
                 token: TOKEN.to_owned(),
                 doctor: None,
                 reindex_on_start: false,
+                peers: None,
             };
             let handle = thread::spawn(move || serve(listener, config));
             Server {

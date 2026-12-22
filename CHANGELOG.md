@@ -23,6 +23,10 @@ First release. Igris observes coding harnesses, adds per-context restrictions th
 - Background jobs with a bounded log and cooperative cancellation.
 - `igris setup` makes the daemon start at logon without elevation (Windows Run value, systemd user unit, LaunchAgent); `igris update` stops and restarts a running daemon; `igris doctor` reports whether the daemon runs the CLI's version.
 
+### Nodes and peers
+
+- `igris node init|show|pair|peers|grant|revoke|unpair`: node identity (Ed25519, self-signed), pairing by code, per-organization grants. The daemon serves `/peer/v1` to paired nodes over mutual TLS with pinned fingerprints, default deny, and an audit log.
+
 ### Memory index
 
 - SQLite FTS5 index of session records and declared document folders (`[[memory.docs]] path, scope`), refreshed incrementally; documents that look like credentials are left out.

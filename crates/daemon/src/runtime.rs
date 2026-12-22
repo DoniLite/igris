@@ -36,6 +36,9 @@ pub struct Info {
     pub port: u16,
     pub version: String,
     pub started: String,
+    /// Where the node listens for peers, when it does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub peer_address: Option<String>,
 }
 
 pub fn read_info(paths: &Paths) -> Result<Option<Info>, String> {

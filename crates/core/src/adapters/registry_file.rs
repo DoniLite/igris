@@ -28,3 +28,26 @@ pub fn write_new(path: &Path, contents: &str) -> Result<(), String> {
     file.write_all(contents.as_bytes())
         .map_err(|error| format!("cannot write {}: {error}", path.display()))
 }
+
+/// Edits the registry in place, keeping comments and layout: `edit`
+/// changes the document, the result must still be a valid registry, then
+/// it replaces the file atomically.
+pub fn update(
+    path: &Path,
+    edit: impl FnOnce(&mut toml_edit::DocumentMut) -> Result<(), String>,
+) -> Result<(), String> {
+    let text = read(path)?;
+    let mut document: toml_edit::DocumentMut = text
+        .parse()
+        .map_err(|error| format!("invalid registry {}: {error}", path.display()))?;
+    edit(&mut document)?;
+    let updated = document.to_string();
+    let registry: crate::domain::registry::Registry = toml::from_str(&updated)
+        .map_err(|error| format!("the edit would make the registry invalid: {error}"))?;
+    registry.validate()?;
+    let temporary = path.with_extension("toml.tmp");
+    fs::write(&temporary, &updated)
+        .map_err(|error| format!("cannot write {}: {error}", temporary.display()))?;
+    fs::rename(&temporary, path)
+        .map_err(|error| format!("cannot replace {}: {error}", path.display()))
+}

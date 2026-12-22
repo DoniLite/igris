@@ -5,7 +5,7 @@ Igris is a product repository and Cargo workspace. The CLI, capability core, and
 ```text
 crates/core/         domain rules, application operations, local adapters (imported as `igris`)
 crates/cli/          the `igris` executable: command dispatch and composition of every crate
-crates/daemon/       user-level daemon: loopback HTTP API (token, Host check), jobs, runtime files, lifecycle
+crates/daemon/       user-level daemon: loopback HTTP API (token, Host check), jobs, runtime files, lifecycle; node identity and the peer listener (mutual TLS, pinned fingerprints, grants, audit)
 crates/mcp/          MCP stdio transport and message mapping
 crates/hooks/        harness hook payloads and responses (pre-tool, session start)
 crates/harness/      harness SDK: the `Harness` descriptor, Igris-owned config (JSON lists and keys, TOML keys, owned files, CLI registrations), writes, setup, doctor
@@ -37,6 +37,7 @@ The current CLI process hosts MCP over stdio when invoked with `igris mcp serve`
 | Change registry structure or validation | `crates/core/src/domain/registry.rs` | Keep rules independent of TOML and machine paths. |
 | Change registry persistence | `crates/core/src/adapters/registry_file.rs` | Keep filesystem and TOML details here. |
 | Change MCP translation or stdio | `crates/mcp/` | Translate MCP messages to core operations; never grant extra privileges. |
+| Change node identity, peers, or grants | `crates/core/src/domain/peer.rs`, `application/node.rs`, `crates/daemon/src/{identity,peer}.rs` | Default deny: a peer does nothing without a grant for the organization; the serving node checks every request and logs it; never accept a certificate that is not pinned. |
 | Change the HTTP API or daemon lifecycle | `crates/daemon/` and `docs/api.md` | Translate HTTP to core operations; keep loopback, token, and Host checks; additive changes stay in `/v1`. |
 | Change control policy rules | `crates/core/src/domain/policy.rs` and `application/policy.rs` | Decisions stay deny, ask, or no objection; never add an allow. |
 | Change session records | `crates/core/src/domain/session.rs`, `application/session.rs`, and `adapters/session_store.rs` | Records are living documents updated in parts; keep size limits and secret checks. |

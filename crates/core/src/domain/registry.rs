@@ -1,3 +1,4 @@
+use crate::domain::peer::{NodeConfig, Peer, is_fingerprint, is_plain_name};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
 
@@ -21,6 +22,10 @@ pub struct Registry {
     pub memory: Option<MemoryConfig>,
     #[serde(default)]
     pub daemon: Option<DaemonConfig>,
+    #[serde(default)]
+    pub node: Option<NodeConfig>,
+    #[serde(default)]
+    pub peers: Vec<Peer>,
 }
 
 /// The local daemon. Without a port, the system picks a free one.
@@ -125,6 +130,17 @@ impl Registry {
 
     /// Returns the registered project whose checkout contains `path`.
     /// When projects are nested, the deepest one wins.
+    /// The peer whose certificate has `fingerprint`.
+    pub fn peer_with_fingerprint(&self, fingerprint: &str) -> Option<&Peer> {
+        self.peers
+            .iter()
+            .find(|peer| peer.fingerprint == fingerprint)
+    }
+
+    pub fn peer(&self, id: &str) -> Option<&Peer> {
+        self.peers.iter().find(|peer| peer.id == id)
+    }
+
     pub fn project_containing(&self, path: &str) -> Option<&Project> {
         self.projects
             .iter()
@@ -182,6 +198,43 @@ impl Registry {
                 return Err(format!(
                     "model default for {harness} references missing profile {profile_id}"
                 ));
+            }
+        }
+
+        if let Some(node) = &self.node
+            && !is_plain_name(&node.id)
+        {
+            return Err(format!("node id `{}` must be a plain name", node.id));
+        }
+        let mut peer_ids = HashSet::new();
+        let mut fingerprints = HashSet::new();
+        for peer in &self.peers {
+            if !is_plain_name(&peer.id) {
+                return Err(format!("peer id `{}` must be a plain name", peer.id));
+            }
+            if !peer_ids.insert(&peer.id) {
+                return Err(format!("duplicate peer id: {}", peer.id));
+            }
+            if !is_fingerprint(&peer.fingerprint) {
+                return Err(format!(
+                    "peer {} has an invalid fingerprint; expected sha256: and 64 lowercase hex digits",
+                    peer.id
+                ));
+            }
+            if !fingerprints.insert(&peer.fingerprint) {
+                return Err(format!(
+                    "peer {} repeats another peer's fingerprint",
+                    peer.id
+                ));
+            }
+            require_text("peer address", &peer.address)?;
+            for grant in &peer.grants {
+                if !is_plain_name(&grant.organization) {
+                    return Err(format!(
+                        "peer {} grant organization `{}` must be a plain name",
+                        peer.id, grant.organization
+                    ));
+                }
             }
         }
 

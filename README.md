@@ -85,6 +85,20 @@ igris memory reindex
 igris memory search "loopback token" --organization Gurren
 ```
 
+## Nodes and peers
+
+Igris nodes on several machines (a laptop, a cloud instance) talk to each other directly, over a network you provide (LAN, VPN, tailnet). Each node has an identity: an Ed25519 key and a self-signed certificate in `node/` next to the registry. Peers connect with TLS 1.3 and mutual authentication, each pinning the other's certificate fingerprint; there is no certificate authority.
+
+```powershell
+igris node init --id laptop --listen 100.64.0.5:7843
+igris node pair                     # prints this node's pairing code
+igris node pair igris-pair:...      # records the other node, prints this node's code for it
+igris node grant cloud-1 --organization Gurren --capability context,tasks
+igris node peers                    # reachability and grants
+```
+
+A peer may do nothing until you grant it capabilities (`context`, `workspace`, `tasks`, `control`) for an organization. The registry is read at every connection, so `igris node revoke` and `igris node unpair` apply at once. Every peer request is recorded in `node/audit.log`. The pairing code holds no secret, only the node's id, address, and fingerprint: pass it by a channel you trust, since whoever's code you enter is the node you pin.
+
 ## Daemon and HTTP API
 
 `igris daemon start` runs a user-level daemon that serves a versioned HTTP API on 127.0.0.1 for dashboards and other local clients: projects, context, sessions, policy decisions, doctor, memory search, and background jobs. Requests need the bearer token the daemon writes next to the registry. `igris daemon status` and `igris daemon stop` manage it. The MCP server and hooks never depend on it. See [docs/api.md](docs/api.md).
