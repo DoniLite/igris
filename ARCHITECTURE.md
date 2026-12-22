@@ -7,10 +7,10 @@ crates/igris-cli/          user-facing `igris` executable and command dispatch
 crates/igris-core/         domain rules, application operations, local adapters
 crates/igris-evolution/    source worktrees, change-set export, patch replay, candidate builds
 crates/igris-protocol-mcp/ MCP stdio transport and message mapping
+integrations/claude-code/  Claude Code permission rules generated from Igris policies
 docs/                     product architecture, decisions, and distribution
 .github/                  source CI and release automation
 install/                  future end-user installers and update bootstrap
-integrations/              future harness-specific setup and config adapters
 ```
 
 `igris-cli` and protocol packages call operations in `igris-core`. The core owns capability behavior and invariants; entry points translate user or protocol input and format results. Do not put workspace access policy or business rules in a protocol adapter.
@@ -52,4 +52,4 @@ Do not introduce a trait or extension point for hypothetical variation. Create a
 
 ## Current gaps
 
-There is no persistent code index, memory store, background job manager, Git synchronization, write capability, HTTP API, or user-level daemon yet. The policy engine decides on actions but is not yet applied to any harness: there is no generated harness configuration, pre-tool hook, or drift check yet.
+There is no persistent code index, memory store, background job manager, Git synchronization, write capability, HTTP API, or user-level daemon yet. Policies are applied to Claude Code as generated deny and ask rules; there is no pre-tool hook, drift check, or adapter for other harnesses yet.

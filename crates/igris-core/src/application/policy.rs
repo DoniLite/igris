@@ -1,23 +1,25 @@
 //! Policy operations: load the policy of the active context and decide on a
 //! harness action. Igris has no opinion outside registered projects and for
-//! contexts without a policy file.
+//! contexts without a policy file. Policies live in one `<context>.toml`
+//! file per context, in a machine-local directory.
 
 use crate::adapters::policy_file;
 use crate::domain::policy::{Action, Decision, Policy, PolicyRules};
 use crate::domain::registry::Registry;
-use std::path::{Path, PathBuf};
-
-/// The machine-local directory holding one `<context>.toml` per context.
-pub fn default_dir() -> Result<PathBuf, String> {
-    let registry = super::registry::default_path()?;
-    let config = registry
-        .parent()
-        .ok_or_else(|| "registry path has no parent directory".to_owned())?;
-    Ok(config.join("policies"))
-}
+use std::path::Path;
 
 /// Loads and compiles the policy of `context`, if one exists.
 pub fn load(dir: &Path, context: &str) -> Result<Option<Policy>, String> {
+    Ok(read(dir, context)?.map(|(_, policy)| policy))
+}
+
+/// Loads the validated rules of `context`, for harness integrations that
+/// translate them into harness configuration.
+pub fn load_rules(dir: &Path, context: &str) -> Result<Option<PolicyRules>, String> {
+    Ok(read(dir, context)?.map(|(rules, _)| rules))
+}
+
+fn read(dir: &Path, context: &str) -> Result<Option<(PolicyRules, Policy)>, String> {
     if context.is_empty()
         || !context
             .chars()
@@ -33,9 +35,9 @@ pub fn load(dir: &Path, context: &str) -> Result<Option<Policy>, String> {
     };
     let rules: PolicyRules = toml::from_str(&contents)
         .map_err(|error| format!("invalid policy {}: {error}", path.display()))?;
-    Policy::compile(&rules)
-        .map(Some)
-        .map_err(|error| format!("invalid policy {}: {error}", path.display()))
+    let policy = Policy::compile(&rules)
+        .map_err(|error| format!("invalid policy {}: {error}", path.display()))?;
+    Ok(Some((rules, policy)))
 }
 
 /// Decides on `action`, performed by a harness working in `cwd`. The policy
@@ -78,6 +80,7 @@ fn absolute(cwd: &str, path: &str) -> String {
 mod tests {
     use super::*;
     use std::fs;
+    use std::path::PathBuf;
 
     struct TempDir(PathBuf);
 
@@ -205,6 +208,26 @@ ask = ["git push*"]
         dir.write("Gurren.toml", "schema_version = 1\n[paths]\nunknown = []\n");
         let error = load(&dir.0, "Gurren").expect_err("unknown field is an error");
         assert!(error.contains("Gurren.toml"), "{error}");
+    }
+
+    #[test]
+    fn raw_rules_are_returned_for_harness_integrations() {
+        let dir = TempDir::new("rules");
+        dir.write("Gurren.toml", GURREN);
+        let rules = load_rules(&dir.0, "Gurren")
+            .expect("load")
+            .expect("policy exists");
+        assert_eq!(rules.commands.ask, vec!["git push*".to_owned()]);
+    }
+
+    #[test]
+    fn raw_rules_are_validated_before_being_returned() {
+        let dir = TempDir::new("rules-invalid");
+        dir.write(
+            "Gurren.toml",
+            "schema_version = 1\n[paths]\ndeny = [\"C:/[\"]\n",
+        );
+        assert!(load_rules(&dir.0, "Gurren").is_err());
     }
 
     #[test]

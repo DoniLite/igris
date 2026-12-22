@@ -1,5 +1,6 @@
 mod evolution;
 mod models;
+mod policy;
 mod registry;
 
 use std::env;
@@ -27,6 +28,9 @@ fn dispatch(args: &[String]) -> Result<(), String> {
         [group, command, rest @ ..] if group == "models" && command == "show" => {
             models::show(rest)
         }
+        [group, command, rest @ ..] if group == "policy" && command == "apply" => {
+            policy::apply(rest)
+        }
         [group, command, rest @ ..] if group == "evolve" && command == "export" => {
             evolution::export(rest)
         }
@@ -52,7 +56,7 @@ fn dispatch(args: &[String]) -> Result<(), String> {
             };
             igris_protocol_mcp::serve_stdio(&root)
         }
-        _ => Err("usage: igris registry init [--apply] [--path PATH] | registry validate [--path PATH] | models show --harness ID [--path PATH] | evolve export --source PATH --sync-root PATH --base REVISION [--apply] | evolve prepare --source PATH --sync-root PATH --set PATH --upstream REVISION --candidate PATH [--apply] [--build] | evolve continue --candidate PATH [--build] | evolve skip --candidate PATH | evolve abort --candidate PATH | evolve build --candidate PATH | mcp serve [--root PATH]".to_owned()),
+        _ => Err("usage: igris registry init [--apply] [--path PATH] | registry validate [--path PATH] | models show --harness ID [--path PATH] | policy apply --harness claude-code --project ID [--apply] [--path PATH] [--policies DIR] [--state DIR] | evolve export --source PATH --sync-root PATH --base REVISION [--apply] | evolve prepare --source PATH --sync-root PATH --set PATH --upstream REVISION --candidate PATH [--apply] [--build] | evolve continue --candidate PATH [--build] | evolve skip --candidate PATH | evolve abort --candidate PATH | evolve build --candidate PATH | mcp serve [--root PATH]".to_owned()),
     }
 }
 
