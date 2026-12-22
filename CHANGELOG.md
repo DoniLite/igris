@@ -1,0 +1,23 @@
+# Changelog
+
+## 0.1.0 (unreleased)
+
+First release. Igris observes coding harnesses, adds per-context restrictions through their own configuration without overriding their rules, and keeps living session records so any harness can resume another's work.
+
+### Sessions and context
+
+- MCP server (`igris mcp serve`) with three tools: `igris_context`, `igris_session_save`, `igris_session_read`.
+- Living session records in the memory folder, updated in parts as work evolves, with Git facts (branch, commits, changed files) computed by Igris. Size limits and secret detection on every save.
+- Bounded context package (under 8 KB): project, context policy, instruction files, the latest handoff with the changes since, earlier sessions. Also `igris context resolve` and `igris hook session-start` for Claude Code and Codex.
+- The MCP server and the context package tell the agent how to keep its record current.
+
+### Control
+
+- Per-context policies (`policies/<context>.toml`): denied paths, asked and denied commands. Decisions are deny, ask, or no objection, never allow.
+- `igris policy apply` generates additive rules for Claude Code, OpenCode, and Codex; `igris hook pre-tool-use` serves decisions to Claude Code, Codex, and Hermes Agent.
+
+### Setup, diagnosis, and distribution
+
+- `igris setup` adds the MCP server and hooks to each harness's user configuration, changing only entries Igris owns; `--remove` takes them out.
+- `igris doctor` reports policy drift, unenforced rules, and setup drift.
+- Installers for Windows, Linux, and macOS that verify checksums and, with the GitHub CLI, build provenance; `igris update` replaces the running executable with the latest verified release.
