@@ -6,7 +6,7 @@ First release. Igris observes coding harnesses, adds per-context restrictions th
 
 ### Sessions and context
 
-- MCP server (`igris mcp serve`) with three tools: `igris_context`, `igris_session_save`, `igris_session_read`.
+- MCP server (`igris mcp serve`) with four tools: `igris_context`, `igris_session_save`, `igris_session_read`, `igris_memory_search`.
 - Living session records in the memory folder, updated in parts as work evolves, with Git facts (branch, commits, changed files) computed by Igris. Size limits and secret detection on every save.
 - Bounded context package (under 8 KB): project, context policy, instruction files, the latest handoff with the changes since, earlier sessions. Also `igris context resolve` and `igris hook session-start` for Claude Code and Codex.
 - The MCP server and the context package tell the agent how to keep its record current.
@@ -20,6 +20,12 @@ First release. Igris observes coding harnesses, adds per-context restrictions th
 
 - `igris daemon run|start|stop|status`: a user-level daemon serving a versioned HTTP API on 127.0.0.1, behind a per-start bearer token and a loopback `Host` check. See [docs/api.md](docs/api.md).
 - Read endpoints: projects, a project's context package and session records, policy decisions, and the doctor report (also `igris doctor --json`).
+- Background jobs with a bounded log and cooperative cancellation.
+
+### Memory index
+
+- SQLite FTS5 index of session records and declared document folders (`[[memory.docs]] path, scope`), refreshed incrementally; documents that look like credentials are left out.
+- `igris memory reindex|search`, `GET /v1/memory/search`, and the MCP tool `igris_memory_search`, which never returns another organization's records or documents.
 
 ### Setup, diagnosis, and distribution
 

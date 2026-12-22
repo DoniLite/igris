@@ -25,7 +25,8 @@ pub fn random_u16() -> u16 {
     hasher.finish() as u16
 }
 
-fn format_utc(seconds: u64) -> String {
+/// Seconds since the Unix epoch as `YYYY-MM-DDTHH:MM:SSZ`.
+pub fn format_utc(seconds: u64) -> String {
     let days = (seconds / 86_400) as i64;
     let time = seconds % 86_400;
     // Civil date from days since 1970-01-01 (Howard Hinnant's algorithm).

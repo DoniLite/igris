@@ -1,17 +1,19 @@
 //! Read endpoints of API v1: thin translations of HTTP to core operations.
 //! The registry is read again on every request, so edits show up at once.
 
+use crate::jobs::{Started, Work};
 use crate::server::{AppState, error};
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use igris_core::application::{context, policy, registry, session};
+use igris_core::application::{context, memory, policy, registry, session};
 use igris_core::domain::policy::{Action, Decision};
 use igris_core::domain::registry::{Project, Registry};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use std::collections::HashMap;
 
 pub(crate) fn routes() -> Router<AppState> {
     Router::new()
@@ -21,6 +23,131 @@ pub(crate) fn routes() -> Router<AppState> {
         .route("/v1/projects/{id}/sessions/{session}", get(one_session))
         .route("/v1/decide", post(decide))
         .route("/v1/doctor", get(doctor))
+        .route("/v1/jobs", get(list_jobs).post(create_job))
+        .route("/v1/jobs/{id}", get(one_job).delete(cancel_job))
+        .route("/v1/memory/search", get(search))
+}
+
+/// The job kind that brings the memory index up to date.
+pub(crate) const MEMORY_REINDEX: &str = "memory-reindex";
+const JOB_KINDS: &[&str] = &[MEMORY_REINDEX];
+
+/// Starts a job of `kind`; the existing one when that kind already runs.
+pub(crate) fn start_job(state: &AppState, kind: &str) -> Result<Started, String> {
+    let work: Work = match kind {
+        MEMORY_REINDEX => {
+            let registry_path = state.config.registry_path.clone();
+            Box::new(move |job| {
+                let registry = registry::load(&registry_path)?;
+                let summary = memory::reindex(
+                    &registry,
+                    &registry_path,
+                    &|| job.cancelled(),
+                    &mut |line| job.log(line),
+                )?;
+                Ok(json!(summary))
+            })
+        }
+        _ => return Err(format!("unknown job kind `{kind}`")),
+    };
+    state.jobs.start(kind, work)
+}
+
+async fn list_jobs(State(state): State<AppState>) -> Answer {
+    let jobs: Vec<Value> = state
+        .jobs
+        .list()
+        .iter()
+        .map(|job| job.describe(false))
+        .collect();
+    Ok(Json(json!({ "jobs": jobs })))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct JobRequest {
+    kind: String,
+}
+
+async fn create_job(State(state): State<AppState>, body: axum::body::Bytes) -> Response {
+    let request: JobRequest = match serde_json::from_slice(&body) {
+        Ok(request) => request,
+        Err(problem) => {
+            return error(
+                StatusCode::BAD_REQUEST,
+                &format!("invalid request: {problem}"),
+            );
+        }
+    };
+    if !JOB_KINDS.contains(&request.kind.as_str()) {
+        return error(
+            StatusCode::BAD_REQUEST,
+            &format!(
+                "unknown job kind `{}`; known: {}",
+                request.kind,
+                JOB_KINDS.join(", ")
+            ),
+        );
+    }
+    match start_job(&state, &request.kind) {
+        Ok(Started::New(job)) => (StatusCode::ACCEPTED, Json(job.describe(false))).into_response(),
+        Ok(Started::Existing(job)) => {
+            (StatusCode::CONFLICT, Json(job.describe(false))).into_response()
+        }
+        Err(message) => error(StatusCode::INTERNAL_SERVER_ERROR, &message),
+    }
+}
+
+async fn one_job(State(state): State<AppState>, Path(id): Path<String>) -> Answer {
+    state
+        .jobs
+        .get(&id)
+        .map(|job| Json(job.describe(true)))
+        .ok_or_else(|| Failure(StatusCode::NOT_FOUND, format!("no job `{id}`")))
+}
+
+async fn cancel_job(State(state): State<AppState>, Path(id): Path<String>) -> Answer {
+    state
+        .jobs
+        .cancel(&id)
+        .map(|job| Json(job.describe(false)))
+        .ok_or_else(|| Failure(StatusCode::NOT_FOUND, format!("no job `{id}`")))
+}
+
+/// Search over every scope, or one organization's and the shared scope.
+async fn search(
+    State(state): State<AppState>,
+    Query(params): Query<HashMap<String, String>>,
+) -> Answer {
+    let query = params.get("q").cloned().unwrap_or_default();
+    if query.trim().is_empty() {
+        return Err(Failure(StatusCode::BAD_REQUEST, "q is required".to_owned()));
+    }
+    let limit = match params.get("limit") {
+        Some(limit) => limit
+            .parse::<usize>()
+            .ok()
+            .filter(|limit| *limit > 0)
+            .ok_or_else(|| Failure(StatusCode::BAD_REQUEST, format!("invalid limit `{limit}`")))?,
+        None => memory::DEFAULT_LIMIT,
+    };
+    let scopes = params
+        .get("organization")
+        .map(|org| memory::scopes_for(org));
+    blocking(move || {
+        let Some(registry) = load(&state)? else {
+            return Ok(Json(json!({ "hits": [] })));
+        };
+        let hits = memory::search(
+            &registry,
+            &state.config.registry_path,
+            &query,
+            scopes.as_deref(),
+            limit,
+        )?;
+        Ok(Json(json!({ "hits": hits })))
+    })
+    .await
 }
 
 /// A failure an endpoint answers with.
@@ -223,10 +350,18 @@ mod tests {
             fs::create_dir_all(&checkout).expect("checkout");
             fs::create_dir_all(dir.join("policies")).expect("policies");
             let checkout_text = checkout.display().to_string().replace('\\', "/");
+            let docs = dir.join("docs/0002-index");
+            fs::create_dir_all(&docs).expect("docs");
+            fs::write(
+                docs.join("DECISION.md"),
+                "# Derived index\n\nThe memory index is rebuilt from its sources.\n",
+            )
+            .expect("decision");
+            let docs_text = dir.join("docs").display().to_string().replace('\\', "/");
             fs::write(
                 dir.join("registry.toml"),
                 format!(
-                    "schema_version = 1\n[machine]\nid = \"m\"\nos = \"windows\"\n[control_plane]\nremote = \"r\"\nrevision = \"main\"\n[[projects]]\nid = \"app\"\norganization = \"Gurren\"\nremote = \"r\"\nrevision = \"main\"\npath = \"{checkout_text}\"\n"
+                    "schema_version = 1\n[machine]\nid = \"m\"\nos = \"windows\"\n[control_plane]\nremote = \"r\"\nrevision = \"main\"\n[[projects]]\nid = \"app\"\norganization = \"Gurren\"\nremote = \"r\"\nrevision = \"main\"\npath = \"{checkout_text}\"\n[[memory.docs]]\npath = \"{docs_text}\"\nscope = \"shared\"\n"
                 ),
             )
             .expect("registry");
@@ -241,6 +376,7 @@ mod tests {
                 policies_dir: dir.join("policies"),
                 token: TOKEN.to_owned(),
                 doctor,
+                reindex_on_start: false,
             };
             let handle = thread::spawn(move || serve(listener, config));
             Fixture {
@@ -358,6 +494,71 @@ mod tests {
             fixture.call("POST", "/v1/decide", Some("{\"cwd\": 1}")).0,
             400
         );
+    }
+
+    fn wait_for_job(fixture: &Fixture, id: &str) -> Value {
+        for _ in 0..500 {
+            let (status, body) = fixture.get(&format!("/v1/jobs/{id}"));
+            assert_eq!(status, 200, "{body}");
+            if !matches!(body["status"].as_str(), Some("queued" | "running")) {
+                return body;
+            }
+            thread::sleep(std::time::Duration::from_millis(10));
+        }
+        panic!("job {id} did not finish");
+    }
+
+    #[test]
+    fn a_reindex_job_makes_records_and_decisions_searchable() {
+        let fixture = Fixture::start("reindex", None);
+        let session = ActiveSession::new(
+            &fixture.dir.join("memory"),
+            &fixture.project(),
+            "codex",
+            None,
+        );
+        session
+            .save(&SessionUpdate {
+                title: Some("Search slice".to_owned()),
+                decisions: vec!["Scope hits by organization".to_owned()],
+                ..SessionUpdate::default()
+            })
+            .expect("save");
+        let (status, job) = fixture.call("POST", "/v1/jobs", Some(r#"{"kind":"memory-reindex"}"#));
+        assert_eq!(status, 202, "{job}");
+        let id = job["id"].as_str().expect("id").to_owned();
+        let done = wait_for_job(&fixture, &id);
+        assert_eq!(done["status"], "succeeded", "{done}");
+        assert_eq!(done["result"]["added"], 2, "{done}");
+        assert!(done["log"].as_array().is_some_and(|log| !log.is_empty()));
+        let (status, jobs) = fixture.get("/v1/jobs");
+        assert_eq!(status, 200);
+        assert_eq!(jobs["jobs"][0]["id"], id.as_str());
+
+        let (status, found) = fixture.get("/v1/memory/search?q=organization");
+        assert_eq!(status, 200, "{found}");
+        assert_eq!(found["hits"][0]["kind"], "session");
+        assert_eq!(found["hits"][0]["title"], "Search slice");
+        let (_, found) = fixture.get("/v1/memory/search?q=rebuilt&organization=Gurren");
+        assert_eq!(found["hits"][0]["title"], "Derived index");
+        let (_, found) = fixture.get("/v1/memory/search?q=organization&organization=OBAAS");
+        assert_eq!(found["hits"].as_array().map(Vec::len), Some(0), "{found}");
+    }
+
+    #[test]
+    fn job_and_search_requests_are_checked() {
+        let fixture = Fixture::start("job-errors", None);
+        assert_eq!(
+            fixture
+                .call("POST", "/v1/jobs", Some(r#"{"kind":"nope"}"#))
+                .0,
+            400
+        );
+        assert_eq!(fixture.call("POST", "/v1/jobs", Some("{}")).0, 400);
+        assert_eq!(fixture.get("/v1/jobs/job-99").0, 404);
+        assert_eq!(fixture.call("DELETE", "/v1/jobs/job-99", None).0, 404);
+        assert_eq!(fixture.get("/v1/memory/search").0, 400);
+        assert_eq!(fixture.get("/v1/memory/search?q=x&limit=0").0, 400);
     }
 
     #[test]

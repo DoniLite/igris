@@ -25,11 +25,14 @@ pub struct Config {
     pub policies_dir: PathBuf,
     pub token: String,
     pub doctor: Option<Doctor>,
+    /// Queues a `memory-reindex` job as the server starts.
+    pub reindex_on_start: bool,
 }
 
 #[derive(Clone)]
 pub(crate) struct AppState {
     pub(crate) config: Arc<Config>,
+    pub(crate) jobs: Arc<crate::jobs::Jobs>,
     port: u16,
     shutdown: Arc<Notify>,
 }
@@ -60,10 +63,14 @@ pub fn serve(listener: TcpListener, config: Config) -> Result<(), String> {
             tokio::net::TcpListener::from_std(listener).map_err(|error| error.to_string())?;
         let shutdown = Arc::new(Notify::new());
         let state = AppState {
+            jobs: Arc::default(),
             config: Arc::new(config),
             port,
             shutdown: shutdown.clone(),
         };
+        if state.config.reindex_on_start {
+            crate::api::start_job(&state, crate::api::MEMORY_REINDEX)?;
+        }
         axum::serve(listener, router(state))
             .with_graceful_shutdown(async move {
                 tokio::select! {
@@ -169,6 +176,7 @@ mod tests {
                 policies_dir: missing.join("policies"),
                 token: TOKEN.to_owned(),
                 doctor: None,
+                reindex_on_start: false,
             };
             let handle = thread::spawn(move || serve(listener, config));
             Server {

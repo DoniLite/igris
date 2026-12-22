@@ -12,8 +12,12 @@ use std::path::{Path, PathBuf};
 /// The memory root: the registry's `[memory] path`, else `memory/` next to
 /// the registry.
 pub fn memory_root(registry: &Registry, registry_path: &Path) -> PathBuf {
-    match &registry.memory {
-        Some(memory) => PathBuf::from(&memory.path),
+    match registry
+        .memory
+        .as_ref()
+        .and_then(|memory| memory.path.as_ref())
+    {
+        Some(path) => PathBuf::from(path),
         None => registry_path
             .parent()
             .map(|config| config.join("memory"))

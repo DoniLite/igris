@@ -62,6 +62,7 @@ pub fn run(
                 .join("policies"),
             token,
             doctor,
+            reindex_on_start: true,
         },
     );
     runtime::remove(&paths);

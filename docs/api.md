@@ -57,3 +57,16 @@ Answer: `{"decision": "no_objection"}`, or `{"decision": "ask" | "deny", "reason
 ### `GET /v1/doctor`
 
 The report of `igris doctor --json`: `{"registry", "problems", "findings": [{"severity", "scope", "harness", "message"}]}`, with severity `problem`, `gap`, `notice`, or `ok`. It runs the same checks, including read-only calls to harness CLIs.
+
+### `GET /v1/memory/search?q=&organization=&limit=`
+
+Hits from the memory index, best first: `{"hits": [{"title", "path", "kind", "scope", "project", "updated", "snippet"}]}`. `kind` is `session` or `doc`; `scope` is an organization id or `shared`. With `organization`, only that organization's and the shared scope are searched. `limit` defaults to 10, at most 50. Every word of `q` must match, each also as a prefix. The index is refreshed before the search.
+
+### Jobs
+
+Background work runs as jobs: `{"id", "kind", "status", "created", "started", "ended", "result", "error"}`, with `status` one of `queued`, `running`, `succeeded`, `failed`, `cancelled`. Jobs do not survive a daemon restart. The only kind so far is `memory-reindex`, which the daemon also queues when it starts.
+
+- `GET /v1/jobs`: every job still kept (the last 50 finished ones, and any running).
+- `POST /v1/jobs` with `{"kind": "memory-reindex"}`: starts a job, `202` with the job. `409` with the running job when one of that kind already runs.
+- `GET /v1/jobs/{id}`: the job with its `log` (last 500 lines) and `log_dropped`.
+- `DELETE /v1/jobs/{id}`: asks the job to stop. Cancellation is cooperative: the job ends as `cancelled` at its next check, keeping the work it finished.

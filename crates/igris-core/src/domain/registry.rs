@@ -31,12 +31,28 @@ pub struct DaemonConfig {
     pub port: Option<u16>,
 }
 
-/// Where long memory (session records) lives on this machine.
-#[derive(Debug, Deserialize, Serialize)]
+/// Where long memory (session records) lives on this machine, and the
+/// document folders the memory index reads.
+#[derive(Debug, Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct MemoryConfig {
-    pub path: String,
+    #[serde(default)]
+    pub path: Option<String>,
+    #[serde(default)]
+    pub docs: Vec<DocsSource>,
 }
+
+/// A folder of documents kept by the documentation convention. `scope` is
+/// the organization it belongs to, or `shared` for every organization.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct DocsSource {
+    pub path: String,
+    pub scope: String,
+}
+
+/// The scope of documents every organization may read.
+pub const SHARED_SCOPE: &str = "shared";
 
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -99,8 +115,6 @@ fn default_credential_ref() -> String {
 }
 
 impl Registry {
-    /// Returns the registered project whose checkout contains `path`.
-    /// When projects are nested, the deepest one wins.
     /// The daemon's loopback port; 0 lets the system choose.
     pub fn daemon_port(&self) -> u16 {
         self.daemon
@@ -109,6 +123,8 @@ impl Registry {
             .unwrap_or(0)
     }
 
+    /// Returns the registered project whose checkout contains `path`.
+    /// When projects are nested, the deepest one wins.
     pub fn project_containing(&self, path: &str) -> Option<&Project> {
         self.projects
             .iter()
@@ -165,6 +181,22 @@ impl Registry {
             if !self.model_profiles.contains_key(profile_id) {
                 return Err(format!(
                     "model default for {harness} references missing profile {profile_id}"
+                ));
+            }
+        }
+
+        for source in self.memory.iter().flat_map(|memory| &memory.docs) {
+            require_text("memory docs path", &source.path)?;
+            let plain = !source.scope.is_empty()
+                && source
+                    .scope
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+                && !source.scope.starts_with('.');
+            if !plain {
+                return Err(format!(
+                    "memory docs scope `{}` must be an organization id or `{SHARED_SCOPE}`",
+                    source.scope
                 ));
             }
         }
@@ -235,6 +267,24 @@ mod tests {
             ));
         }
         toml::from_str(&text).expect("test registry parses")
+    }
+
+    #[test]
+    fn memory_docs_are_declared_with_a_scope() {
+        let base = "schema_version = 1\n[machine]\nid = \"m\"\nos = \"windows\"\n[control_plane]\nremote = \"r\"\nrevision = \"main\"\n";
+        let registry: Registry = toml::from_str(&format!(
+            "{base}[memory]\n[[memory.docs]]\npath = \"C:/docs\"\nscope = \"shared\"\n"
+        ))
+        .expect("parses");
+        registry.validate().expect("valid");
+        let memory = registry.memory.as_ref().expect("memory");
+        assert_eq!(memory.path, None);
+        assert_eq!(memory.docs[0].scope, SHARED_SCOPE);
+        let registry: Registry = toml::from_str(&format!(
+            "{base}[[memory.docs]]\npath = \"C:/docs\"\nscope = \"../x\"\n"
+        ))
+        .expect("parses");
+        assert!(registry.validate().is_err());
     }
 
     #[test]
