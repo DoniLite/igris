@@ -10,6 +10,13 @@ use serde_json::{Map, Value, json};
 use std::io::{self, BufRead, Write};
 use std::path::PathBuf;
 
+/// MCP revisions this server speaks; its tools-only surface is the same in
+/// each.
+const PROTOCOLS: &[&str] = &["2024-11-05", "2025-03-26", "2025-06-18"];
+const LATEST_PROTOCOL: &str = "2025-06-18";
+
+const TOOLS: &[&str] = &["igris_context", "igris_session_save", "igris_session_read"];
+
 /// What the server knows about the project it serves, resolved at launch.
 #[derive(Debug, Clone)]
 pub struct ProjectContext {
@@ -47,7 +54,15 @@ impl Server {
             "initialize" => Ok(self.initialize(&params)),
             "ping" => Ok(json!({})),
             "tools/list" => Ok(tool_list()),
-            "tools/call" => self.call_tool(&params),
+            "tools/call" => {
+                let name = params.get("name").and_then(Value::as_str).unwrap_or("");
+                if !TOOLS.contains(&name) {
+                    return Some(
+                        json!({"jsonrpc":"2.0","id":id,"error":{"code":-32602,"message":format!("unknown tool: `{name}`")}}),
+                    );
+                }
+                self.call_tool(&params)
+            }
             _ => {
                 return Some(
                     json!({"jsonrpc":"2.0","id":id,"error":{"code":-32601,"message":format!("unknown method: {method}")}}),
@@ -71,7 +86,11 @@ impl Server {
         }
         let instructions =
             format!("At the start of a session, call `igris_context`. {SESSION_GUIDANCE}");
-        json!({"protocolVersion":"2025-03-26","capabilities":{"tools":{}},"serverInfo":{"name":"igris","version":env!("CARGO_PKG_VERSION")},"instructions":instructions})
+        let requested = params.get("protocolVersion").and_then(Value::as_str);
+        let version = requested
+            .filter(|version| PROTOCOLS.contains(version))
+            .unwrap_or(LATEST_PROTOCOL);
+        json!({"protocolVersion":version,"capabilities":{"tools":{}},"serverInfo":{"name":"igris","version":env!("CARGO_PKG_VERSION")},"instructions":instructions})
     }
 
     fn call_tool(&mut self, params: &Value) -> Result<Value, String> {
@@ -313,6 +332,38 @@ mod tests {
             instructions.contains("igris_context") && instructions.contains("igris_session_save"),
             "{instructions}"
         );
+    }
+
+    fn negotiated(requested: Option<&str>) -> String {
+        let mut server = Server::new(None, None);
+        let mut params = json!({"clientInfo":{"name":"codex"}});
+        if let Some(version) = requested {
+            params["protocolVersion"] = json!(version);
+        }
+        let response = server
+            .handle(&json!({"jsonrpc":"2.0","id":0,"method":"initialize","params":params}))
+            .expect("response");
+        response["result"]["protocolVersion"]
+            .as_str()
+            .expect("version")
+            .to_owned()
+    }
+
+    #[test]
+    fn the_protocol_version_follows_the_client_when_supported() {
+        assert_eq!(negotiated(Some("2024-11-05")), "2024-11-05");
+        assert_eq!(negotiated(Some("2025-06-18")), "2025-06-18");
+        assert_eq!(negotiated(Some("2099-01-01")), LATEST_PROTOCOL);
+        assert_eq!(negotiated(None), LATEST_PROTOCOL);
+    }
+
+    #[test]
+    fn an_unknown_tool_is_a_protocol_error() {
+        let mut server = Server::new(None, None);
+        let response = server
+            .handle(&json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"igris_file_read","arguments":{}}}))
+            .expect("response");
+        assert_eq!(response["error"]["code"], -32602, "{response}");
     }
 
     #[test]
