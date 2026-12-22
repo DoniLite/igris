@@ -69,6 +69,27 @@ Igris records the rules it added under `state/claude-code/<project id>.json` nex
 
 Bash rules are pattern matches, not a security boundary: a command can be written in forms a pattern does not catch. Path deny rules and the harness sandbox carry the guarantee.
 
+## Control capability matrix
+
+What each harness can enforce through its documented configuration, verified against official documentation on 2026-12-22. "Not documented" means Igris must not rely on it. Igris reports a policy rule a harness cannot express instead of claiming it is enforced.
+
+| Capability | Claude Code | OpenCode (V2 config) | Codex | Hermes Agent |
+|---|---|---|---|---|
+| Deny reading a path | Yes: `Read(...)` deny; best effort for Grep and Glob | Yes: `read` rule or `tool.use` policy; `grep`/`glob` match the pattern, not the path | Yes, through a permission profile (`permissions.<name>.filesystem`, `"deny"`), selected with `default_permissions`, which must not be combined with `sandbox_mode` | No general setting; only built-in protections (`.env` files, `~/.ssh`, ...) |
+| Deny writing a path | Yes: `Edit(...)` covers all file-editing tools | Yes: `edit` rule or policy | Not documented for arbitrary workspace paths | Write denylist and `HERMES_WRITE_SAFE_ROOT` only |
+| Command deny / ask | `Bash(...)` deny and ask, per subcommand | `shell` rules per extracted subcommand; policies deny only | `.rules` files, `prefix_rule` with `forbidden` / `prompt`; strictest match wins (experimental) | `approvals.deny` globs, applied before YOLO and `approvals.mode: off`; no ask |
+| Rules that only tighten | Yes: permission lists merge, no allow lifts a deny | `policies` only tighten and outrank permissions; plain `permissions` use last match wins | Rules: strictest match wins | `approvals.deny` is unconditional |
+| Project-local, uncommitted file | `.claude/settings.local.json` | Not documented; `.opencode/` must be ignored by Git | `.codex/` layer, loaded only for trusted projects; must be ignored by Git | None: configuration is global (`~/.hermes/config.yaml`) |
+| Pre-tool hook | `PreToolUse`: deny, ask; fail open unless `onFailure: block` | Permission `evaluate` plugin hook can tighten; an explicit configured deny is final | `PreToolUse`: deny; `ask` not supported; errors fail open | `pre_tool_call` shell hook: block; `fail_closed: true` blocks on error and timeout |
+| Hook input carries `cwd` | Yes | Not documented | Yes | Yes |
+
+Consequences for Igris:
+
+- Claude Code and Codex can carry a per-project static floor. OpenCode should receive Igris rules as `policies`, not plain `permissions`, so that a later rule cannot lift them.
+- Hermes Agent has no per-project configuration and no path read denial. Its integration is a global `pre_tool_call` hook with `fail_closed: true`, where Igris resolves the context from the hook's `cwd`. Its terminal tool can still read files directly; this gap must be reported.
+- Codex path denial through a permission profile conflicts with an existing `sandbox_mode`. Igris must report the conflict rather than replace the user's sandbox setting.
+- Command patterns are not a security boundary in any harness.
+
 ## Model profiles
 
 The current CLI can resolve a model profile but does not apply one to Codex or OpenCode. Model selection must be implemented using each harness's documented configuration or launch interface. Igris does not proxy model requests or store credential values.
