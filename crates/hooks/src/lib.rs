@@ -17,6 +17,14 @@ pub enum Harness {
 }
 
 impl Harness {
+    pub fn name(self) -> &'static str {
+        match self {
+            Harness::ClaudeCode => "claude-code",
+            Harness::Codex => "codex",
+            Harness::Hermes => "hermes",
+        }
+    }
+
     pub fn parse(name: &str) -> Result<Self, String> {
         match name {
             "claude-code" => Ok(Harness::ClaudeCode),
@@ -199,6 +207,53 @@ fn collect_strings<'a>(value: &'a Value, out: &mut Vec<&'a str>) {
     }
 }
 
+/// Who a hook payload comes from: the harness session and, inside a
+/// subagent, the agent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Identity {
+    pub session: String,
+    pub agent: Option<String>,
+    pub agent_type: Option<String>,
+    pub event: String,
+    pub cwd: Option<String>,
+}
+
+/// Reads the session identity common to Claude Code, Codex, and Hermes
+/// payloads. Nothing when the payload names no session.
+pub fn identity(input: &str) -> Option<Identity> {
+    let payload: Value = serde_json::from_str(input).ok()?;
+    let text = |key: &str| {
+        payload
+            .get(key)
+            .and_then(Value::as_str)
+            .filter(|value| !value.is_empty())
+            .map(str::to_owned)
+    };
+    Some(Identity {
+        session: text("session_id")?,
+        agent: text("agent_id"),
+        agent_type: text("agent_type"),
+        event: text("hook_event_name").unwrap_or_default(),
+        cwd: text("cwd"),
+    })
+}
+
+/// The pre-tool answer that stops a session or subagent. Claude Code also
+/// ends the turn (`continue: false`), which inside a subagent ends only
+/// that subagent; Codex does not support it on pre-tool hooks.
+pub fn render_stop(harness: Harness, message: &str) -> String {
+    match harness {
+        Harness::ClaudeCode => {
+            let mut answer = pre_tool_use("deny", message);
+            answer["continue"] = Value::Bool(false);
+            answer["stopReason"] = Value::String(message.to_owned());
+            answer.to_string()
+        }
+        Harness::Codex => pre_tool_use("deny", message).to_string(),
+        Harness::Hermes => serde_json::json!({"decision": "block", "reason": message}).to_string(),
+    }
+}
+
 /// The working directory of a session-start hook payload.
 pub fn session_start_cwd(harness: Harness, input: &str) -> Result<String, String> {
     if harness == Harness::Hermes {
@@ -228,6 +283,48 @@ pub fn render_session_start(harness: Harness, context: &str) -> String {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn identities_name_the_session_and_the_subagent() {
+        let main =
+            json!({"session_id":"s1","hook_event_name":"PreToolUse","cwd":"C:/w"}).to_string();
+        let inside = json!({"session_id":"s1","agent_id":"a7","agent_type":"Explore","hook_event_name":"SubagentStart"}).to_string();
+        assert_eq!(
+            identity(&main),
+            Some(Identity {
+                session: "s1".into(),
+                agent: None,
+                agent_type: None,
+                event: "PreToolUse".into(),
+                cwd: Some("C:/w".into()),
+            })
+        );
+        let inside = identity(&inside).expect("identity");
+        assert_eq!(inside.agent.as_deref(), Some("a7"));
+        assert_eq!(inside.agent_type.as_deref(), Some("Explore"));
+        assert_eq!(identity(r#"{"cwd":"C:/w"}"#), None);
+        assert_eq!(identity("not json"), None);
+    }
+
+    #[test]
+    fn stops_use_each_harness_deny() {
+        let claude: Value =
+            serde_json::from_str(&render_stop(Harness::ClaudeCode, "stopped by cli: x")).unwrap();
+        assert_eq!(claude["hookSpecificOutput"]["permissionDecision"], "deny");
+        assert_eq!(
+            claude["hookSpecificOutput"]["permissionDecisionReason"],
+            "stopped by cli: x"
+        );
+        assert_eq!(claude["continue"], false);
+        let codex: Value = serde_json::from_str(&render_stop(Harness::Codex, "m")).unwrap();
+        assert_eq!(codex["hookSpecificOutput"]["permissionDecision"], "deny");
+        assert!(
+            codex.get("continue").is_none(),
+            "Codex pre-tool hooks do not support continue"
+        );
+        let hermes: Value = serde_json::from_str(&render_stop(Harness::Hermes, "m")).unwrap();
+        assert_eq!(hermes["decision"], "block");
+    }
 
     #[test]
     fn session_start_reads_the_cwd_of_claude_code_and_codex() {

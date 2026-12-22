@@ -73,11 +73,72 @@ pub struct Task {
     pub exit_code: Option<i32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// A cancellation an agent asked for on a protected task, waiting for
+    /// a person to confirm it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cancel_request: Option<CancelRequest>,
 }
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CancelRequest {
+    pub by: String,
+    pub at: String,
+}
+
+/// A request to stop an observed session or subagent, read by its pre-tool
+/// hook on every call, even when the daemon is down.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Signal {
+    pub by: String,
+    pub reason: String,
+    pub at: String,
+}
+
+impl Signal {
+    /// What the harness is told when it tries a tool.
+    pub fn message(&self) -> String {
+        format!("stopped by {}: {}", self.by, self.reason)
+    }
+}
+
+/// Longest task id accepted.
+const ID_LIMIT: usize = 160;
 
 /// A task id: `t-<YYYYMMDD-HHMMSS>-<harness>-<4 hex>`.
 pub fn task_id(timestamp: &str, harness: &str, random: u16) -> String {
     format!("t-{}", session_id(timestamp, harness, random))
+}
+
+/// Whether `id` can name a task: letters, digits, `-`, `_`, and `.`,
+/// never `..` nor a leading dot, so it is always one plain file name.
+pub fn is_task_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= ID_LIMIT
+        && !id.starts_with('.')
+        && !id.contains("..")
+        && id.chars().all(|character| {
+            character.is_ascii_alphanumeric() || matches!(character, '-' | '_' | '.')
+        })
+}
+
+/// Keeps the characters a task id allows, at most 64 of them.
+fn id_part(text: &str) -> String {
+    text.chars()
+        .filter(|character| character.is_ascii_alphanumeric() || matches!(character, '-' | '_'))
+        .take(64)
+        .collect()
+}
+
+/// The task id of an observed harness session: `o-<harness>-<session>`.
+pub fn observed_id(harness: &str, session: &str) -> Option<String> {
+    let session = id_part(session);
+    (!session.is_empty()).then(|| format!("o-{}-{session}", id_part(harness)))
+}
+
+/// The task id of a subagent inside an observed session.
+pub fn agent_id(parent: &str, agent: &str) -> Option<String> {
+    let agent = id_part(agent);
+    (!agent.is_empty()).then(|| format!("{parent}.{agent}"))
 }
 
 /// Checks what a requester gives for a new task.
@@ -280,6 +341,30 @@ mod tests {
             Some("working\nfinished")
         );
         assert_eq!(final_message(Output::ResultEvent, &text, None), None);
+    }
+
+    #[test]
+    fn observed_ids_are_plain_file_names() {
+        assert_eq!(
+            observed_id("claude-code", "6f1c2a8e-0b1d-4c3e-9a2f-7d5e4b3c2a10").as_deref(),
+            Some("o-claude-code-6f1c2a8e-0b1d-4c3e-9a2f-7d5e4b3c2a10")
+        );
+        assert_eq!(
+            observed_id("codex", "../../etc/passwd").as_deref(),
+            Some("o-codex-etcpasswd")
+        );
+        assert_eq!(observed_id("codex", "/.."), None);
+        let parent = observed_id("codex", "s1").expect("id");
+        assert_eq!(
+            agent_id(&parent, "agent/7").as_deref(),
+            Some("o-codex-s1.agent7")
+        );
+        for id in ["t-1", "o-codex-s1.agent7", "o-x_y"] {
+            assert!(is_task_id(id), "{id}");
+        }
+        for id in ["", "..", ".hidden", "a/b", "a\\b", "a..b", &"x".repeat(161)] {
+            assert!(!is_task_id(id), "{id}");
+        }
     }
 
     #[test]

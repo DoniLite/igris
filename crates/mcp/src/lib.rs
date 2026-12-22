@@ -244,6 +244,15 @@ impl Server {
         Ok((daemon, encode(&context.project.organization)))
     }
 
+    /// Who this session is, for task records and the audit log.
+    fn actor(&self) -> String {
+        match (&self.task, &self.session) {
+            (Some(task), _) => format!("task:{task}"),
+            (None, Some(session)) => format!("session:{}", session.id),
+            (None, None) => format!("mcp:{}", self.harness.as_deref().unwrap_or("unknown")),
+        }
+    }
+
     fn task_call(&self, method: &str, path: &str, body: Option<&str>) -> Result<Value, String> {
         let (daemon, _) = self.tasks()?;
         let (status, text) = daemon(method, path, body)?;
@@ -260,11 +269,7 @@ impl Server {
         let field = |key: &str| args.get(key).and_then(Value::as_str);
         let required = |key: &str| field(key).ok_or_else(|| format!("`{key}` is required"));
         let context = self.context.as_ref().ok_or("tasks need a project")?;
-        let creator = match (&self.task, &self.session) {
-            (Some(task), _) => format!("task:{task}"),
-            (None, Some(session)) => format!("session:{}", session.id),
-            (None, None) => format!("mcp:{}", self.harness.as_deref().unwrap_or("unknown")),
-        };
+        let creator = self.actor();
         let mut body = json!({
             "harness": required("harness")?,
             "project": field("project").unwrap_or(&context.project.id),
@@ -275,6 +280,9 @@ impl Server {
         });
         if let Some(base) = field("base") {
             body["base"] = json!(base);
+        }
+        if args.get("protected").and_then(Value::as_bool) == Some(true) {
+            body["protected"] = json!(true);
         }
         let task = self.task_call("POST", "/v1/tasks", Some(&body.to_string()))?;
         Ok(format!(
@@ -337,12 +345,25 @@ impl Server {
     fn task_cancel(&self, args: &Value) -> Result<String, String> {
         let (_, organization) = self.tasks()?;
         let id = task_id_argument(args)?;
+        let by = encode(&self.actor());
         let task = self.task_call(
             "DELETE",
-            &format!("/v1/tasks/{id}?organization={organization}"),
+            &format!("/v1/tasks/{id}?organization={organization}&by={by}"),
             None,
         )?;
-        Ok(format!("Cancellation requested.\n{}", task_line(&task)))
+        let state = match task["cancel"].as_str() {
+            Some("pending") => {
+                "Cancellation pending: the task is protected and keeps running until a person confirms it; you cannot confirm it."
+            }
+            Some("finished") => "The task had already finished.",
+            Some("signalled") => "Stop signal written: the session is denied its next tool call.",
+            _ => "Cancellation requested: its process tree is ending.",
+        };
+        let mut text = format!("{state}\n{}", task_line(&task));
+        if let Some(note) = task["note"].as_str() {
+            text.push_str(&format!("\n{note}"));
+        }
+        Ok(text)
     }
 
     /// The session record is named at the first call that needs it, once
@@ -369,11 +390,7 @@ fn task_id_argument(args: &Value) -> Result<String, String> {
         .get("id")
         .and_then(Value::as_str)
         .ok_or("`id` is required")?;
-    if id.is_empty()
-        || !id
-            .chars()
-            .all(|character| character.is_ascii_alphanumeric() || character == '-')
-    {
+    if !igris::domain::task::is_task_id(id) {
         return Err(format!("invalid task id `{id}`"));
     }
     Ok(id.to_owned())
@@ -523,11 +540,12 @@ fn all_tools() -> Value {
             "title":{"type":"string","description":"Short name of the task (at most 120 characters)."},
             "instruction":{"type":"string","description":"What the task must do, self-contained: the other agent does not see this conversation. Never include secrets."},
             "project":{"type":"string","description":"A project id of this organization; default: the current project."},
-            "base":{"type":"string","description":"The commit or branch the worktree starts from; default: the current head."}
+            "base":{"type":"string","description":"The commit or branch the worktree starts from; default: the current head."},
+            "protected":{"type":"boolean","description":"Protect the task: a cancel by an agent then waits for a person to confirm it."}
         },"required":["harness","title","instruction"]}},
         {"name":"igris_task_list","description":"List this organization's tasks on this machine, newest first, with their status.","inputSchema":{"type":"object","additionalProperties":false,"properties":{}}},
         {"name":"igris_task_read","description":"Read one task: status, branch, final message, and the last lines of its log.","inputSchema":{"type":"object","additionalProperties":false,"properties":{"id":{"type":"string"}},"required":["id"]}},
-        {"name":"igris_task_cancel","description":"Ask a task of this organization to stop; its whole process tree ends. The worktree and branch stay.","inputSchema":{"type":"object","additionalProperties":false,"properties":{"id":{"type":"string"}},"required":["id"]}}
+        {"name":"igris_task_cancel","description":"Ask a task of this organization to stop: a launched task's process tree ends; a session started by hand is denied its next tool call. A protected task waits for a person to confirm. The worktree and branch stay.","inputSchema":{"type":"object","additionalProperties":false,"properties":{"id":{"type":"string"}},"required":["id"]}}
     ]})
 }
 
@@ -673,6 +691,12 @@ mod tests {
         let mut server =
             Server::new(None, None).with_daemon(Box::new(|_, _, _| Err("x".into())), None);
         assert_eq!(tool_names(&mut server), TOOLS);
+        assert!(
+            !TOOLS
+                .iter()
+                .any(|tool| tool.contains("confirm") || tool.contains("resume")),
+            "person-only actions must never be MCP tools"
+        );
     }
 
     type Calls = std::rc::Rc<std::cell::RefCell<Vec<(String, String, Option<Value>)>>>;
@@ -727,7 +751,7 @@ mod tests {
             [
                 ("GET", "/v1/tasks?organization=Gurren"),
                 ("GET", "/v1/tasks/t-1?organization=Gurren"),
-                ("DELETE", "/v1/tasks/t-1?organization=Gurren"),
+                ("DELETE", "/v1/tasks/t-1?organization=Gurren&by=task%3At-0"),
             ]
         );
     }

@@ -83,7 +83,10 @@ pub fn serve(listener: TcpListener, config: Config) -> Result<(), String> {
             .join("tasks");
         let state = AppState {
             jobs: Arc::default(),
-            tasks: Arc::new(crate::tasks::Tasks::open(tasks_dir)?),
+            tasks: Arc::new(crate::tasks::Tasks::open(
+                tasks_dir,
+                igris::adapters::signals::dir(&config.registry_path),
+            )?),
             config: Arc::new(config),
             port,
             shutdown: shutdown.clone(),

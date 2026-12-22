@@ -43,6 +43,19 @@ pub fn call(
     client::request(info.port, method, path, Some(&token), body)
 }
 
+/// Sends a report to the daemon of `paths`, if one runs, within `limit`.
+/// For hooks: no health check first, and any failure is only returned.
+pub fn notify(
+    paths: &Paths,
+    path: &str,
+    body: &str,
+    limit: std::time::Duration,
+) -> Result<(u16, String), String> {
+    let info = runtime::read_info(paths)?.ok_or("the daemon is not running")?;
+    let token = runtime::read_token(paths)?;
+    client::request_within(info.port, "POST", path, Some(&token), Some(body), limit)
+}
+
 /// Runs the daemon in this process until it is asked to stop. `port` 0
 /// lets the system choose.
 pub fn run(

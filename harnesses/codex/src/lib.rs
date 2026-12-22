@@ -133,7 +133,7 @@ fn starlark_string(text: &str) -> String {
     format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\""))
 }
 
-/// User-level setup: the Igris pre-tool and session-start hooks in `hooks.json`, and the MCP server in `config.toml`.
+/// User-level setup: the Igris pre-tool, session-start, and subagent hooks in `hooks.json`, and the MCP server in `config.toml`.
 pub fn setup(exe: &str, home: &Path) -> Setup {
     let hook = |matcher: &str, event: &str, message: &str| {
         json!({
@@ -143,6 +143,15 @@ pub fn setup(exe: &str, home: &Path) -> Setup {
                 "command": command_line(exe, &["hook", event, "--harness", "codex"]),
                 "statusMessage": message,
                 "timeout": 30
+            }]
+        })
+    };
+    let observe = || {
+        json!({
+            "hooks": [{
+                "type": "command",
+                "command": command_line(exe, &["hook", "observe", "--harness", "codex"]),
+                "timeout": 10
             }]
         })
     };
@@ -168,6 +177,14 @@ pub fn setup(exe: &str, home: &Path) -> Setup {
                             "session-start",
                             "Loading Igris context",
                         )],
+                    },
+                    ManagedList {
+                        path: vec!["hooks", "SubagentStart"],
+                        entries: vec![observe()],
+                    },
+                    ManagedList {
+                        path: vec!["hooks", "SubagentStop"],
+                        entries: vec![observe()],
                     },
                 ],
                 keys: Vec::new(),
@@ -342,6 +359,18 @@ mod setup_tests {
             start["hooks"][0]["command"],
             "C:/bin/igris.exe hook session-start --harness codex"
         );
+        for event in ["SubagentStart", "SubagentStop"] {
+            let entry = &file
+                .lists
+                .iter()
+                .find(|list| list.path == ["hooks", event])
+                .unwrap_or_else(|| panic!("{event}"))
+                .entries[0];
+            assert_eq!(
+                entry["hooks"][0]["command"],
+                "C:/bin/igris.exe hook observe --harness codex"
+            );
+        }
         assert!(setup.notes.iter().any(|note| note.contains("/hooks")));
         assert!(setup.manual.is_empty());
         let config = &setup.files[1];

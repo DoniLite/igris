@@ -6,8 +6,8 @@
 
 | Harness | Written by `igris setup` | Left to you (printed) |
 |---|---|---|
-| Claude Code | pre-tool and session-start hooks in `settings.json`, exec form (no shell quoting); the MCP server through `claude mcp add-json --scope user`, since `~/.claude.json` is managed by Claude Code | nothing when `claude` is on `PATH` |
-| Codex | pre-tool and session-start hooks in `hooks.json`; the `[mcp_servers.igris]` table in `config.toml`, edited in place so comments and layout stay | trusting the new hooks with `/hooks` |
+| Claude Code | pre-tool (every tool), session-start, and observation (`SubagentStart`, `SubagentStop`, `SessionEnd`) hooks in `settings.json`, exec form (no shell quoting); the MCP server through `claude mcp add-json --scope user`, since `~/.claude.json` is managed by Claude Code | nothing when `claude` is on `PATH` |
+| Codex | pre-tool, session-start, and observation (`SubagentStart`, `SubagentStop`) hooks in `hooks.json`; the `[mcp_servers.igris]` table in `config.toml`, edited in place so comments and layout stay | trusting the new hooks with `/hooks` |
 | OpenCode | the `igris` entry of `mcp.servers` in the global `opencode.json` | nothing; files with comments are refused rather than rewritten |
 | Hermes | nothing | the `mcp_servers` and `pre_tool_call` entries of `config.yaml`, printed as a snippet |
 | Daemon (target `daemon`) | start at logon: the `Igris` value of `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` through `reg` (Windows), `~/.config/systemd/user/igris.service` enabled with `systemctl --user enable` (Linux), `~/Library/LaunchAgents/dev.igris.daemon.plist` (macOS) | starting it now with `igris daemon start` |
@@ -161,6 +161,8 @@ It then checks the user setup of each harness found, or set up before: an entry 
 - Deny becomes a block in every harness. Ask becomes a confirmation prompt in Claude Code; Codex and Hermes hooks cannot ask, so Igris blocks the call and says why.
 - No objection prints nothing (Claude Code, Codex) or `{}` (Hermes): the harness follows its own permissions. Unknown tools get no objection.
 - Without a registry, or outside registered projects, Igris has no objection. An invalid payload or policy exits with status 1, so the harness's own failure setting decides.
+- Before any policy, the hook reads the stop signal of the session or subagent (`signals/<task id>.json` next to the registry). A stopped session gets the harness's deny with `stopped by <who>: <reason>`; Claude Code also gets `continue: false`, which ends the turn, or only the subagent when the call comes from one. Codex gets the deny alone and attributes no call to a subagent, so stopping a Codex subagent stops its whole session. The signal is a local file: a stop holds while the daemon is down.
+- The hook reports a session or subagent the daemon has not recorded yet, within 1.5 s and without failing when the daemon is down. `igris hook session-start` reports each start, and `igris hook observe --harness <claude-code|codex>` reports `SubagentStart`, `SubagentStop`, and `SessionEnd`.
 
 `igris setup` registers these hooks for you. To register them by hand, use each harness's documented hook configuration with the installed executable path:
 
@@ -170,8 +172,11 @@ Claude Code, in `~/.claude/settings.json` (global, since the context comes from 
 {
   "hooks": {
     "PreToolUse": [
-      { "matcher": "Read|Grep|Glob|Edit|Write|MultiEdit|NotebookEdit|Bash",
+      { "matcher": "*",
         "hooks": [{ "type": "command", "command": "C:/path/to/igris.exe", "args": ["hook", "pre-tool-use", "--harness", "claude-code"] }] }
+    ],
+    "SubagentStart": [
+      { "hooks": [{ "type": "command", "command": "C:/path/to/igris.exe", "args": ["hook", "observe", "--harness", "claude-code"] }] }
     ]
   }
 }

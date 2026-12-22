@@ -1,10 +1,10 @@
-//! `igris task spawn|list|show|cancel`: tasks of this node, through its
-//! daemon.
+//! `igris task spawn|list|show|cancel|resume|protect`: tasks of this node,
+//! through its daemon.
 
 use ::daemon::lifecycle;
 use ::daemon::runtime::Paths;
 use serde_json::{Value, json};
-use std::io::Read;
+use std::io::{BufRead, IsTerminal, Read, Write};
 
 use super::{option_value, parse_path};
 
@@ -43,20 +43,40 @@ pub(crate) fn run(command: &str, args: &[String]) -> Result<(), String> {
             if let Some(base) = option_value(args, "--base") {
                 body["base"] = json!(base);
             }
+            if args.iter().any(|arg| arg == "--protected") {
+                body["protected"] = json!(true);
+            }
             send(&paths, "POST", "/v1/tasks", Some(&body.to_string()))?
         }
         "list" => send(&paths, "GET", "/v1/tasks", None)?,
-        "show" | "cancel" => {
+        "show" | "cancel" | "resume" | "protect" => {
             let id = args
                 .first()
                 .filter(|id| !id.starts_with("--"))
                 .ok_or_else(|| format!("task {command} needs a task id"))?;
-            let method = if command == "show" { "GET" } else { "DELETE" };
-            send(&paths, method, &format!("/v1/tasks/{id}"), None)?
+            match command {
+                "show" => send(&paths, "GET", &format!("/v1/tasks/{id}"), None)?,
+                "cancel" if args.iter().any(|arg| arg == "--confirm") => {
+                    confirm_in_person(id)?;
+                    send(
+                        &paths,
+                        "POST",
+                        &format!("/v1/tasks/{id}/confirm?by=person"),
+                        None,
+                    )?
+                }
+                "cancel" => send(&paths, "DELETE", &format!("/v1/tasks/{id}?by=cli"), None)?,
+                _ => send(
+                    &paths,
+                    "POST",
+                    &format!("/v1/tasks/{id}/{command}?by=person"),
+                    None,
+                )?,
+            }
         }
         _ => {
             return Err(format!(
-                "unknown task command `{command}`; use spawn, list, show, or cancel"
+                "unknown task command `{command}`; use spawn, list, show, cancel, resume, or protect"
             ));
         }
     };
@@ -78,8 +98,45 @@ pub(crate) fn run(command: &str, args: &[String]) -> Result<(), String> {
             }
         }
         "show" => print!("{}", details(&answer)),
-        "cancel" => println!("cancellation requested: {}", line(&answer)),
+        "cancel" => {
+            let state = match answer["cancel"].as_str() {
+                Some("pending") => "cancellation pending",
+                Some("finished") => "already finished",
+                Some("signalled") => "stop signal written",
+                _ => "cancellation requested",
+            };
+            println!("{state}: {}", line(&answer));
+            if let Some(note) = answer["note"].as_str() {
+                println!("{note}");
+            }
+        }
+        "resume" => println!("stop lifted: {}", line(&answer)),
+        "protect" => println!("protected: {}", line(&answer)),
         _ => println!("started: {}", line(&answer)),
+    }
+    Ok(())
+}
+
+/// Confirming a protected task's cancellation is a person's act: it needs
+/// an interactive terminal and the task id typed back. An agent's shell
+/// has no terminal.
+fn confirm_in_person(id: &str) -> Result<(), String> {
+    if !std::io::stdin().is_terminal() {
+        return Err(
+            "confirming a cancellation needs an interactive terminal: run it yourself".to_owned(),
+        );
+    }
+    print!("Type the task id to confirm its cancellation: ");
+    std::io::stdout()
+        .flush()
+        .map_err(|error| error.to_string())?;
+    let mut typed = String::new();
+    std::io::stdin()
+        .lock()
+        .read_line(&mut typed)
+        .map_err(|error| error.to_string())?;
+    if typed.trim() != id {
+        return Err("the id did not match; nothing was cancelled".to_owned());
     }
     Ok(())
 }
@@ -112,7 +169,18 @@ fn line(task: &Value) -> String {
 
 fn details(task: &Value) -> String {
     let mut out = format!("{}\n", line(task));
+    if task["protected"] == true {
+        out.push_str("protected: yes\n");
+    }
+    if let Some(by) = task["cancel_request"]["by"].as_str() {
+        out.push_str(&format!(
+            "cancel requested by {by}: confirm with `igris task cancel {} --confirm`\n",
+            text(task, "id")
+        ));
+    }
     for field in [
+        "kind",
+        "parent",
         "organization",
         "branch",
         "worktree",

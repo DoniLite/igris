@@ -12,10 +12,23 @@ pub fn request(
     token: Option<&str>,
     body: Option<&str>,
 ) -> Result<(u16, String), String> {
-    let address = format!("127.0.0.1:{port}");
-    let mut stream = TcpStream::connect(&address)
+    request_within(port, method, path, token, body, Duration::from_secs(30))
+}
+
+/// [`request`] with its own time limit for connecting, sending, and reading.
+pub fn request_within(
+    port: u16,
+    method: &str,
+    path: &str,
+    token: Option<&str>,
+    body: Option<&str>,
+    limit: Duration,
+) -> Result<(u16, String), String> {
+    let address = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+    let mut stream = TcpStream::connect_timeout(&address, limit)
         .map_err(|error| format!("cannot reach the daemon on {address}: {error}"))?;
-    let timeout = Some(Duration::from_secs(30));
+    let address = address.to_string();
+    let timeout = Some(limit);
     stream
         .set_read_timeout(timeout)
         .map_err(|error| error.to_string())?;

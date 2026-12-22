@@ -48,7 +48,7 @@ fn render(policy: &PolicyRules) -> Result<Rendered, String> {
     })
 }
 
-/// User-level setup: the Igris pre-tool and session-start hooks in `settings.json`, and the MCP server registered through the `claude` CLI.
+/// User-level setup: the Igris pre-tool, session-start, and observation hooks in `settings.json`, and the MCP server registered through the `claude` CLI.
 pub fn setup(exe: &str, home: &Path) -> Setup {
     // Exec form (`command` plus `args`) runs without a shell, so a path
     // with spaces needs no quoting on any platform.
@@ -56,6 +56,11 @@ pub fn setup(exe: &str, home: &Path) -> Setup {
         json!({
             "matcher": matcher,
             "hooks": [{"type": "command", "command": exe, "args": ["hook", event, "--harness", "claude-code"]}]
+        })
+    };
+    let observe = || {
+        json!({
+            "hooks": [{"type": "command", "command": exe, "args": ["hook", "observe", "--harness", "claude-code"]}]
         })
     };
     let server = json!({"command": exe, "args": ["mcp", "serve"]});
@@ -72,14 +77,25 @@ pub fn setup(exe: &str, home: &Path) -> Setup {
             lists: vec![
                 ManagedList {
                     path: vec!["hooks", "PreToolUse"],
-                    entries: vec![hook(
-                        "Read|Grep|Glob|Edit|Write|MultiEdit|NotebookEdit|Bash",
-                        "pre-tool-use",
-                    )],
+                    // Every tool, so a stop signal holds at the next call of
+                    // any kind; policies ignore tools they do not know.
+                    entries: vec![hook("*", "pre-tool-use")],
                 },
                 ManagedList {
                     path: vec!["hooks", "SessionStart"],
                     entries: vec![hook("startup|resume|clear|compact", "session-start")],
+                },
+                ManagedList {
+                    path: vec!["hooks", "SubagentStart"],
+                    entries: vec![observe()],
+                },
+                ManagedList {
+                    path: vec!["hooks", "SubagentStop"],
+                    entries: vec![observe()],
+                },
+                ManagedList {
+                    path: vec!["hooks", "SessionEnd"],
+                    entries: vec![observe()],
                 },
             ],
             keys: Vec::new(),
@@ -172,25 +188,7 @@ mod setup_tests {
             .find(|list| list.path == ["hooks", "PreToolUse"])
             .expect("pre-tool")
             .entries[0];
-        for tool in [
-            "Read",
-            "Grep",
-            "Glob",
-            "Edit",
-            "Write",
-            "MultiEdit",
-            "NotebookEdit",
-            "Bash",
-        ] {
-            assert!(
-                pre["matcher"]
-                    .as_str()
-                    .expect("matcher")
-                    .split('|')
-                    .any(|name| name == tool),
-                "{tool}"
-            );
-        }
+        assert_eq!(pre["matcher"], "*", "a stop must hold at any tool call");
         assert_eq!(pre["hooks"][0]["command"], "C:/Program Files/igris.exe");
         assert_eq!(
             pre["hooks"][0]["args"],
@@ -203,6 +201,18 @@ mod setup_tests {
             .expect("session start")
             .entries[0];
         assert_eq!(start["hooks"][0]["args"][1], "session-start");
+        for event in ["SubagentStart", "SubagentStop", "SessionEnd"] {
+            let entry = &file
+                .lists
+                .iter()
+                .find(|list| list.path == ["hooks", event])
+                .unwrap_or_else(|| panic!("{event}"))
+                .entries[0];
+            assert_eq!(
+                entry["hooks"][0]["args"],
+                serde_json::json!(["hook", "observe", "--harness", "claude-code"])
+            );
+        }
     }
 
     #[test]

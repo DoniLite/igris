@@ -31,6 +31,8 @@ First release. Igris observes coding harnesses, adds per-context restrictions th
 
 - `igris task spawn|list|show|cancel`, `/v1/tasks`, and the MCP tools `igris_task_spawn|list|read|cancel`: run Codex, Claude Code, Hermes Agent, or OpenCode headless on this machine, each task in its own Git worktree and branch.
 - The task's whole process tree is controlled (Job Object on Windows, process group on Unix): cancel, the time limit (two hours by default), and stopping the daemon end it.
+- Sessions started by hand and their subagents are recorded as observed tasks through the hooks; `igris task cancel` stops them with a stop signal their pre-tool hook reads, even while the daemon is down (Claude Code ends the turn or the subagent; a Codex subagent stop stops its session). `igris task resume` lifts it.
+- Protected tasks: a cancel waits for a person to confirm it with `igris task cancel <id> --confirm` in an interactive terminal; no MCP tool can confirm or resume. Stops, requests, confirmations, and resumes go to `tasks/audit.log`.
 - Flags that skip approvals or widen a sandbox come only from the owner's `[executors.<harness>]` registry entry; the harness gets only `IGRIS_TASK_ID` added to its environment; agents see and act on their own organization's tasks only.
 
 ### Memory index

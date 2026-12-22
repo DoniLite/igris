@@ -28,6 +28,121 @@ pub(crate) fn routes() -> Router<AppState> {
         .route("/v1/memory/search", get(search))
         .route("/v1/tasks", get(list_tasks).post(create_task))
         .route("/v1/tasks/{id}", get(one_task).delete(cancel_task))
+        .route("/v1/tasks/{id}/confirm", post(confirm_task))
+        .route("/v1/tasks/{id}/resume", post(resume_task))
+        .route("/v1/tasks/{id}/protect", post(protect_task))
+        .route("/v1/observe", post(observe))
+}
+
+/// Who acts, for the audit log: `by`, or the scope, or the person.
+fn actor(params: &HashMap<String, String>) -> String {
+    match (params.get("by"), scope(params)) {
+        (Some(by), _) => by.chars().take(120).collect(),
+        (None, Some(organization)) => format!("agent of {organization}"),
+        (None, None) => "person".to_owned(),
+    }
+}
+
+fn valid_id(id: &str) -> Result<(), Failure> {
+    if igris::domain::task::is_task_id(id) {
+        Ok(())
+    } else {
+        Err(Failure(
+            StatusCode::BAD_REQUEST,
+            format!("invalid task id `{id}`"),
+        ))
+    }
+}
+
+/// Person-only actions refuse requests scoped to an organization, which is
+/// how agents call.
+fn person_only(params: &HashMap<String, String>, action: &str) -> Result<(), Failure> {
+    if scope(params).is_some() {
+        return Err(Failure(
+            StatusCode::FORBIDDEN,
+            format!("only a person can {action}: use the igris CLI"),
+        ));
+    }
+    Ok(())
+}
+
+fn cancelled(entry: &crate::tasks::Entry, outcome: crate::control::Cancelled) -> Value {
+    use crate::control::Cancelled;
+    let mut value = entry.describe(false);
+    let (state, note) = match outcome {
+        Cancelled::Requested => ("stopping", None),
+        Cancelled::Pending => (
+            "pending",
+            Some("the task is protected: it keeps running until a person confirms with `igris task cancel <id> --confirm`".to_owned()),
+        ),
+        Cancelled::Signalled { note } => ("signalled", note),
+        Cancelled::Finished => ("finished", None),
+    };
+    value["cancel"] = json!(state);
+    if let Some(note) = note {
+        value["note"] = json!(note);
+    }
+    value
+}
+
+async fn confirm_task(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Query(params): Query<HashMap<String, String>>,
+) -> Answer {
+    valid_id(&id)?;
+    person_only(&params, "confirm a cancellation")?;
+    let (entry, outcome) = state
+        .tasks
+        .confirm(&id, &actor(&params))
+        .map_err(|message| Failure(StatusCode::NOT_FOUND, message))?;
+    Ok(Json(cancelled(&entry, outcome)))
+}
+
+async fn resume_task(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Query(params): Query<HashMap<String, String>>,
+) -> Answer {
+    valid_id(&id)?;
+    person_only(&params, "lift a stop")?;
+    let entry = state
+        .tasks
+        .resume(&id, &actor(&params))
+        .map_err(|message| Failure(StatusCode::CONFLICT, message))?;
+    Ok(Json(entry.describe(false)))
+}
+
+async fn protect_task(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Query(params): Query<HashMap<String, String>>,
+) -> Answer {
+    valid_id(&id)?;
+    state
+        .tasks
+        .protect(&id, scope(&params), &actor(&params))
+        .map(|entry| Json(entry.describe(false)))
+        .ok_or_else(|| Failure(StatusCode::NOT_FOUND, format!("no task `{id}`")))
+}
+
+/// Hooks report what they see; never scoped, never blocking a hook.
+async fn observe(State(state): State<AppState>, body: axum::body::Bytes) -> Answer {
+    let seen: crate::control::Observation = serde_json::from_slice(&body).map_err(|problem| {
+        Failure(
+            StatusCode::BAD_REQUEST,
+            format!("invalid report: {problem}"),
+        )
+    })?;
+    blocking(move || {
+        let registry = load(&state)?;
+        let entry = state
+            .tasks
+            .observe(&seen, registry.as_ref())
+            .map_err(|message| Failure(StatusCode::BAD_REQUEST, message))?;
+        Ok(Json(entry.describe(false)))
+    })
+    .await
 }
 
 /// `organization`, when given, limits a request to that organization's
@@ -110,10 +225,11 @@ async fn cancel_task(
     Path(id): Path<String>,
     Query(params): Query<HashMap<String, String>>,
 ) -> Answer {
+    valid_id(&id)?;
     state
         .tasks
-        .cancel(&id, scope(&params))
-        .map(|entry| Json(entry.describe(false)))
+        .cancel(&id, scope(&params), &actor(&params))
+        .map(|(entry, outcome)| Json(cancelled(&entry, outcome)))
         .ok_or_else(|| Failure(StatusCode::NOT_FOUND, format!("no task `{id}`")))
 }
 
@@ -680,5 +796,74 @@ mod tests {
         assert_eq!(fixture.call("POST", "/v1/tasks", Some(missing)).0, 404);
         assert_eq!(fixture.get("/v1/tasks/t-1").0, 404);
         assert_eq!(fixture.call("DELETE", "/v1/tasks/t-1", None).0, 404);
+    }
+
+    #[test]
+    fn only_a_person_confirms_or_lifts_a_stop() {
+        let fixture = Fixture::start("task-control", None);
+        let cwd = fixture
+            .dir
+            .join("app")
+            .display()
+            .to_string()
+            .replace('\\', "/");
+        let report =
+            json!({"harness":"claude-code","session":"s1","cwd":cwd,"event":"SessionStart"});
+        let (status, task) = fixture.call("POST", "/v1/observe", Some(&report.to_string()));
+        assert_eq!(status, 200, "{task}");
+        assert_eq!(task["organization"], "Gurren");
+        let id = task["id"].as_str().expect("id").to_owned();
+        let (status, _) = fixture.call(
+            "POST",
+            &format!("/v1/tasks/{id}/protect?organization=Gurren"),
+            None,
+        );
+        assert_eq!(status, 200);
+        let (status, body) = fixture.call(
+            "DELETE",
+            &format!("/v1/tasks/{id}?organization=Gurren&by=session:x"),
+            None,
+        );
+        assert_eq!(status, 200, "{body}");
+        assert_eq!(body["cancel"], "pending");
+        assert_eq!(body["cancel_request"]["by"], "session:x");
+        let (status, _) = fixture.call(
+            "POST",
+            &format!("/v1/tasks/{id}/confirm?organization=Gurren"),
+            None,
+        );
+        assert_eq!(status, 403, "an agent confirmed a cancellation");
+        let (status, body) = fixture.call("POST", &format!("/v1/tasks/{id}/confirm"), None);
+        assert_eq!(status, 200, "{body}");
+        assert_eq!(body["cancel"], "signalled");
+        assert!(fixture.dir.join(format!("signals/{id}.json")).is_file());
+        assert_eq!(
+            fixture
+                .call(
+                    "POST",
+                    &format!("/v1/tasks/{id}/resume?organization=Gurren"),
+                    None
+                )
+                .0,
+            403
+        );
+        assert_eq!(
+            fixture
+                .call("POST", &format!("/v1/tasks/{id}/resume"), None)
+                .0,
+            200
+        );
+        assert!(!fixture.dir.join(format!("signals/{id}.json")).exists());
+        assert_eq!(fixture.call("DELETE", "/v1/tasks/..%2Fx", None).0, 400);
+        assert_eq!(
+            fixture
+                .call(
+                    "POST",
+                    "/v1/observe",
+                    Some(r#"{"harness":"codex","session":""}"#)
+                )
+                .0,
+            400
+        );
     }
 }

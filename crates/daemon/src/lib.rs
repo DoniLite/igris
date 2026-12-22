@@ -5,6 +5,7 @@
 
 mod api;
 pub mod client;
+pub mod control;
 pub mod identity;
 pub mod jobs;
 pub mod lifecycle;

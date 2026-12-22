@@ -124,6 +124,10 @@ time_limit = 3600      # seconds
 
 Task records live in `tasks/<id>/` next to the registry, with the last 500 log lines; the instruction is not recorded.
 
+Sessions you start by hand show up too, as observed tasks, once the hooks `igris setup` installs see them (Claude Code, Codex, Hermes Agent), with their subagents as child tasks. `igris task cancel <id>` stops one: Igris writes a stop signal that the session's pre-tool hook reads at its next tool call and answers with the harness's deny; Claude Code then ends the turn, or only the subagent. Stopping a Codex subagent stops its whole session, since Codex hooks do not say which subagent makes a call. `igris task resume <id>` lifts the stop.
+
+`igris task protect <id>` (or `--protected` at spawn) protects a task: a cancel then only records the request, and the task runs on until you confirm with `igris task cancel <id> --confirm` in an interactive terminal, typing the id back. No MCP tool can confirm or lift a stop. Every stop, request, confirmation, and resume is appended to `tasks/audit.log`. Agents run as your user: one with a shell can still reach the daemon's token, so your harness's own command approvals remain the barrier around the `igris` CLI.
+
 ## Daemon and HTTP API
 
 `igris daemon start` runs a user-level daemon that serves a versioned HTTP API on 127.0.0.1 for dashboards and other local clients: projects, context, sessions, policy decisions, doctor, memory search, background jobs, and tasks. Requests need the bearer token the daemon writes next to the registry. `igris daemon status` and `igris daemon stop` manage it. The MCP server and hooks never depend on it. See [docs/api.md](docs/api.md).

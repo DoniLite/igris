@@ -1,6 +1,74 @@
-use ::hooks::{self, Harness};
+use ::hooks::{self, Harness, Identity};
+use igris::adapters::signals;
 use igris::application::{policy, registry};
+use igris::domain::task;
 use std::io::Read;
+use std::path::Path;
+use std::time::Duration;
+
+/// How long a hook waits for the daemon before going on without it.
+const REPORT_LIMIT: Duration = Duration::from_millis(1500);
+
+/// The stop signal for this call: the subagent's first, then its session's.
+fn stop_signal(registry_path: &Path, harness: Harness, who: &Identity) -> Option<task::Signal> {
+    let dir = signals::dir(registry_path);
+    let session = task::observed_id(harness.name(), &who.session)?;
+    let agent = who
+        .agent
+        .as_deref()
+        .and_then(|agent| task::agent_id(&session, agent));
+    agent
+        .and_then(|agent| signals::read(&dir, &agent))
+        .or_else(|| signals::read(&dir, &session))
+}
+
+/// Tells the daemon what the hook saw, when it runs; never fails the hook.
+/// With `once`, only when the session or subagent is not recorded yet.
+fn report(registry_path: &Path, harness: Harness, who: &Identity, once: bool) {
+    let Some(session) = task::observed_id(harness.name(), &who.session) else {
+        return;
+    };
+    let id = match who.agent.as_deref() {
+        Some(agent) => task::agent_id(&session, agent).unwrap_or(session),
+        None => session,
+    };
+    let Some(config) = registry_path.parent() else {
+        return;
+    };
+    if once && config.join("tasks").join(&id).join("task.json").is_file() {
+        return;
+    }
+    let Ok(paths) = ::daemon::runtime::Paths::for_registry(registry_path) else {
+        return;
+    };
+    let body = serde_json::json!({
+        "harness": harness.name(),
+        "session": who.session,
+        "agent": who.agent,
+        "agent_type": who.agent_type,
+        "cwd": who.cwd,
+        "event": who.event,
+    });
+    let _ = ::daemon::lifecycle::notify(&paths, "/v1/observe", &body.to_string(), REPORT_LIMIT);
+}
+
+/// Reports a session or subagent event (`SubagentStart`, `SubagentStop`,
+/// `SessionEnd`) to the daemon. Prints nothing and never fails.
+pub(super) fn observe(args: &[String]) -> Result<(), String> {
+    let harness = Harness::parse(
+        &option_value(args, "--harness")
+            .ok_or_else(|| "hook observe requires --harness NAME".to_owned())?,
+    )?;
+    let mut input = String::new();
+    std::io::stdin()
+        .read_to_string(&mut input)
+        .map_err(|error| format!("cannot read hook payload: {error}"))?;
+    if let Some(who) = hooks::identity(&input) {
+        let registry_path = super::parse_path(args)?;
+        report(&registry_path, harness, &who, false);
+    }
+    Ok(())
+}
 
 use super::option_value;
 
@@ -22,6 +90,13 @@ pub(super) fn pre_tool_use(args: &[String]) -> Result<(), String> {
         policies: policies_dir,
         ..
     } = super::locations(args)?;
+    if let Some(who) = hooks::identity(&input) {
+        if let Some(signal) = stop_signal(&registry_path, harness, &who) {
+            print!("{}", hooks::render_stop(harness, &signal.message()));
+            return Ok(());
+        }
+        report(&registry_path, harness, &who, true);
+    }
     let decision = match registry::load_if_exists(&registry_path)? {
         Some(registry) => {
             let actions: Vec<_> = request
@@ -55,6 +130,9 @@ pub(super) fn session_start(args: &[String]) -> Result<(), String> {
         policies: policies_dir,
         ..
     } = super::locations(args)?;
+    if let Some(who) = hooks::identity(&input) {
+        report(&registry_path, harness, &who, false);
+    }
     let Some((registry, project, cwd)) = super::context::locate(&registry_path, &cwd)? else {
         return Ok(());
     };

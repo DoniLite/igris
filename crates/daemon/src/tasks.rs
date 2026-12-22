@@ -44,6 +44,9 @@ pub struct Request {
     pub organization: Option<String>,
     #[serde(default)]
     pub created_by: Option<String>,
+    /// A cancel then waits for a person to confirm it.
+    #[serde(default)]
+    pub protected: bool,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -123,7 +126,7 @@ pub fn prepare(
             project: project.id.clone(),
             organization: project.organization.clone(),
             title: request.title.trim().to_owned(),
-            protected: false,
+            protected: request.protected,
             created_by: request.created_by.unwrap_or_else(|| "cli".to_owned()),
             parent: None,
             worktree: Some(workdir.display().to_string()),
@@ -135,6 +138,7 @@ pub fn prepare(
             result: None,
             exit_code: None,
             error: None,
+            cancel_request: None,
         },
         executor: executor.clone(),
         program,
@@ -159,12 +163,12 @@ struct Log {
 
 /// One task and what the daemon knows of it while it runs.
 pub struct Entry {
-    task: Mutex<Task>,
+    pub(crate) task: Mutex<Task>,
     log: Mutex<Log>,
-    cancel: AtomicBool,
+    pub(crate) cancel: AtomicBool,
 }
 
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -175,7 +179,15 @@ impl Entry {
         lock(&self.task).clone()
     }
 
-    fn log(&self, line: &str) {
+    pub(crate) fn new(task: Task) -> Entry {
+        Entry {
+            task: Mutex::new(task),
+            log: Mutex::new(Log::default()),
+            cancel: AtomicBool::new(false),
+        }
+    }
+
+    pub(crate) fn log(&self, line: &str) {
         let mut log = lock(&self.log);
         if log.lines.len() == LOG_LIMIT {
             log.lines.pop_front();
@@ -197,13 +209,17 @@ impl Entry {
 }
 
 pub struct Tasks {
-    dir: PathBuf,
-    entries: Mutex<Vec<Arc<Entry>>>,
+    pub(crate) dir: PathBuf,
+    /// Where stop signals for observed sessions go.
+    pub(crate) signals: PathBuf,
+    pub(crate) entries: Mutex<Vec<Arc<Entry>>>,
 }
 
 impl Tasks {
-    /// Loads the records under `dir`, marking unfinished ones failed.
-    pub fn open(dir: PathBuf) -> Result<Tasks, String> {
+    /// Loads the records under `dir`. Launched tasks found unfinished are
+    /// marked failed: they ended with the node. Observed sessions may still
+    /// run, so they keep their status.
+    pub fn open(dir: PathBuf, signals: PathBuf) -> Result<Tasks, String> {
         let mut entries = Vec::new();
         if dir.is_dir() {
             let read = fs::read_dir(&dir)
@@ -216,7 +232,7 @@ impl Tasks {
                 let Ok(mut task) = serde_json::from_str::<Task>(&text) else {
                     continue;
                 };
-                if !task.status.finished() {
+                if !task.status.finished() && task.kind == TaskKind::Launched {
                     task.status = TaskStatus::Failed;
                     task.error = Some("node restarted".to_owned());
                     task.ended.get_or_insert_with(clock::now);
@@ -235,6 +251,7 @@ impl Tasks {
         entries.sort_by(|a, b| a.task().created.cmp(&b.task().created));
         Ok(Tasks {
             dir,
+            signals,
             entries: Mutex::new(entries),
         })
     }
@@ -275,19 +292,9 @@ impl Tasks {
             .into_iter()
             .find(|entry| entry.task().id == id)
     }
-
-    /// Asks a task to stop; finished tasks are left as they are.
-    pub fn cancel(&self, id: &str, scope: Option<&str>) -> Option<Arc<Entry>> {
-        let entry = self.get(id, scope)?;
-        if !entry.task().status.finished() {
-            entry.cancel.store(true, Ordering::Relaxed);
-            entry.log("igris: cancellation requested");
-        }
-        Some(entry)
-    }
 }
 
-fn save(record: &Path, task: &Task) -> Result<(), String> {
+pub(crate) fn save(record: &Path, task: &Task) -> Result<(), String> {
     let text = serde_json::to_string_pretty(task).map_err(|error| error.to_string())?;
     let temporary = record.with_extension("json.tmp");
     fs::write(&temporary, text)
@@ -710,6 +717,7 @@ mod tests {
             base: None,
             organization: organization.map(str::to_owned),
             created_by: None,
+            protected: false,
         }
     }
 
@@ -734,7 +742,8 @@ mod tests {
             "pwd > where.txt\ncat\necho\necho \"{\\\"type\\\":\\\"result\\\",\\\"result\\\":\\\"done $IGRIS_TASK_ID\\\"}\"",
             Output::ResultEvent,
         );
-        let tasks = Tasks::open(scratch.dir.join("tasks")).expect("open");
+        let tasks =
+            Tasks::open(scratch.dir.join("tasks"), scratch.dir.join("signals")).expect("open");
         let launch =
             prepare(&registry, tasks.dir(), &[executor], request(None), 7).expect("prepare");
         let workdir = launch.workdir.clone();
@@ -798,7 +807,8 @@ mod tests {
     fn cancel_ends_the_whole_process_tree() {
         let (scratch, registry) = scratch("cancel", "");
         let (executor, ticks) = ticking(&scratch.dir);
-        let tasks = Tasks::open(scratch.dir.join("tasks")).expect("open");
+        let tasks =
+            Tasks::open(scratch.dir.join("tasks"), scratch.dir.join("signals")).expect("open");
         let launch =
             prepare(&registry, tasks.dir(), &[executor], request(None), 1).expect("prepare");
         let entry = tasks.start(launch).expect("start");
@@ -809,10 +819,10 @@ mod tests {
         }
         let id = entry.task().id;
         assert!(
-            tasks.cancel(&id, Some("other")).is_none(),
+            tasks.cancel(&id, Some("other"), "t").is_none(),
             "another organization cancelled it"
         );
-        tasks.cancel(&id, Some("acme")).expect("cancel");
+        tasks.cancel(&id, Some("acme"), "t").expect("cancel");
         let task = wait(&entry, |task| task.status.finished(), 20);
         assert_eq!(task.status, TaskStatus::Cancelled);
         assert_tree_ended(&ticks);
@@ -822,7 +832,8 @@ mod tests {
     fn the_time_limit_ends_the_whole_process_tree() {
         let (scratch, registry) = scratch("limit", "");
         let (executor, ticks) = ticking(&scratch.dir);
-        let tasks = Tasks::open(scratch.dir.join("tasks")).expect("open");
+        let tasks =
+            Tasks::open(scratch.dir.join("tasks"), scratch.dir.join("signals")).expect("open");
         let mut launch =
             prepare(&registry, tasks.dir(), &[executor], request(None), 2).expect("prepare");
         launch.time_limit = Duration::from_millis(1500);
@@ -888,10 +899,11 @@ mod tests {
             result: None,
             exit_code: None,
             error: None,
+            cancel_request: None,
         };
         fs::create_dir_all(dir.join("t-1")).expect("dir");
         save(&dir.join("t-1/task.json"), &task).expect("save");
-        let tasks = Tasks::open(dir.clone()).expect("open");
+        let tasks = Tasks::open(dir.clone(), scratch.dir.join("signals")).expect("open");
         let found = tasks.get("t-1", None).expect("listed").task();
         assert_eq!(found.status, TaskStatus::Failed);
         assert_eq!(found.error.as_deref(), Some("node restarted"));
