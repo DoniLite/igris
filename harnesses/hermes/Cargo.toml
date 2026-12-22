@@ -1,0 +1,10 @@
+[package]
+name = "igris-hermes"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Hermes Agent setup for Igris"
+
+[dependencies]
+harness = { package = "igris-harness", path = "../../crates/harness" }

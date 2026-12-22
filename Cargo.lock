@@ -456,20 +456,38 @@ dependencies = [
 ]
 
 [[package]]
-name = "igris-cli"
+name = "igris-claude"
 version = "0.1.0"
 dependencies = [
  "igris-core",
+ "igris-harness",
+ "serde_json",
+]
+
+[[package]]
+name = "igris-cli"
+version = "0.1.0"
+dependencies = [
+ "igris-claude",
+ "igris-codex",
+ "igris-core",
  "igris-daemon",
  "igris-evolution",
- "igris-integration-claude",
- "igris-integration-codex",
- "igris-integration-hermes",
- "igris-integration-opencode",
- "igris-integration-shared",
- "igris-protocol-hooks",
- "igris-protocol-mcp",
+ "igris-harness",
+ "igris-hermes",
+ "igris-hooks",
+ "igris-mcp",
+ "igris-opencode",
  "igris-update",
+ "serde_json",
+]
+
+[[package]]
+name = "igris-codex"
+version = "0.1.0"
+dependencies = [
+ "igris-core",
+ "igris-harness",
  "serde_json",
 ]
 
@@ -505,41 +523,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "igris-integration-claude"
-version = "0.1.0"
-dependencies = [
- "igris-core",
- "igris-integration-shared",
- "serde_json",
-]
-
-[[package]]
-name = "igris-integration-codex"
-version = "0.1.0"
-dependencies = [
- "igris-core",
- "igris-integration-shared",
- "serde_json",
-]
-
-[[package]]
-name = "igris-integration-hermes"
-version = "0.1.0"
-dependencies = [
- "igris-integration-shared",
-]
-
-[[package]]
-name = "igris-integration-opencode"
-version = "0.1.0"
-dependencies = [
- "igris-core",
- "igris-integration-shared",
- "serde_json",
-]
-
-[[package]]
-name = "igris-integration-shared"
+name = "igris-harness"
 version = "0.1.0"
 dependencies = [
  "igris-core",
@@ -550,7 +534,14 @@ dependencies = [
 ]
 
 [[package]]
-name = "igris-protocol-hooks"
+name = "igris-hermes"
+version = "0.1.0"
+dependencies = [
+ "igris-harness",
+]
+
+[[package]]
+name = "igris-hooks"
 version = "0.1.0"
 dependencies = [
  "igris-core",
@@ -558,10 +549,19 @@ dependencies = [
 ]
 
 [[package]]
-name = "igris-protocol-mcp"
+name = "igris-mcp"
 version = "0.1.0"
 dependencies = [
  "igris-core",
+ "serde_json",
+]
+
+[[package]]
+name = "igris-opencode"
+version = "0.1.0"
+dependencies = [
+ "igris-core",
+ "igris-harness",
  "serde_json",
 ]
 

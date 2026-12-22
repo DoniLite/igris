@@ -1,0 +1,12 @@
+[package]
+name = "igris-claude"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Claude Code configuration adapter for Igris policies"
+
+[dependencies]
+igris = { package = "igris-core", path = "../../crates/core" }
+harness = { package = "igris-harness", path = "../../crates/harness" }
+serde_json = "1"

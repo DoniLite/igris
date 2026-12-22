@@ -16,7 +16,7 @@ cargo check
 cargo build --release
 ```
 
-The executable is `target/release/igris.exe` on Windows and `target/release/igris` on Linux and macOS. Its source package is `crates/igris-cli`.
+The executable is `target/release/igris.exe` on Windows and `target/release/igris` on Linux and macOS. Its source is `crates/cli` (package `igris-cli`).
 
 ## Install
 

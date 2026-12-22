@@ -1,0 +1,58 @@
+//! Hermes Agent setup. Hermes keeps its MCP servers and hooks in
+//! `config.yaml`, which Igris does not rewrite (a YAML rewrite would drop
+//! comments), and asks for consent the first time it sees a hook command.
+//! Setup therefore prints the entries to add.
+
+use harness::Harness;
+use harness::command_line;
+use harness::setup::Setup;
+use std::path::Path;
+
+/// This harness, for the CLI's table of harnesses.
+pub const HARNESS: Harness = Harness {
+    name: "hermes",
+    config_var: Some("HERMES_HOME"),
+    config_home: &[".hermes"],
+    setup,
+    adapter: None,
+};
+
+/// User-level setup: the snippet to add to `config.yaml`.
+pub fn setup(exe: &str, home: &Path) -> Setup {
+    let hook = command_line(exe, &["hook", "pre-tool-use", "--harness", "hermes"]);
+    Setup {
+        harness: "hermes",
+        files: Vec::new(),
+        registrations: Vec::new(),
+        manual: vec![format!(
+            "Add to {}:\nmcp_servers:\n  igris:\n    command: \"{exe}\"\n    args: [\"mcp\", \"serve\"]\nhooks:\n  pre_tool_call:\n    - matcher: \"terminal|write_file|patch|read_file|search_files\"\n      command: '{hook}'",
+            home.join("config.yaml").display()
+        )],
+        notes: vec![
+            "Hermes asks for consent the first time it runs the hook command.".to_owned(),
+            "Hermes cannot add context at session start; keep the igris_context instruction line in its instructions.".to_owned(),
+        ],
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hermes_setup_is_a_snippet_for_config_yaml() {
+        let setup = setup("C:/bin/igris.exe", Path::new("C:/home/.hermes"));
+        assert!(setup.files.is_empty());
+        let snippet = &setup.manual[0];
+        assert!(
+            snippet.contains("config.yaml")
+                && snippet.contains("mcp_servers:")
+                && snippet.contains("pre_tool_call:"),
+            "{snippet}"
+        );
+        assert!(
+            snippet.contains("C:/bin/igris.exe hook pre-tool-use --harness hermes"),
+            "{snippet}"
+        );
+    }
+}

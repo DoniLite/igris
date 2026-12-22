@@ -46,7 +46,7 @@ Igris is installed per user from a stable release and updated through its own CL
 
 ## Current implementation
 
-The Cargo workspace currently contains `igris-core` for domain/application behavior and local adapters, `igris-protocol-mcp` for the MCP stdio transport (session records), `igris-protocol-hooks` for pre-tool hook translation, `igris-cli`, and harness adapters under `integrations/` that generate additive policy configuration for Claude Code, OpenCode, and Codex. `igris doctor` reports drift and what each harness cannot enforce.
+The Cargo workspace layout and naming are described in [ARCHITECTURE.md](../ARCHITECTURE.md): the core for domain/application behavior and local adapters, `crates/mcp` for the MCP stdio transport, `crates/hooks` for hook translation, `crates/daemon`, `crates/cli`, and harness crates under `harnesses/` that generate additive policy configuration for Claude Code, OpenCode, and Codex. `igris doctor` reports drift and what each harness cannot enforce.
 
 Session records are living documents in the memory folder, updated in parts as work evolves, with facts from Git; `igris_context` and `igris context resolve` serve a bounded package with the latest handoff. `igris hook session-start` injects the package in Claude Code and Codex. The following target modules are not implemented yet: persistent incremental code index, memory sync across machines, job orchestration, HTTP API, background daemon, and model-profile application.
 

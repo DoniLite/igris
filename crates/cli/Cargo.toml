@@ -1,0 +1,25 @@
+[package]
+name = "igris-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Igris command-line entry point"
+
+[[bin]]
+name = "igris"
+path = "src/main.rs"
+
+[dependencies]
+igris = { package = "igris-core", path = "../core" }
+evolution = { package = "igris-evolution", path = "../evolution" }
+mcp = { package = "igris-mcp", path = "../mcp" }
+claude = { package = "igris-claude", path = "../../harnesses/claude" }
+opencode = { package = "igris-opencode", path = "../../harnesses/opencode" }
+codex = { package = "igris-codex", path = "../../harnesses/codex" }
+hermes = { package = "igris-hermes", path = "../../harnesses/hermes" }
+update = { package = "igris-update", path = "../update" }
+daemon = { package = "igris-daemon", path = "../daemon" }
+harness = { package = "igris-harness", path = "../harness" }
+hooks = { package = "igris-hooks", path = "../hooks" }
+serde_json = "1"
