@@ -183,22 +183,20 @@ fn validate_credential_ref(value: &str) -> Result<(), String> {
     if value == "none" {
         return Ok(());
     }
-    if let Some(name) = value.strip_prefix("env:") {
-        if !name.is_empty()
-            && name.chars().all(|character| {
-                character.is_ascii_uppercase() || character.is_ascii_digit() || character == '_'
-            })
-        {
-            return Ok(());
-        }
+    if let Some(name) = value.strip_prefix("env:")
+        && !name.is_empty()
+        && name.chars().all(|character| {
+            character.is_ascii_uppercase() || character.is_ascii_digit() || character == '_'
+        })
+    {
+        return Ok(());
     }
-    if let Some(reference) = value.strip_prefix("keyring:") {
-        if reference
+    if let Some(reference) = value.strip_prefix("keyring:")
+        && reference
             .split_once('/')
             .is_some_and(|(service, account)| !service.is_empty() && !account.is_empty())
-        {
-            return Ok(());
-        }
+    {
+        return Ok(());
     }
     Err("credential_ref must be 'none', 'env:VARIABLE', or 'keyring:SERVICE/ACCOUNT'".to_owned())
 }
