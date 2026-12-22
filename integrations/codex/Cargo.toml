@@ -9,3 +9,4 @@ description = "Codex configuration adapter for Igris policies"
 [dependencies]
 igris-core = { path = "../../crates/igris-core" }
 igris-integration-shared = { path = "../shared" }
+serde_json = "1"

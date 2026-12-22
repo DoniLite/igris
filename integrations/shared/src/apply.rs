@@ -165,6 +165,7 @@ pub fn prepare(
                     .collect(),
                 document: contents,
                 owned: Owned::default(),
+                kept: Vec::new(),
             };
             Ok(Prepared {
                 applied: current.is_some(),
@@ -220,14 +221,14 @@ pub fn write(target: &Target, prepared: &Prepared) -> Result<(), String> {
     Ok(())
 }
 
-fn write_state(path: &Path, owned: &Owned) -> Result<(), String> {
+pub(crate) fn write_state(path: &Path, owned: &Owned) -> Result<(), String> {
     let mut text = serde_json::to_string_pretty(owned)
         .map_err(|error| format!("cannot serialize Igris state: {error}"))?;
     text.push('\n');
     write_atomically(path, &text)
 }
 
-fn write_atomically(path: &Path, contents: &str) -> Result<(), String> {
+pub(crate) fn write_atomically(path: &Path, contents: &str) -> Result<(), String> {
     let parent = path
         .parent()
         .ok_or_else(|| format!("{} has no parent directory", path.display()))?;
@@ -248,7 +249,7 @@ fn remove_if_exists(path: &Path) -> Result<(), String> {
     }
 }
 
-fn read_if_exists(path: &Path) -> Result<Option<String>, String> {
+pub(crate) fn read_if_exists(path: &Path) -> Result<Option<String>, String> {
     match fs::read_to_string(path) {
         Ok(text) => Ok(Some(text)),
         Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),

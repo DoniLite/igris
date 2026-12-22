@@ -8,10 +8,11 @@ crates/igris-core/         domain rules, application operations, local adapters
 crates/igris-evolution/    source worktrees, change-set export, patch replay, candidate builds
 crates/igris-protocol-mcp/ MCP stdio transport and message mapping
 crates/igris-protocol-hooks/ harness hook payloads and responses (pre-tool, session start)
-integrations/shared/      Igris-owned harness config (merged JSON lists or owned files), Git check, writes, doctor
-integrations/claude-code/  Claude Code permission rules generated from Igris policies
-integrations/opencode/     OpenCode policies statements generated from Igris policies
-integrations/codex/        Codex prefix rules in an Igris-owned rules file
+integrations/shared/      Igris-owned harness config (JSON lists and keys, owned files), Git check, writes, setup, doctor
+integrations/claude-code/  Claude Code permission rules from Igris policies; user hooks setup
+integrations/opencode/     OpenCode policies statements from Igris policies; MCP server setup
+integrations/codex/        Codex prefix rules in an Igris-owned rules file; user hooks setup
+integrations/hermes/       Hermes setup snippet (config.yaml is not rewritten)
 docs/                     product architecture, decisions, and distribution
 .github/                  source CI and release automation
 install/                  future end-user installers and update bootstrap
@@ -35,7 +36,7 @@ The current CLI process hosts MCP over stdio when invoked with `igris mcp serve`
 | Change the context package | `crates/igris-core/src/domain/context.rs` and `application/context.rs` | Every section keeps an item cap and a character budget; list instruction files, never copy them; read only the project's organization. |
 | Change Git facts | `crates/igris-core/src/adapters/git.rs` | Read only and best effort: outside a repository, return nothing. |
 | Add installation or update behavior | `install/` and `docs/distribution.md` | Keep installed binaries and machine data separate. |
-| Add harness-specific setup | `integrations/<harness>/` | Provide an `Adapter` (file, render, gaps); reuse `integrations/shared` for ownership and writes. Report what the harness cannot enforce. |
+| Add harness-specific setup | `integrations/<harness>/` | Provide an `Adapter` (file, render, gaps) for policies and a `setup` (files, manual steps, notes) for user configuration; reuse `integrations/shared` for ownership and writes. Report what the harness cannot enforce. |
 | Evolve Igris locally | `docs/evolution.md` | Keep shared changes as patches against public upstream; build candidates before activation. |
 
 ## Session record contract
@@ -54,4 +55,4 @@ Do not introduce a trait or extension point for hypothetical variation. Create a
 
 ## Current gaps
 
-There is no persistent code index, memory sync across machines, background job manager, Git synchronization, write capability, HTTP API, or user-level daemon yet. Policies are applied to Claude Code as generated deny and ask rules, and `igris hook pre-tool-use` serves pre-tool decisions to Claude Code, Codex, and Hermes Agent. OpenCode receives generated policies statements and Codex an Igris-owned rules file; `igris doctor` reports drift and unenforced rules. Session records live in the memory folder; `igris_context`, `igris context resolve`, and `igris hook session-start` serve the bounded context package. There is no hook installation command yet.
+There is no persistent code index, memory sync across machines, background job manager, Git synchronization, write capability, HTTP API, or user-level daemon yet. Policies are applied to Claude Code as generated deny and ask rules, and `igris hook pre-tool-use` serves pre-tool decisions to Claude Code, Codex, and Hermes Agent. OpenCode receives generated policies statements and Codex an Igris-owned rules file; `igris doctor` reports drift and unenforced rules. Session records live in the memory folder; `igris_context`, `igris context resolve`, and `igris hook session-start` serve the bounded context package. `igris setup` adds the MCP server and hooks to user harness configuration, through `integrations/<harness>` setups and the ownership machinery in `integrations/shared`.

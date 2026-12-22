@@ -8,7 +8,11 @@
 //! reports the gap instead.
 
 use igris_core::domain::policy::PolicyRules;
+use igris_integration_shared::setup::{Setup, SetupFile};
 use igris_integration_shared::{Adapter, OWNED_FILE_MARKER, Output, Rendered};
+use igris_integration_shared::{ManagedList, command_line};
+use serde_json::json;
+use std::path::Path;
 
 pub const ADAPTER: Adapter = Adapter {
     name: "codex",
@@ -117,6 +121,54 @@ fn starlark_string(text: &str) -> String {
     format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\""))
 }
 
+/// User-level setup: the Igris pre-tool and session-start hooks in `hooks.json`, and the MCP server entry for `config.toml`.
+pub fn setup(exe: &str, home: &Path) -> Setup {
+    let hook = |matcher: &str, event: &str, message: &str| {
+        json!({
+            "matcher": matcher,
+            "hooks": [{
+                "type": "command",
+                "command": command_line(exe, &["hook", event, "--harness", "codex"]),
+                "statusMessage": message,
+                "timeout": 30
+            }]
+        })
+    };
+    Setup {
+        harness: "codex",
+        files: vec![SetupFile {
+            path: home.join("hooks.json"),
+            lists: vec![
+                ManagedList {
+                    path: vec!["hooks", "PreToolUse"],
+                    entries: vec![hook(
+                        "Bash|apply_patch",
+                        "pre-tool-use",
+                        "Igris policy check",
+                    )],
+                },
+                ManagedList {
+                    path: vec!["hooks", "SessionStart"],
+                    entries: vec![hook(
+                        "startup|resume|clear|compact",
+                        "session-start",
+                        "Loading Igris context",
+                    )],
+                },
+            ],
+            keys: Vec::new(),
+        }],
+        manual: vec![format!(
+            "Add the MCP server to {}:\n[mcp_servers.igris]\ncommand = \"{exe}\"\nargs = [\"mcp\", \"serve\"]",
+            home.join("config.toml").display()
+        )],
+        notes: vec![
+            "Codex runs new or changed hooks only once trusted: review them with /hooks."
+                .to_owned(),
+        ],
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -221,5 +273,45 @@ mod tests {
         let rendered = render(&rules(&[], &[], &[])).expect("render");
         assert_eq!(rendered.output, Output::OwnedFile(None));
         assert!(rendered.gaps.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod setup_tests {
+    use super::*;
+
+    #[test]
+    fn hooks_go_to_the_user_hooks_file() {
+        let setup = setup("C:/bin/igris.exe", Path::new("C:/home/.codex"));
+        let file = &setup.files[0];
+        assert_eq!(file.path, Path::new("C:/home/.codex/hooks.json"));
+        let pre = &file
+            .lists
+            .iter()
+            .find(|list| list.path == ["hooks", "PreToolUse"])
+            .expect("pre-tool")
+            .entries[0];
+        assert_eq!(pre["matcher"], "Bash|apply_patch");
+        assert_eq!(
+            pre["hooks"][0]["command"],
+            "C:/bin/igris.exe hook pre-tool-use --harness codex"
+        );
+        let start = &file
+            .lists
+            .iter()
+            .find(|list| list.path == ["hooks", "SessionStart"])
+            .expect("session start")
+            .entries[0];
+        assert_eq!(
+            start["hooks"][0]["command"],
+            "C:/bin/igris.exe hook session-start --harness codex"
+        );
+        assert!(setup.notes.iter().any(|note| note.contains("/hooks")));
+        assert!(
+            setup
+                .manual
+                .iter()
+                .any(|step| step.contains("[mcp_servers.igris]"))
+        );
     }
 }

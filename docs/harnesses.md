@@ -1,5 +1,18 @@
 # Harness setup
 
+## `igris setup`
+
+`igris setup` adds Igris to each harness's user configuration. It previews by default; `--apply` writes, and `--remove --apply` takes out exactly what Igris added. Igris records its entries under `state/setup/` next to the registry and never changes an entry it did not write: a key someone else set, such as an `igris` MCP server you configured yourself, is reported and left as it is.
+
+| Harness | Written by `igris setup` | Left to you (printed) |
+|---|---|---|
+| Claude Code | pre-tool and session-start hooks in `settings.json`, exec form (no shell quoting) | `claude mcp add-json --scope user igris ...`: user MCP servers live in `~/.claude.json`, which Claude Code manages |
+| Codex | pre-tool and session-start hooks in `hooks.json` | the `[mcp_servers.igris]` table in `config.toml`; trusting the new hooks with `/hooks` |
+| OpenCode | the `igris` entry of `mcp.servers` in the global `opencode.json` | nothing; files with comments are refused rather than rewritten |
+| Hermes | nothing | the `mcp_servers` and `pre_tool_call` entries of `config.yaml`, printed as a snippet |
+
+Harness directories follow `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, and `HERMES_HOME`, then the user's home. Harnesses whose directory does not exist are skipped unless named with `--harness`. `--home DIR` replaces the home directory and ignores those variables, to try setup in a throwaway directory; `--exe PATH` sets the executable the entries call (default: the running `igris`).
+
 The MVP exposes Igris through a local MCP stdio process. Configure the executable path for each machine. The process resolves the registered project that contains the harness's active directory, or `--root` when supplied, and keeps that session's record in Igris memory. Each harness session starts its own server process.
 
 ## Codex
@@ -66,7 +79,7 @@ Claude Code (`hooks` in a settings file; `additionalContext` is capped at 10,000
 }
 ```
 
-Codex (`hooks.json` or inline `[hooks]` config). Codex cuts added context at `additionalContextLimit`, 2,500 characters by default; raise it so the package is not cut:
+Codex (`hooks.json` or inline `[hooks]` config). Codex limits added context with `additionalContextLimit`, 2,500 tokens by default, which the 8 KB package fits:
 
 ```toml
 [[hooks.SessionStart]]
@@ -74,7 +87,6 @@ matcher = "startup|resume|clear|compact"
 [[hooks.SessionStart.hooks]]
 type = "command"
 command = "C:/path/to/igris.exe hook session-start --harness codex"
-additionalContextLimit = 8192
 ```
 
 Hermes cannot inject context at session start: `on_session_start` ignores its output, and `pre_llm_call` would add the package to every turn. Hermes sessions rely on the instruction line above.

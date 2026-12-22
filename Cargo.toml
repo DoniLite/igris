@@ -9,6 +9,7 @@ members = [
     "integrations/claude-code",
     "integrations/opencode",
     "integrations/codex",
+    "integrations/hermes",
 ]
 resolver = "3"
 

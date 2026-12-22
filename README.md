@@ -18,6 +18,15 @@ cargo build --release
 
 The executable is `target/release/igris.exe` on Windows and `target/release/igris` on Linux and macOS. Its source package is `crates/igris-cli`.
 
+## Set up the harnesses
+
+```powershell
+igris setup            # preview
+igris setup --apply    # write
+```
+
+Igris adds its MCP server and hooks to the user configuration of Claude Code, Codex, and OpenCode, changing only entries it owns, and prints what it cannot write itself (Claude Code's MCP registration, Codex's `config.toml` table, Hermes's `config.yaml`). `igris setup --remove --apply` takes its entries out. See [docs/harnesses.md](docs/harnesses.md).
+
 ## Use as an MCP server
 
 Run the server from the root of a project checkout:

@@ -7,8 +7,11 @@
 //! entries, where a later matching rule can lift them; that gap is reported.
 
 use igris_core::domain::policy::PolicyRules;
+use igris_integration_shared::ManagedKey;
+use igris_integration_shared::setup::{Setup, SetupFile};
 use igris_integration_shared::{Adapter, ManagedList, Output, Rendered};
 use serde_json::{Value, json};
+use std::path::Path;
 
 pub const ADAPTER: Adapter = Adapter {
     name: "opencode",
@@ -101,6 +104,23 @@ fn reject_unsupported(pattern: &str) -> Result<(), String> {
         ));
     }
     Ok(())
+}
+
+/// User-level setup: the Igris MCP server in the global `opencode.json`.
+pub fn setup(exe: &str, home: &Path) -> Setup {
+    Setup {
+        harness: "opencode",
+        files: vec![SetupFile {
+            path: home.join("opencode.json"),
+            lists: Vec::new(),
+            keys: vec![ManagedKey {
+                path: vec!["mcp", "servers", "igris"],
+                value: json!({"type": "local", "command": [exe, "mcp", "serve"]}),
+            }],
+        }],
+        manual: Vec::new(),
+        notes: vec!["OpenCode has no hooks: run `igris policy apply --harness opencode` per project to apply context policies.".to_owned()],
+    }
 }
 
 #[cfg(test)]
@@ -233,5 +253,26 @@ mod tests {
         assert!(policies(&rendered).is_empty());
         assert!(permissions(&rendered).is_empty());
         assert!(rendered.gaps.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod setup_tests {
+    use super::*;
+
+    #[test]
+    fn the_mcp_server_goes_to_the_global_config() {
+        let setup = setup("C:/bin/igris.exe", Path::new("C:/home/.config/opencode"));
+        let file = &setup.files[0];
+        assert_eq!(
+            file.path,
+            Path::new("C:/home/.config/opencode/opencode.json")
+        );
+        assert_eq!(file.keys[0].path, ["mcp", "servers", "igris"]);
+        assert_eq!(
+            file.keys[0].value,
+            serde_json::json!({"type": "local", "command": ["C:/bin/igris.exe", "mcp", "serve"]})
+        );
+        assert!(file.lists.is_empty());
     }
 }

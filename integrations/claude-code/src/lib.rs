@@ -7,8 +7,11 @@
 pub mod rules;
 
 use igris_core::domain::policy::PolicyRules;
+use igris_integration_shared::setup::{Setup, SetupFile};
 use igris_integration_shared::{Adapter, ManagedList, Output, Rendered};
 use serde_json::Value;
+use serde_json::json;
+use std::path::Path;
 
 pub const ADAPTER: Adapter = Adapter {
     name: "claude-code",
@@ -31,6 +34,45 @@ fn render(policy: &PolicyRules) -> Result<Rendered, String> {
         ]),
         gaps: Vec::new(),
     })
+}
+
+/// User-level setup: the Igris pre-tool and session-start hooks in `settings.json`, and the MCP server through the `claude` CLI.
+pub fn setup(exe: &str, home: &Path) -> Setup {
+    // Exec form (`command` plus `args`) runs without a shell, so a path
+    // with spaces needs no quoting on any platform.
+    let hook = |matcher: &str, event: &str| {
+        json!({
+            "matcher": matcher,
+            "hooks": [{"type": "command", "command": exe, "args": ["hook", event, "--harness", "claude-code"]}]
+        })
+    };
+    let server = json!({"command": exe, "args": ["mcp", "serve"]});
+    Setup {
+        harness: "claude-code",
+        files: vec![SetupFile {
+            path: home.join("settings.json"),
+            lists: vec![
+                ManagedList {
+                    path: vec!["hooks", "PreToolUse"],
+                    entries: vec![hook(
+                        "Read|Grep|Glob|Edit|Write|MultiEdit|NotebookEdit|Bash",
+                        "pre-tool-use",
+                    )],
+                },
+                ManagedList {
+                    path: vec!["hooks", "SessionStart"],
+                    entries: vec![hook("startup|resume|clear|compact", "session-start")],
+                },
+            ],
+            keys: Vec::new(),
+        }],
+        // User-scope MCP servers live in ~/.claude.json, which Claude Code
+        // rewrites itself; its CLI is the documented way to add one.
+        manual: vec![format!(
+            "Register the MCP server (skip if `claude mcp get igris` already shows it): claude mcp add-json --scope user igris '{server}'"
+        )],
+        notes: Vec::new(),
+    }
 }
 
 #[cfg(test)]
@@ -67,5 +109,67 @@ mod tests {
         assert_eq!(lists[0].entries.len(), 2);
         assert_eq!(lists[1].path, vec!["permissions", "ask"]);
         assert_eq!(lists[1].entries, vec![Value::from("Bash(git push*)")]);
+    }
+}
+
+#[cfg(test)]
+mod setup_tests {
+    use super::*;
+
+    #[test]
+    fn hooks_go_to_user_settings_in_exec_form() {
+        let setup = setup("C:/Program Files/igris.exe", Path::new("C:/home/.claude"));
+        let file = &setup.files[0];
+        assert_eq!(file.path, Path::new("C:/home/.claude/settings.json"));
+        let pre = &file
+            .lists
+            .iter()
+            .find(|list| list.path == ["hooks", "PreToolUse"])
+            .expect("pre-tool")
+            .entries[0];
+        for tool in [
+            "Read",
+            "Grep",
+            "Glob",
+            "Edit",
+            "Write",
+            "MultiEdit",
+            "NotebookEdit",
+            "Bash",
+        ] {
+            assert!(
+                pre["matcher"]
+                    .as_str()
+                    .expect("matcher")
+                    .split('|')
+                    .any(|name| name == tool),
+                "{tool}"
+            );
+        }
+        assert_eq!(pre["hooks"][0]["command"], "C:/Program Files/igris.exe");
+        assert_eq!(
+            pre["hooks"][0]["args"],
+            serde_json::json!(["hook", "pre-tool-use", "--harness", "claude-code"])
+        );
+        let start = &file
+            .lists
+            .iter()
+            .find(|list| list.path == ["hooks", "SessionStart"])
+            .expect("session start")
+            .entries[0];
+        assert_eq!(start["hooks"][0]["args"][1], "session-start");
+    }
+
+    #[test]
+    fn the_mcp_server_is_registered_with_the_claude_cli() {
+        let setup = setup("C:/bin/igris.exe", Path::new("C:/home/.claude"));
+        assert!(
+            setup.manual.iter().any(
+                |step| step.contains("claude mcp add-json --scope user igris")
+                    && step.contains("C:/bin/igris.exe")
+            ),
+            "{:?}",
+            setup.manual
+        );
     }
 }

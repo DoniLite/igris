@@ -60,6 +60,7 @@ dependencies = [
  "igris-evolution",
  "igris-integration-claude",
  "igris-integration-codex",
+ "igris-integration-hermes",
  "igris-integration-opencode",
  "igris-integration-shared",
  "igris-protocol-hooks",
@@ -99,6 +100,14 @@ name = "igris-integration-codex"
 version = "0.1.0"
 dependencies = [
  "igris-core",
+ "igris-integration-shared",
+ "serde_json",
+]
+
+[[package]]
+name = "igris-integration-hermes"
+version = "0.1.0"
+dependencies = [
  "igris-integration-shared",
 ]
 
