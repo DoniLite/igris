@@ -1,6 +1,6 @@
 # Harness setup
 
-The MVP exposes Igris through a local MCP stdio process. Configure the executable path for each machine. The process uses the harness's active project directory as its workspace root unless `--root` is supplied.
+The MVP exposes Igris through a local MCP stdio process. Configure the executable path for each machine. The process resolves the registered project that contains the harness's active directory, or `--root` when supplied, and keeps that session's record in Igris memory. Each harness session starts its own server process.
 
 ## Codex
 
@@ -16,7 +16,7 @@ startup_timeout_sec = 10
 tool_timeout_sec = 30
 ```
 
-Codex uses this MCP server for the three read-only workspace tools. The current Igris tools do not cover native edits or shell commands, and Igris does not aim to replace them. Native tools stay enabled; Igris restricts them only through generated, additive configuration.
+Codex uses this MCP server for session records. Igris does not provide reads, edits, or shell commands and does not aim to replace them. Native tools stay enabled; Igris restricts them only through generated, additive configuration.
 
 ## OpenCode
 
@@ -38,6 +38,14 @@ Add this server to `opencode.json` or `opencode.jsonc`:
 ```
 
 Keep native read, edit, write, patch, and shell tools enabled. Igris adds deny or ask rules for paths and commands that a context policy restricts, and never loosens a harness or organization rule. Organization-managed permissions remain authoritative.
+
+## Session records
+
+Add this line to the instructions each harness loads (AGENTS.md, CLAUDE.md, or the harness's equivalent):
+
+> Keep the session record current with `igris_session_save` as work evolves: after a decision, when the plan or next steps change, and when something is done. Each call is a partial update.
+
+The session id is created at the first save and named after the harness. Pass `--harness <name>` to `igris mcp serve` when the client name a harness sends is not the name you want in records.
 
 ## Context policies
 

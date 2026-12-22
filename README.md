@@ -26,25 +26,26 @@ Run the server from the root of a project checkout:
 igris mcp serve
 ```
 
-The current workspace becomes the read scope. To select it explicitly:
+Igris finds the registered project that contains the current directory. To select the directory, the registry, or the harness name explicitly:
 
 ```powershell
-igris mcp serve --root C:\work\example
+igris mcp serve --root C:\work\example --path C:\igris\registry.toml --harness codex
 ```
+
+Without `--harness`, the session is named after the client name the harness sends when it connects. One server process serves one harness session.
 
 The MCP tools are:
 
-- `igris_workspace_files`: list up to 100 source-like text paths.
-- `igris_workspace_search`: search literal text and return matching line snippets.
-- `igris_file_read`: read a bounded line window from a text file, including files larger than 1 MB.
+- `igris_session_save`: update this session's living record with a partial update. `done` and `decisions` are appended; `title`, `goal`, `status`, `next_steps`, `open_questions`, and `notes` replace their current value. Igris adds the harness, project, branch, start and current commits, and changed files itself.
+- `igris_session_read`: read a record of the current project by id, to resume another session's work.
 
-Traversal honors `.gitignore`, `.ignore`, global Git exclusions, and Igris's generated and secret-like path exclusions. It does not follow symbolic links. Search uses ripgrep's parallel file walker and line searcher; it streams large files rather than loading each file into memory. File reads accept `start_line` and `line_count` and cap each response by lines and bytes.
+Records live in the memory folder (`[memory] path` in the registry, `memory/` next to the registry by default), under `sessions/<organization>/<project>/<id>/`. They hold summaries only: never prompts, transcripts, tool output, or values that look like secrets.
 
 ## Architecture and status
 
 See [ARCHITECTURE.md](ARCHITECTURE.md) for the module map and contribution rules, [docs/architecture.md](docs/architecture.md) for the intended system architecture and current implementation gaps, and [docs/evolution.md](docs/evolution.md) for agent-driven local changes and cross-machine synchronization.
 
-Igris does not replace a harness's native tools. It observes actions, adds per-context restrictions through each harness's documented configuration, and never overrides the harness's own rules; the policy engine exists, but applying it to harnesses is in progress. The current MCP tools are read-only; writes, command execution, Git operations, persistent indexing, memory, model-profile application, and a background daemon are future work.
+Igris does not replace a harness's native tools. It observes actions, adds per-context restrictions through each harness's documented configuration, and never overrides the harness's own rules; the policy engine exists, but applying it to harnesses is in progress. The MCP tools keep session records; context resolution, persistent indexing, model-profile application, and a background daemon are future work.
 
 ## Contributing
 

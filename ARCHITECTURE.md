@@ -31,22 +31,19 @@ The current CLI process hosts MCP over stdio when invoked with `igris mcp serve`
 | Change registry persistence | `crates/igris-core/src/adapters/registry_file.rs` | Keep filesystem and TOML details here. |
 | Change MCP translation or stdio | `crates/igris-protocol-mcp/` | Translate MCP messages to core operations; never grant extra privileges. |
 | Change control policy rules | `crates/igris-core/src/domain/policy.rs` and `application/policy.rs` | Decisions stay deny, ask, or no objection; never add an allow. |
-| Change project traversal or reads | `crates/igris-core/src/adapters/workspace_fs.rs` and `application/workspace.rs` | Preserve workspace scoping, ignore behavior, bounded output, and secret exclusions. |
+| Change session records | `crates/igris-core/src/domain/session.rs`, `application/session.rs`, and `adapters/session_store.rs` | Records are living documents updated in parts; keep size limits and secret checks. |
+| Change Git facts | `crates/igris-core/src/adapters/git.rs` | Read only and best effort: outside a repository, return nothing. |
 | Add installation or update behavior | `install/` and `docs/distribution.md` | Keep installed binaries and machine data separate. |
 | Add harness-specific setup | `integrations/<harness>/` | Provide an `Adapter` (file, render, gaps); reuse `integrations/shared` for ownership and writes. Report what the harness cannot enforce. |
 | Evolve Igris locally | `docs/evolution.md` | Keep shared changes as patches against public upstream; build candidates before activation. |
 
-## Workspace traversal contract
+## Session record contract
 
-- The checkout remains the source of truth. Search results are references into that checkout.
-- The walker honors `.ignore`, `.gitignore`, `.git/info/exclude`, and the user's global Git ignore rules. Standard generated and dependency directories are also excluded.
-- Hidden project configuration is included, while version-control, credential, dependency, and generated directories are skipped. Symbolic links are not followed.
-- There is no fixed whole-file size cutoff for search. The walker filters paths before opening files, and the searcher processes line-oriented input without loading the whole file into a string.
-- File reads use a requested line window and a response byte ceiling. This keeps large files navigable without returning a whole file to the model.
-- Secret-like file names and secret/credential directories are excluded. This is a defense in depth; it does not replace the harness's project permissions.
-- Search traverses files concurrently; retained results are sorted by path and line and have explicit caps.
-
-These settings provide responsive ad hoc search. They are not the planned persistent, incremental per-repository code index. Repeated queries over very large repositories should move to that local index so they do not rescan every source file.
+- A session record is a living document. Each `igris_session_save` call is a partial update; nothing waits for the end of a task.
+- History fields (`done`, `decisions`) are appended and capped; current-state fields replace their previous value when sent.
+- Igris computes facts (harness, project, branch, commits, changed files) from Git; the model supplies only the narrative.
+- Records hold summaries. Updates that exceed a field limit or contain a value that looks like a secret are refused whole.
+- A server reads records of its own project only. Record ids and folder names are checked before any path is built.
 
 ## Contribution guidance for people and LLMs
 

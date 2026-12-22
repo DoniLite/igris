@@ -2,9 +2,11 @@
 //! records of a project. Everything is scoped to one organization and one
 //! project.
 
-use crate::adapters::session_store;
-use crate::domain::registry::Registry;
-use crate::domain::session::{SessionFacts, SessionRecord, SessionUpdate};
+use crate::adapters::{clock, git, session_store};
+use crate::domain::registry::{Project, Registry};
+use crate::domain::session::{
+    CHANGED_FILES_LIMIT, SessionFacts, SessionRecord, SessionUpdate, session_id,
+};
 use std::path::{Path, PathBuf};
 
 /// The memory root: the registry's `[memory] path`, else `memory/` next to
@@ -43,6 +45,83 @@ pub fn read(
     id: &str,
 ) -> Result<Option<SessionRecord>, String> {
     session_store::read(root, organization, project, id)
+}
+
+/// One harness session, served by one Igris MCP server instance.
+#[derive(Debug, Clone)]
+pub struct ActiveSession {
+    pub memory_root: PathBuf,
+    pub project: Project,
+    pub harness: String,
+    pub id: String,
+    /// The checkout's commit when the session started.
+    pub start_commit: Option<String>,
+}
+
+impl ActiveSession {
+    pub fn new(
+        memory_root: &Path,
+        project: &Project,
+        harness: &str,
+        start_commit: Option<String>,
+    ) -> Self {
+        ActiveSession {
+            memory_root: memory_root.to_path_buf(),
+            project: project.clone(),
+            harness: harness.to_owned(),
+            id: session_id(&clock::now(), harness, clock::random_u16()),
+            start_commit,
+        }
+    }
+
+    /// Applies a partial update to this session's living record, with
+    /// facts refreshed from Git.
+    pub fn save(&self, update: &SessionUpdate) -> Result<SessionRecord, String> {
+        self::update(
+            &self.memory_root,
+            &self.id,
+            update,
+            self.facts(),
+            &clock::now(),
+        )
+    }
+
+    /// Reads a record of this session's project; other projects' records
+    /// are not reachable.
+    pub fn read(&self, id: &str) -> Result<SessionRecord, String> {
+        read(
+            &self.memory_root,
+            &self.project.organization,
+            &self.project.id,
+            id,
+        )?
+        .ok_or_else(|| format!("no session `{id}` in project {}", self.project.id))
+    }
+
+    pub fn facts(&self) -> SessionFacts {
+        let root = Path::new(&self.project.path);
+        let changed = git::changed_files(root, self.start_commit.as_deref());
+        SessionFacts {
+            harness: self.harness.clone(),
+            project: self.project.id.clone(),
+            organization: self.project.organization.clone(),
+            branch: git::branch(root),
+            start_commit: self.start_commit.clone(),
+            current_commit: git::head(root),
+            changed_files_total: changed.len(),
+            changed_files: changed.into_iter().take(CHANGED_FILES_LIMIT).collect(),
+        }
+    }
+}
+
+/// A record's narrative as Markdown, for a model to read.
+pub fn describe(record: &SessionRecord) -> String {
+    session_store::content(record)
+}
+
+/// The commit a checkout is at, for recording where a session started.
+pub fn current_commit(project_root: &Path) -> Option<String> {
+    git::head(project_root)
 }
 
 /// Records of one project, newest first.
@@ -101,6 +180,96 @@ mod tests {
             text.push_str(&format!("[memory]\npath = '{path}'\n"));
         }
         toml::from_str(&text).expect("registry parses")
+    }
+
+    fn git(dir: &Path, args: &[&str]) {
+        let status = std::process::Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args([
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@example.invalid",
+                "-c",
+                "commit.gpgsign=false",
+            ])
+            .args(args)
+            .status()
+            .expect("git runs");
+        assert!(status.success(), "git {args:?}");
+    }
+
+    fn project_at(path: &Path) -> Project {
+        Project {
+            id: "app".into(),
+            organization: "Gurren".into(),
+            remote: "r".into(),
+            revision: "main".into(),
+            path: path.display().to_string(),
+            active: true,
+        }
+    }
+
+    fn active(dir: &TempDir) -> ActiveSession {
+        let checkout = dir.0.join("checkout");
+        fs::create_dir_all(&checkout).expect("checkout");
+        git(&checkout, &["init", "-q", "-b", "main"]);
+        fs::write(checkout.join("a.txt"), "a").expect("write");
+        git(&checkout, &["add", "a.txt"]);
+        git(&checkout, &["commit", "-q", "-m", "first"]);
+        let start = current_commit(&checkout);
+        ActiveSession::new(
+            &dir.0.join("memory"),
+            &project_at(&checkout),
+            "Claude Code",
+            start,
+        )
+    }
+
+    #[test]
+    fn an_active_session_keeps_one_living_record_with_git_facts() {
+        let dir = TempDir::new("active");
+        let session = active(&dir);
+        assert!(session.id.contains("-claude-code-"), "{}", session.id);
+        session.save(&update_with_goal("ship")).expect("first save");
+        fs::write(dir.0.join("checkout").join("b.txt"), "b").expect("new file");
+        let record = session
+            .save(&SessionUpdate {
+                done: vec!["step two".into()],
+                ..SessionUpdate::default()
+            })
+            .expect("second save");
+        assert_eq!(record.updates, 2);
+        assert_eq!(record.goal, "ship");
+        assert_eq!(record.facts.harness, "Claude Code");
+        assert_eq!(record.facts.branch.as_deref(), Some("main"));
+        assert_eq!(record.facts.start_commit, session.start_commit);
+        assert_eq!(record.facts.changed_files, vec!["b.txt".to_owned()]);
+        assert_eq!(
+            list(&dir.0.join("memory"), "Gurren", "app")
+                .expect("list")
+                .len(),
+            1
+        );
+    }
+
+    #[test]
+    fn an_active_session_reads_only_its_project_records() {
+        let dir = TempDir::new("active-read");
+        let session = active(&dir);
+        session.save(&update_with_goal("ship")).expect("save");
+        assert_eq!(session.read(&session.id).expect("own record").goal, "ship");
+        update(
+            &dir.0.join("memory"),
+            "other-session",
+            &update_with_goal("secret plans"),
+            facts("api", "OBAAS"),
+            "t",
+        )
+        .expect("other project");
+        assert!(session.read("other-session").is_err());
+        assert!(session.read("missing").is_err());
     }
 
     #[test]

@@ -144,7 +144,8 @@ fn brief(record: &SessionRecord) -> String {
     text
 }
 
-fn content(record: &SessionRecord) -> String {
+/// The narrative of a record as Markdown, as written to CONTENT.md.
+pub fn content(record: &SessionRecord) -> String {
     let mut text = format!("# {}\n", record.display_title());
     if !record.goal.is_empty() {
         text.push_str(&format!("\n## Goal\n\n{}\n", record.goal));

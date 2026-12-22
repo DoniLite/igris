@@ -46,9 +46,9 @@ Igris is installed per user from a stable release and updated through its own CL
 
 ## Current implementation
 
-The Cargo workspace currently contains `igris-core` for domain/application behavior and local adapters, `igris-protocol-mcp` for the read-only MCP stdio transport, and `igris-cli` for registry initialization/validation and model-profile resolution. Search honors Git and ripgrep ignore files and uses ripgrep's parallel walker and streaming line searcher; it does not impose a 1 MB whole-file cutoff.
+The Cargo workspace currently contains `igris-core` for domain/application behavior and local adapters, `igris-protocol-mcp` for the MCP stdio transport (session records), `igris-protocol-hooks` for pre-tool hook translation, `igris-cli`, and harness adapters under `integrations/` that generate additive policy configuration for Claude Code, OpenCode, and Codex. `igris doctor` reports drift and what each harness cannot enforce.
 
-The following target modules are not implemented yet: persistent incremental code index, memory, Git sync, job orchestration, HTTP API, background daemon, write operations, model-profile application, and applying policies to harnesses (generated configuration, pre-tool hook, drift check). The per-context policy engine exists. The current file search rescans the active checkout per query; very large repositories need the planned local index.
+Session records are living documents in the memory folder, updated in parts as work evolves, with facts from Git. The following target modules are not implemented yet: context resolution and session-start injection, persistent incremental code index, memory sync across machines, job orchestration, HTTP API, background daemon, and model-profile application.
 
 ## Evolution rule
 
