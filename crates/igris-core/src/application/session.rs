@@ -124,7 +124,7 @@ pub fn current_commit(project_root: &Path) -> Option<String> {
     git::head(project_root)
 }
 
-/// Records of one project, newest first.
+/// Records of one project, most recently updated first.
 pub fn list(root: &Path, organization: &str, project: &str) -> Result<Vec<SessionRecord>, String> {
     session_store::list(root, organization, project)
 }
@@ -361,6 +361,43 @@ mod tests {
         };
         assert!(update(&dir.0, "s1", &bad, facts("app", "Gurren"), "t1").is_err());
         assert!(!session_store::folder(&dir.0, "Gurren", "app", "s1").exists());
+    }
+
+    #[test]
+    fn the_most_recently_updated_record_is_listed_first() {
+        let dir = TempDir::new("list-updated");
+        let early = "20261220-090000-codex-0001";
+        let late = "20261222-090000-codex-0002";
+        update(
+            &dir.0,
+            early,
+            &update_with_goal("a"),
+            facts("app", "Gurren"),
+            "2026-12-20T09:00:00Z",
+        )
+        .expect("save");
+        update(
+            &dir.0,
+            late,
+            &update_with_goal("b"),
+            facts("app", "Gurren"),
+            "2026-12-22T09:00:00Z",
+        )
+        .expect("save");
+        update(
+            &dir.0,
+            early,
+            &update_with_goal("a2"),
+            facts("app", "Gurren"),
+            "2026-12-22T10:00:00Z",
+        )
+        .expect("save");
+        let ids: Vec<String> = list(&dir.0, "Gurren", "app")
+            .expect("list")
+            .into_iter()
+            .map(|record| record.id)
+            .collect();
+        assert_eq!(ids, [early, late]);
     }
 
     #[test]

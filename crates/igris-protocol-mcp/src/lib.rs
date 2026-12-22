@@ -1,6 +1,7 @@
 //! MCP stdio transport. Translates JSON-RPC requests into application
 //! operations; capability logic stays in `igris-core`.
 
+use igris_core::application::context;
 use igris_core::application::session::{self, ActiveSession};
 use igris_core::domain::registry::Project;
 use igris_core::domain::session::{SessionUpdate, Status};
@@ -12,7 +13,10 @@ use std::path::PathBuf;
 #[derive(Debug, Clone)]
 pub struct ProjectContext {
     pub memory_root: PathBuf,
+    pub policies_dir: PathBuf,
     pub project: Project,
+    /// The directory the harness works in.
+    pub root: PathBuf,
     pub start_commit: Option<String>,
 }
 
@@ -77,11 +81,26 @@ impl Server {
             .cloned()
             .unwrap_or_else(|| json!({}));
         let text = match name {
+            "igris_context" => self.context()?,
             "igris_session_save" => self.save(&args)?,
             "igris_session_read" => self.read(&args)?,
             _ => return Err(format!("unknown Igris tool: {name}")),
         };
         Ok(json!({"content":[{"type":"text","text":text}]}))
+    }
+
+    fn context(&self) -> Result<String, String> {
+        let Some(project) = &self.context else {
+            return Ok(context::OUTSIDE_PROJECT.to_owned());
+        };
+        let package = context::resolve(&context::Inputs {
+            memory_root: &project.memory_root,
+            policies_dir: &project.policies_dir,
+            project: &project.project,
+            cwd: &project.root,
+            current_session: self.session.as_ref().map(|session| session.id.as_str()),
+        })?;
+        Ok(package.render())
     }
 
     fn save(&mut self, args: &Value) -> Result<String, String> {
@@ -196,6 +215,7 @@ fn send(out: &mut impl Write, message: Value) -> Result<(), String> {
 fn tool_list() -> Value {
     let list = json!({"type":"array","items":{"type":"string"}});
     json!({"tools":[
+        {"name":"igris_context","description":"Read where this project stands: branch, context policy, instruction files, the latest session handoff with the Git changes since, and earlier sessions. Call it at the start of a session. Bounded to about 8 KB.","inputSchema":{"type":"object","additionalProperties":false,"properties":{}}},
         {"name":"igris_session_save","description":"Update this session's living record in Igris memory so another harness can resume the work. Call it as work evolves, not only at the end: after a decision, when the plan or next steps change, and when something is done. Every field is optional; send only what changed. done and decisions are appended; the other fields replace their current value. Never include secrets, prompts, or tool output.","inputSchema":{"type":"object","additionalProperties":false,"properties":{
             "title":{"type":"string","description":"Short name of the work (at most 80 characters)."},
             "goal":{"type":"string","description":"What the session is trying to achieve."},
@@ -237,6 +257,8 @@ mod tests {
     fn context(dir: &Path, project: &str) -> ProjectContext {
         ProjectContext {
             memory_root: dir.join("memory"),
+            policies_dir: dir.join("policies"),
+            root: dir.join("checkout"),
             project: Project {
                 id: project.into(),
                 organization: "Gurren".into(),
@@ -287,7 +309,10 @@ mod tests {
             .iter()
             .filter_map(|tool| tool["name"].as_str())
             .collect();
-        assert_eq!(names, ["igris_session_save", "igris_session_read"]);
+        assert_eq!(
+            names,
+            ["igris_context", "igris_session_save", "igris_session_read"]
+        );
     }
 
     #[test]
@@ -362,6 +387,40 @@ mod tests {
         assert!(error);
         let (error, _) = call(&mut server, "igris_session_read", json!({"id":"../api"}));
         assert!(error);
+    }
+
+    #[test]
+    fn context_shows_the_latest_other_session_but_not_this_one() {
+        let dir = TempDir::new("context");
+        fs::create_dir_all(dir.0.join("checkout")).expect("checkout");
+        let mut earlier = Server::new(Some(context(&dir.0, "app")), None);
+        initialize(&mut earlier, "codex");
+        call(
+            &mut earlier,
+            "igris_session_save",
+            json!({"goal":"handed over work"}),
+        );
+        let mut server = Server::new(Some(context(&dir.0, "app")), None);
+        initialize(&mut server, "claude-code");
+        call(
+            &mut server,
+            "igris_session_save",
+            json!({"goal":"my own work"}),
+        );
+        let (error, text) = call(&mut server, "igris_context", json!({}));
+        assert!(!error, "{text}");
+        assert!(
+            text.contains("handed over work") && !text.contains("my own work"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn context_outside_a_project_is_one_line() {
+        let mut server = Server::new(None, None);
+        initialize(&mut server, "codex");
+        let (error, text) = call(&mut server, "igris_context", json!({}));
+        assert!(!error && text.lines().count() == 1, "{text}");
     }
 
     #[test]

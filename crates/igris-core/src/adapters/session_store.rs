@@ -54,8 +54,8 @@ pub fn read(
         .map_err(|error| format!("invalid session record {}: {error}", path.display()))
 }
 
-/// Records of one project, newest first. Session ids start with a sortable
-/// timestamp.
+/// Records of one project, most recently updated first; ties keep the
+/// newer session id first.
 pub fn list(root: &Path, organization: &str, project: &str) -> Result<Vec<SessionRecord>, String> {
     check_name("organization", organization)?;
     check_name("project", project)?;
@@ -78,6 +78,7 @@ pub fn list(root: &Path, organization: &str, project: &str) -> Result<Vec<Sessio
             records.push(record);
         }
     }
+    records.sort_by(|left, right| right.updated.cmp(&left.updated));
     Ok(records)
 }
 

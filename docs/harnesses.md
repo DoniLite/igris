@@ -43,7 +43,9 @@ Keep native read, edit, write, patch, and shell tools enabled. Igris adds deny o
 
 Add this line to the instructions each harness loads (AGENTS.md, CLAUDE.md, or the harness's equivalent):
 
-> Keep the session record current with `igris_session_save` as work evolves: after a decision, when the plan or next steps change, and when something is done. Each call is a partial update.
+> At the start of a session, call `igris_context`. Keep the session record current with `igris_session_save` as work evolves: after a decision, when the plan or next steps change, and when something is done. Each call is a partial update.
+
+`igris_context` returns the latest record of the project as a handoff, with the commits and uncommitted changes since, so a session started in another harness resumes where the previous one stopped. Run `igris context resolve` in a project to see the same package.
 
 The session id is created at the first save and named after the harness. Pass `--harness <name>` to `igris mcp serve` when the client name a harness sends is not the name you want in records.
 

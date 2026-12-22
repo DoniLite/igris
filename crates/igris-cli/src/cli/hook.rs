@@ -1,7 +1,6 @@
 use igris_core::application::{policy, registry};
 use igris_protocol_hooks::{self as hooks, Harness};
 use std::io::Read;
-use std::path::PathBuf;
 
 use super::{option_value, parse_path};
 
@@ -19,13 +18,7 @@ pub(super) fn pre_tool_use(args: &[String]) -> Result<(), String> {
     let request = hooks::parse(harness, &input)?;
 
     let registry_path = parse_path(args)?;
-    let policies_dir = match option_value(args, "--policies") {
-        Some(dir) => PathBuf::from(dir),
-        None => registry_path
-            .parent()
-            .ok_or_else(|| "registry path has no parent directory".to_owned())?
-            .join("policies"),
-    };
+    let policies_dir = super::policies_dir(args, &registry_path)?;
     let decision = match registry::load_if_exists(&registry_path)? {
         Some(registry) => {
             let actions: Vec<_> = request

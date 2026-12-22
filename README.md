@@ -36,6 +36,7 @@ Without `--harness`, the session is named after the client name the harness send
 
 The MCP tools are:
 
+- `igris_context`: where the project stands, in about 8 KB at most: branch, context policy, instruction files present (listed, not copied), the latest session handoff with the commits and uncommitted changes since, and earlier sessions. The same package is printed by `igris context resolve [--cwd PATH] [--json]`.
 - `igris_session_save`: update this session's living record with a partial update. `done` and `decisions` are appended; `title`, `goal`, `status`, `next_steps`, `open_questions`, and `notes` replace their current value. Igris adds the harness, project, branch, start and current commits, and changed files itself.
 - `igris_session_read`: read a record of the current project by id, to resume another session's work.
 
@@ -45,7 +46,7 @@ Records live in the memory folder (`[memory] path` in the registry, `memory/` ne
 
 See [ARCHITECTURE.md](ARCHITECTURE.md) for the module map and contribution rules, [docs/architecture.md](docs/architecture.md) for the intended system architecture and current implementation gaps, and [docs/evolution.md](docs/evolution.md) for agent-driven local changes and cross-machine synchronization.
 
-Igris does not replace a harness's native tools. It observes actions, adds per-context restrictions through each harness's documented configuration, and never overrides the harness's own rules; the policy engine exists, but applying it to harnesses is in progress. The MCP tools keep session records; context resolution, persistent indexing, model-profile application, and a background daemon are future work.
+Igris does not replace a harness's native tools. It observes actions, adds per-context restrictions through each harness's documented configuration, and never overrides the harness's own rules; the policy engine exists, but applying it to harnesses is in progress. The MCP tools resolve context and keep session records; session-start injection, persistent indexing, model-profile application, and a background daemon are future work.
 
 ## Contributing
 

@@ -32,6 +32,7 @@ The current CLI process hosts MCP over stdio when invoked with `igris mcp serve`
 | Change MCP translation or stdio | `crates/igris-protocol-mcp/` | Translate MCP messages to core operations; never grant extra privileges. |
 | Change control policy rules | `crates/igris-core/src/domain/policy.rs` and `application/policy.rs` | Decisions stay deny, ask, or no objection; never add an allow. |
 | Change session records | `crates/igris-core/src/domain/session.rs`, `application/session.rs`, and `adapters/session_store.rs` | Records are living documents updated in parts; keep size limits and secret checks. |
+| Change the context package | `crates/igris-core/src/domain/context.rs` and `application/context.rs` | Every section keeps an item cap and a character budget; list instruction files, never copy them; read only the project's organization. |
 | Change Git facts | `crates/igris-core/src/adapters/git.rs` | Read only and best effort: outside a repository, return nothing. |
 | Add installation or update behavior | `install/` and `docs/distribution.md` | Keep installed binaries and machine data separate. |
 | Add harness-specific setup | `integrations/<harness>/` | Provide an `Adapter` (file, render, gaps); reuse `integrations/shared` for ownership and writes. Report what the harness cannot enforce. |
