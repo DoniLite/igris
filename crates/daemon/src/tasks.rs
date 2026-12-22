@@ -731,7 +731,7 @@ mod tests {
         let executor = fake(
             &scratch.dir,
             "cd > where.txt\nfindstr \"^\"\necho {\"type\":\"result\",\"result\":\"done %IGRIS_TASK_ID%\"}",
-            "pwd > where.txt\ncat\necho \"{\\\"type\\\":\\\"result\\\",\\\"result\\\":\\\"done $IGRIS_TASK_ID\\\"}\"",
+            "pwd > where.txt\ncat\necho\necho \"{\\\"type\\\":\\\"result\\\",\\\"result\\\":\\\"done $IGRIS_TASK_ID\\\"}\"",
             Output::ResultEvent,
         );
         let tasks = Tasks::open(scratch.dir.join("tasks")).expect("open");
