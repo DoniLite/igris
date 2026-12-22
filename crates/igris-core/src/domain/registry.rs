@@ -17,6 +17,15 @@ pub struct Registry {
     pub model_profiles: BTreeMap<String, ModelProfile>,
     #[serde(default)]
     pub models: ModelDefaults,
+    #[serde(default)]
+    pub memory: Option<MemoryConfig>,
+}
+
+/// Where long memory (session records) lives on this machine.
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct MemoryConfig {
+    pub path: String,
 }
 
 #[derive(Debug, Deserialize, Serialize)]

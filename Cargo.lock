@@ -190,6 +190,7 @@ dependencies = [
  "grep-searcher",
  "ignore",
  "serde",
+ "serde_json",
  "toml",
 ]
 

@@ -79,6 +79,11 @@ revision = "main"
 # Map harness ids to model profile ids, for example:
 # codex = "ollama_local"
 
+# Long memory (session records). Point it at a private folder you can
+# synchronize, for example your workbench:
+# [memory]
+# path = "C:/Projects/.workspace/memory"
+
 # [model_profiles.ollama_local]
 # provider = "ollama"
 # model = "qwen3.5"
