@@ -28,11 +28,11 @@ An operation should follow `entry point → application → domain/adapter`. Kee
 
 - The checkout remains the source of truth. Search results are references into that checkout.
 - The walker honors `.ignore`, `.gitignore`, `.git/info/exclude`, and the user's global Git ignore rules. Standard generated and dependency directories are also excluded.
-- Hidden files and directories are skipped. Symbolic links are not followed.
+- Hidden project configuration is included, while version-control, credential, dependency, and generated directories are skipped. Symbolic links are not followed.
 - There is no fixed whole-file size cutoff for search. The walker filters paths before opening files, and the searcher processes line-oriented input without loading the whole file into a string.
 - File reads use a requested line window and a response byte ceiling. This keeps large files navigable without returning a whole file to the model.
 - Secret-like file names and secret/credential directories are excluded. This is a defense in depth; it does not replace the harness's project permissions.
-- Results have deterministic path order and explicit result caps.
+- Search traverses files concurrently; retained results are sorted by path and line and have explicit caps.
 
 These settings provide responsive ad hoc search. They are not the planned persistent, incremental per-repository code index. Repeated queries over very large repositories should move to that local index so they do not rescan every source file.
 

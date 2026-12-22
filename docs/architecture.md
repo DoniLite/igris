@@ -40,7 +40,7 @@ The local registry describes which repositories, tools, contexts, and model prof
 
 ## Current implementation
 
-The crate currently contains a CLI for registry initialization/validation and model-profile resolution, plus an MCP stdio server for read-only workspace file listing, search, and bounded reads. Search honors Git and ripgrep ignore files and uses ripgrep's walker and line searcher; it does not impose a 1 MB whole-file cutoff.
+The crate currently contains a CLI for registry initialization/validation and model-profile resolution, plus an MCP stdio server for read-only workspace file listing, search, and bounded reads. Search honors Git and ripgrep ignore files and uses ripgrep's parallel walker and streaming line searcher; it does not impose a 1 MB whole-file cutoff.
 
 The following target modules are not implemented yet: persistent incremental code index, memory, Git sync, job orchestration, HTTP API, background daemon, write operations, model-profile application, and complete exclusive harness routing. The current file search rescans the active checkout per query; very large repositories need the planned local index.
 

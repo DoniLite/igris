@@ -1,13 +1,22 @@
 use crate::adapters::workspace_fs;
 use grep_regex::RegexMatcherBuilder;
 use grep_searcher::{SearcherBuilder, sinks::UTF8};
+use std::collections::BTreeSet;
 use std::io::{self, BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 const MAX_RESULTS: usize = 100;
 const MAX_MATCH_SNIPPET_BYTES: usize = 2048;
 const MAX_READ_BYTES: usize = 128 * 1024;
 const MAX_READ_LINES: usize = 500;
+
+#[derive(Debug, Eq, Ord, PartialEq, PartialOrd)]
+struct SearchHit {
+    path: String,
+    line_number: u64,
+    snippet: String,
+}
 
 /// Read-only project access shared by harness protocols and CLI commands.
 pub struct Workspace {
@@ -80,7 +89,7 @@ impl Workspace {
         Ok(String::from_utf8_lossy(&output).into_owned())
     }
 
-    /// Searches files incrementally with ripgrep's walker and line searcher.
+    /// Searches files concurrently with ripgrep's walker and line searcher.
     pub fn search(&self, query: &str, limit: usize) -> Result<Vec<String>, String> {
         if query.trim().is_empty() {
             return Err("query is required".into());
@@ -91,29 +100,54 @@ impl Workspace {
         let matcher = matcher_builder
             .build(query)
             .map_err(|error| format!("cannot build search matcher: {error}"))?;
-        let mut searcher = SearcherBuilder::new().line_number(true).build();
-        let mut matches = Vec::new();
+        let matcher = Arc::new(matcher);
+        let root = self.root.clone();
+        let hits = Arc::new(Mutex::new(BTreeSet::<SearchHit>::new()));
+        let worker_factory = {
+            let matcher = Arc::clone(&matcher);
+            let root = root.clone();
+            let hits = Arc::clone(&hits);
+            move || {
+                let matcher = Arc::clone(&matcher);
+                let root = root.clone();
+                let hits = Arc::clone(&hits);
+                let mut searcher = SearcherBuilder::new().line_number(true).build();
+                move |path: &Path| {
+                    if is_sensitive_path(path) {
+                        return;
+                    }
+                    let relative = path.strip_prefix(&root).unwrap_or(path);
+                    let display = display_path(relative);
+                    let hits = Arc::clone(&hits);
+                    let sink = UTF8(move |line_number, line: &str| {
+                        let hit = SearchHit {
+                            path: display.clone(),
+                            line_number,
+                            snippet: truncate_utf8(line.trim_end(), MAX_MATCH_SNIPPET_BYTES)
+                                .to_owned(),
+                        };
+                        if let Ok(mut hits) = hits.lock() {
+                            hits.insert(hit);
+                            if hits.len() > limit {
+                                hits.pop_last();
+                            }
+                        }
+                        Ok(true)
+                    });
+                    // A single unreadable, binary, or changing file does not abort a search.
+                    let _ = searcher.search_path(matcher.as_ref(), path, sink);
+                }
+            }
+        };
+        workspace_fs::visit_parallel(&self.root, worker_factory);
 
-        for path in workspace_fs::text_files(&self.root, None) {
-            if is_sensitive_path(&path) {
-                continue;
-            }
-            let relative = path.strip_prefix(&self.root).unwrap_or(&path);
-            let display = display_path(relative);
-            let sink = UTF8(|line_number, line: &str| {
-                matches.push(format!(
-                    "{display}:{line_number}:{}",
-                    truncate_utf8(line.trim_end(), MAX_MATCH_SNIPPET_BYTES)
-                ));
-                Ok(matches.len() < limit)
-            });
-            // A single unreadable, binary, or changing file does not abort a workspace search.
-            let _ = searcher.search_path(&matcher, &path, sink);
-            if matches.len() >= limit {
-                break;
-            }
-        }
-        Ok(matches)
+        let hits = hits
+            .lock()
+            .map_err(|_| "search result collection was interrupted".to_owned())?;
+        Ok(hits
+            .iter()
+            .map(|hit| format!("{}:{}:{}", hit.path, hit.line_number, hit.snippet))
+            .collect())
     }
 
     fn scoped_path(&self, input: &str) -> Result<PathBuf, String> {

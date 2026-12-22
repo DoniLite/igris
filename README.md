@@ -36,7 +36,7 @@ The MCP tools are:
 - `igris_workspace_search`: search literal text and return matching line snippets.
 - `igris_file_read`: read a bounded line window from a text file, including files larger than 1 MB.
 
-Traversal honors `.gitignore`, `.ignore`, global Git exclusions, and Igris's generated and secret-like path exclusions. It does not follow symbolic links. Search uses ripgrep's file walker and line searcher; it streams large files rather than loading each file into memory. File reads accept `start_line` and `line_count` and cap each response by lines and bytes.
+Traversal honors `.gitignore`, `.ignore`, global Git exclusions, and Igris's generated and secret-like path exclusions. It does not follow symbolic links. Search uses ripgrep's parallel file walker and line searcher; it streams large files rather than loading each file into memory. File reads accept `start_line` and `line_count` and cap each response by lines and bytes.
 
 ## Architecture and status
 
