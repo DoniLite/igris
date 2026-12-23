@@ -107,15 +107,16 @@ pub(crate) fn run(command: &str, args: &[String]) -> Result<(), String> {
             let expires = option_value(args, "--expires")
                 .map(|spec| expiry_seconds(&spec, unix_now()).map(clock::format_utc))
                 .transpose()?;
-            node::grant(
+            let ends = node::grant(
                 &registry_path,
                 &peer,
                 &organization,
                 &capabilities,
                 expires.as_deref(),
+                &clock::now(),
             )?;
-            let until = expires
-                .map(|expires| format!(" until {expires}"))
+            let until = ends
+                .map(|ends| format!(" (the grant ends {ends})"))
                 .unwrap_or_default();
             println!(
                 "granted {} to {peer} for {organization}{until}",

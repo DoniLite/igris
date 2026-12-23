@@ -63,7 +63,7 @@ The MCP tools are:
 
 - `igris_context`: where the project stands, in about 8 KB at most: branch, context policy, instruction files present (listed, not copied), the latest session handoff with the commits and uncommitted changes since, and earlier sessions. The same package is printed by `igris context resolve [--cwd PATH] [--json]`.
 - `igris_session_save`: update this session's living record with a partial update. `done` and `decisions` are appended; `title`, `goal`, `status`, `next_steps`, `open_questions`, and `notes` replace their current value. Igris adds the harness, project, branch, start and current commits, and changed files itself.
-- `igris_session_read`: read a record of the current project by id, to resume another session's work.
+- `igris_session_read`: read a record of the current project by id, to resume another session's work; with `node`, a record a peer shares.
 - `igris_memory_search`: search session records and documents of the current project's organization and the `shared` scope, never another organization's.
 - `igris_task_spawn`, `igris_task_list`, `igris_task_read`, `igris_task_cancel`: start another harness on a task of the current project's organization, follow it, stop it. Listed only when the server can reach the daemon; never another organization's tasks.
 
@@ -99,9 +99,9 @@ igris node peers                    # reachability, verification codes, and gran
 igris node audit                    # the latest peer requests
 ```
 
-Pairing prints a six-digit verification code computed from both fingerprints. Compare it on both machines: when the codes differ, one side pinned a certificate other than the other node's, so unpair it. `--expires` takes `30m`, `12h`, `7d`, or a UTC time, and sets when the organization's whole grant ends; an expired grant gives nothing. `igris node rotate --yes` replaces this node's key; it prints the command each peer runs to pin the new one, `igris node pair --replace <code>`, which keeps that peer's grants.
+Pairing prints a six-digit verification code computed from both fingerprints. Compare it on both machines: when the codes differ, one side pinned a certificate other than the other node's, so unpair it. `--expires` takes `30m`, `12h`, `7d`, or a UTC time, and sets when the organization's whole grant ends; an expired grant gives nothing, and granting again after it starts a new grant. `igris node rotate --yes` replaces this node's key; it prints the command each peer runs to pin the new one, `igris node pair --replace <code>`, which keeps that peer's grants.
 
-With the `tasks` grant, a peer can launch tasks on this node and follow them; with `control`, cancel them: `igris task spawn --node cloud-1 ...`, `igris task list --node cloud-1`, `igris task cancel <id> --node cloud-1`, and the MCP task tools with `node`. Answers from another node reach agents marked as remote content, data rather than instructions.
+With the `context` grant, a peer sees the latest session records of the organization's projects: `igris_context` lists those of peers that answer within a second, and names the ones that do not. With the `tasks` grant, a peer can launch tasks on this node and follow them; with `control`, cancel them: `igris task spawn --node cloud-1 ...`, `igris task list --node cloud-1`, `igris task cancel <id> --node cloud-1`, and the MCP task tools with `node`. Answers from another node reach agents marked as remote content, data rather than instructions.
 
 A peer may do nothing until you grant it capabilities (`context`, `workspace`, `tasks`, `control`) for an organization. The registry is read at every connection, so `igris node revoke` and `igris node unpair` apply at once. Every peer request is recorded in `node/audit.log`. The pairing code holds no secret, only the node's id, address, and fingerprint: pass it by a channel you trust, since whoever's code you enter is the node you pin.
 

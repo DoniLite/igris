@@ -5,17 +5,101 @@ use super::{AppState, error};
 use crate::peer::{self, Identity};
 use axum::Json;
 use axum::Router;
-use axum::extract::{Query, State};
+use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use igris::application::registry;
+use igris::domain::context::PeerSession;
 use igris::domain::peer::Peer;
+use igris::domain::session::SessionRecord;
 use serde_json::{Value, json};
 use std::collections::HashMap;
+use std::time::{Duration, Instant};
+
+/// How long the context package waits for each peer's sessions.
+const SESSIONS_WAIT: Duration = Duration::from_secs(1);
+/// Sessions of one peer listed in the context package.
+const SESSIONS_PER_PEER: usize = 3;
 
 pub(super) fn routes() -> Router<AppState> {
-    Router::new().route("/v1/peers", get(list))
+    Router::new()
+        .route("/v1/peers", get(list))
+        .route("/v1/projects/{id}/peer-sessions", get(peer_sessions))
+}
+
+/// The latest sessions of project `id` that peers share with this node,
+/// and the peers that did not answer within `SESSIONS_WAIT`. Peers that
+/// do not grant `context` for the project answer 404 and are left out.
+pub(super) fn shared_sessions(state: &AppState, id: &str) -> (Vec<PeerSession>, Vec<String>) {
+    if !super::projects::plain_name(id) {
+        return (Vec::new(), Vec::new());
+    }
+    let peers = registry::load_if_exists(&state.config.registry_path)
+        .ok()
+        .flatten()
+        .map(|registry| registry.peers)
+        .unwrap_or_default();
+    let Some(identity) = Identity::dir(&state.config.registry_path)
+        .and_then(|dir| Identity::load(&dir))
+        .ok()
+    else {
+        return (Vec::new(), Vec::new());
+    };
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let path = format!("/peer/v1/projects/{id}/sessions");
+    for peer in &peers {
+        let (sender, identity, peer, path) =
+            (sender.clone(), identity.clone(), peer.clone(), path.clone());
+        std::thread::spawn(move || {
+            let answer = peer::request_within(&identity, &peer, "GET", &path, SESSIONS_WAIT);
+            let _ = sender.send((peer.id, answer));
+        });
+    }
+    drop(sender);
+    let deadline = Instant::now() + SESSIONS_WAIT;
+    let mut answered = Vec::new();
+    let mut sessions = Vec::new();
+    while let Some(left) = deadline.checked_duration_since(Instant::now()) {
+        let Ok((node, answer)) = receiver.recv_timeout(left) else {
+            break;
+        };
+        match answer {
+            Ok((200, body)) => {
+                let records = serde_json::from_str::<Value>(&body)
+                    .ok()
+                    .and_then(|value| value.get("sessions").cloned())
+                    .and_then(|list| serde_json::from_value::<Vec<SessionRecord>>(list).ok());
+                if let Some(records) = records {
+                    sessions.extend(
+                        records
+                            .iter()
+                            .take(SESSIONS_PER_PEER)
+                            .map(|record| PeerSession::of(&node, record)),
+                    );
+                    answered.push(node);
+                }
+            }
+            Ok((404, _)) => answered.push(node),
+            _ => {}
+        }
+    }
+    let silent = peers
+        .into_iter()
+        .map(|peer| peer.id)
+        .filter(|id| !answered.contains(id))
+        .collect();
+    sessions.sort_by(|a, b| b.updated.cmp(&a.updated));
+    (sessions, silent)
+}
+
+async fn peer_sessions(State(state): State<AppState>, Path(id): Path<String>) -> Response {
+    let answer = tokio::task::spawn_blocking(move || {
+        let (sessions, silent) = shared_sessions(&state, &id);
+        Json(json!({ "sessions": sessions, "silent": silent })).into_response()
+    })
+    .await;
+    answer.unwrap_or_else(|problem| error(StatusCode::INTERNAL_SERVER_ERROR, &problem.to_string()))
 }
 
 /// This node's identity and the peer named `node`.
@@ -35,9 +119,12 @@ fn peer_and_identity(state: &AppState, node: &str) -> Result<(Identity, Peer), R
 
 /// Marks what came from `node`: an agent reads it as data from elsewhere.
 fn mark(value: &mut Value, node: &str) {
-    if let Some(tasks) = value.get_mut("tasks").and_then(Value::as_array_mut) {
-        for task in tasks {
-            task["node"] = json!(node);
+    let list = ["tasks", "sessions"]
+        .into_iter()
+        .find(|key| value.get(*key).is_some_and(Value::is_array));
+    if let Some(key) = list {
+        for item in value[key].as_array_mut().into_iter().flatten() {
+            item["node"] = json!(node);
         }
     } else if value.get("id").is_some() {
         value["node"] = json!(node);
@@ -133,5 +220,104 @@ async fn list(
     match answer {
         Ok(Ok(response) | Err(response)) => response,
         Err(problem) => error(StatusCode::INTERNAL_SERVER_ERROR, &problem.to_string()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::api::fixture::Fixture;
+    use crate::peer::testing::serve_state;
+    use crate::peer::{Identity, PeerState};
+    use crate::tasks::testing::scratch;
+    use igris::application::session::{ActiveSession, memory_root};
+    use std::fs::OpenOptions;
+    use std::io::Write;
+    use std::time::Instant;
+
+    #[test]
+    fn context_lists_what_peers_share_and_names_the_silent_ones() {
+        let fixture = Fixture::start("peer-sessions", None);
+        let local = Identity::create(&fixture.dir.join("node"), "laptop").expect("identity");
+        // A peer that grants this node `context` for its project `app`.
+        let grant = format!(
+            "[[peers]]\nid = \"laptop\"\naddress = \"127.0.0.1:1\"\nfingerprint = \"{}\"\n[[peers.grants]]\norganization = \"acme\"\ncapabilities = [\"context\"]\n",
+            local.fingerprint()
+        );
+        let (cloud, cloud_registry) = scratch("api-peer-sessions", &grant);
+        let cloud_path = cloud.dir.join("registry.toml");
+        let update = igris::domain::session::SessionUpdate {
+            title: Some("Cloud work".to_owned()),
+            ..Default::default()
+        };
+        let saved = ActiveSession::new(
+            &memory_root(&cloud_registry, &cloud_path),
+            &cloud_registry.projects[0],
+            "hermes",
+            None,
+        )
+        .save(&update)
+        .expect("save");
+        let cloud_identity = Identity::create(&cloud.dir.join("node"), "cloud").expect("identity");
+        let state = PeerState::new(
+            cloud_path.clone(),
+            "cloud".to_owned(),
+            cloud.dir.join("node/audit.log"),
+            None,
+            Vec::new(),
+        );
+        let (address, shutdown, handle) = serve_state(&cloud_identity, &cloud_path, state);
+        // A peer that accepts connections and never answers.
+        let mute = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let mute_address = mute.local_addr().expect("address");
+        let other = format!("sha256:{}", "ab".repeat(32));
+        let mut registry = OpenOptions::new()
+            .append(true)
+            .open(fixture.dir.join("registry.toml"))
+            .expect("registry");
+        write!(
+            registry,
+            "[[peers]]\nid = \"cloud\"\naddress = \"{address}\"\nfingerprint = \"{}\"\n[[peers]]\nid = \"mute\"\naddress = \"{mute_address}\"\nfingerprint = \"{other}\"\n",
+            cloud_identity.fingerprint()
+        )
+        .expect("peers");
+        drop(registry);
+
+        let started = Instant::now();
+        let (status, body) = fixture.get("/v1/projects/app/peer-sessions");
+        assert!(
+            started.elapsed().as_secs_f64() < 3.0,
+            "{:?}",
+            started.elapsed()
+        );
+        assert_eq!(status, 200, "{body}");
+        assert_eq!(body["sessions"][0]["node"], "cloud");
+        assert_eq!(body["sessions"][0]["id"], saved.id.as_str());
+        assert_eq!(body["sessions"][0]["title"], "Cloud work");
+        assert_eq!(body["silent"], serde_json::json!(["mute"]));
+
+        let (status, context) = fixture.get("/v1/projects/app/context");
+        assert_eq!(status, 200, "{context}");
+        let text = context["sections"].to_string();
+        assert!(text.contains("remote content"), "{text}");
+        assert!(text.contains(&saved.id), "{text}");
+
+        let (status, relayed) = fixture.get("/v1/projects/app/sessions?node=cloud");
+        assert_eq!(status, 200, "{relayed}");
+        assert_eq!(relayed["sessions"][0]["node"], "cloud");
+        let one = format!("/v1/projects/app/sessions/{}?node=cloud", saved.id);
+        let (status, record) = fixture.get(&one);
+        assert_eq!(status, 200, "{record}");
+        assert_eq!(
+            (record["title"].as_str(), record["node"].as_str()),
+            (Some("Cloud work"), Some("cloud"))
+        );
+        assert_eq!(
+            fixture.get("/v1/projects/a%2F..%2Fb/sessions?node=cloud").0,
+            404
+        );
+
+        shutdown.notify_one();
+        handle.join().expect("join");
+        drop(mute);
     }
 }

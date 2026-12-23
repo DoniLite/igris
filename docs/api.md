@@ -26,8 +26,9 @@ When `[node] listen` is set, the daemon also serves `/peer/v1` on that address t
 - `POST /peer/v1/tasks`: launches a task here, like `POST /v1/tasks`. Needs the `tasks` grant for the project's organization; `created_by` becomes `peer:<id>`.
 - `GET /peer/v1/tasks?organization=`, `GET /peer/v1/tasks/{id}?organization=`: tasks of the organizations the caller holds `tasks` for.
 - `DELETE /peer/v1/tasks/{id}?organization=&by=`: needs `control` as well (`403` without it). A protected task stays pending; no peer can confirm.
+- `GET /peer/v1/projects/{id}/sessions`, `GET /peer/v1/projects/{id}/sessions/{session}`: the project's five latest session records, or one record. Needs the `context` grant for the project's organization.
 
-Without the `tasks` grant for an organization, its projects and tasks answer `404`: a peer learns nothing of what it may not use. Bodies are limited to 256 KB, each peer to 120 requests a minute (`429` beyond), and a connection to two minutes.
+Without the grant an endpoint needs for an organization, its projects, sessions, and tasks answer `404`: a peer learns nothing of what it may not use. Bodies are limited to 256 KB, each peer to 120 requests a minute (`429` beyond), and a connection to two minutes.
 
 ## Endpoints
 
@@ -45,7 +46,11 @@ The registered projects: `{"projects": [{"id", "organization", "remote", "revisi
 
 ### `GET /v1/projects/{id}/context`
 
-The context package of the project, resolved from its root: `{"project", "organization", "sections": [{"title", "lines", "omitted"}]}`. It is the output of `igris context resolve --json` run in the project root. `404` for an unknown project.
+The context package of the project, resolved from its root: `{"project", "organization", "sections": [{"title", "lines", "omitted"}]}`. It is the output of `igris context resolve --json` run in the project root, plus a section with the sessions peers share (below). `404` for an unknown project.
+
+### `GET /v1/projects/{id}/peer-sessions`
+
+The latest session records of project `id` that peers granting `context` share with this node, asked of every peer in parallel with a one-second limit: `{"sessions": [{"node", "id", "updated", "harness", "title", "status"}], "silent": [peer id]}`, at most three per peer, newest first. `silent` names the peers that did not answer in time or failed; peers that answer `404` (no grant, or no such project) are left out.
 
 ### `GET /v1/projects/{id}/sessions`
 
@@ -54,6 +59,8 @@ The project's session records, most recently updated first: `{"sessions": [recor
 ### `GET /v1/projects/{id}/sessions/{session}`
 
 One record, or `404`.
+
+With `node=<peer id>`, both session endpoints are relayed to that peer's API; the records are the peer's, each marked with `"node"`.
 
 ### `POST /v1/decide`
 

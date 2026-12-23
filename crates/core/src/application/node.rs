@@ -56,14 +56,18 @@ pub fn add_peer(registry_path: &Path, peer: &Peer, replace: bool) -> Result<(), 
 }
 
 /// Adds `capabilities` for `organization` to a peer's grants.
-/// `expires`, when given, replaces when the organization's grant ends.
+/// `expires`, when given, replaces when the organization's grant ends;
+/// otherwise an active grant keeps its end. A grant expired at `now` is
+/// replaced whole. Returns when the grant now ends, if it does.
 pub fn grant(
     registry_path: &Path,
     peer_id: &str,
     organization: &str,
     capabilities: &[Capability],
     expires: Option<&str>,
-) -> Result<(), String> {
+    now: &str,
+) -> Result<Option<String>, String> {
+    let mut ends = expires.map(str::to_owned);
     registry_file::update(registry_path, |document| {
         let peer = peer_table(document, peer_id)?;
         let grants = grants(peer)?;
@@ -71,11 +75,23 @@ pub fn grant(
             .iter_mut()
             .find(|grant| grant.get("organization").and_then(Item::as_str) == Some(organization))
         {
-            let mut current = capabilities_of(grant);
+            let previous = grant
+                .get("expires")
+                .and_then(Item::as_str)
+                .map(str::to_owned);
+            let expired = previous.as_deref().is_some_and(|previous| previous <= now);
+            let mut current = if expired {
+                grant.remove("expires");
+                Vec::new()
+            } else {
+                capabilities_of(grant)
+            };
             current.extend_from_slice(capabilities);
             grant["capabilities"] = capability_array(current);
-            if let Some(expires) = expires {
-                grant["expires"] = value(expires);
+            match expires {
+                Some(expires) => grant["expires"] = value(expires),
+                None if !expired => ends = previous,
+                None => {}
             }
             return Ok(());
         }
@@ -87,7 +103,8 @@ pub fn grant(
         }
         grants.push(grant);
         Ok(())
-    })
+    })?;
+    Ok(ends)
 }
 
 /// Takes capabilities back: all of them for every organization when
@@ -239,6 +256,7 @@ mod tests {
             "Gurren",
             &[Capability::Tasks, Capability::Context],
             None,
+            "2026-01-01T00:00:00Z",
         )
         .expect("grant");
         grant(
@@ -247,6 +265,7 @@ mod tests {
             "Gurren",
             &[Capability::Control],
             None,
+            "2026-01-01T00:00:00Z",
         )
         .expect("grant");
         let text = fs::read_to_string(fixture.path()).expect("read");
@@ -267,13 +286,22 @@ mod tests {
     fn revoking_takes_back_capabilities_then_organizations() {
         let fixture = Fixture::new("revoke");
         add_peer(&fixture.path(), &cloud(), false).expect("pair");
-        grant(&fixture.path(), "cloud-1", "Gurren", &Capability::ALL, None).expect("grant");
+        grant(
+            &fixture.path(),
+            "cloud-1",
+            "Gurren",
+            &Capability::ALL,
+            None,
+            "2026-01-01T00:00:00Z",
+        )
+        .expect("grant");
         grant(
             &fixture.path(),
             "cloud-1",
             "OBAAS",
             &[Capability::Context],
             None,
+            "2026-01-01T00:00:00Z",
         )
         .expect("grant");
         revoke(
@@ -333,6 +361,7 @@ mod tests {
             "Gurren",
             &[Capability::Tasks],
             Some("2027-01-01T00:00:00Z"),
+            "2026-01-01T00:00:00Z",
         )
         .expect("grant");
         let mut rotated = cloud();
@@ -347,6 +376,53 @@ mod tests {
         );
         assert!(peer.allows("Gurren", Capability::Tasks, "2026-12-31T00:00:00Z"));
         assert!(!peer.allows("Gurren", Capability::Tasks, "2027-01-02T00:00:00Z"));
+    }
+
+    #[test]
+    fn granting_again_after_expiry_starts_a_fresh_grant() {
+        let fixture = Fixture::new("regrant");
+        add_peer(&fixture.path(), &cloud(), false).expect("pair");
+        let first = grant(
+            &fixture.path(),
+            "cloud-1",
+            "Gurren",
+            &[Capability::Tasks],
+            Some("2026-06-01T00:00:00Z"),
+            "2026-01-01T00:00:00Z",
+        );
+        assert_eq!(first, Ok(Some("2026-06-01T00:00:00Z".to_owned())));
+        let widened = grant(
+            &fixture.path(),
+            "cloud-1",
+            "Gurren",
+            &[Capability::Control],
+            None,
+            "2026-02-01T00:00:00Z",
+        );
+        assert_eq!(
+            widened,
+            Ok(Some("2026-06-01T00:00:00Z".to_owned())),
+            "an active grant keeps its end"
+        );
+        let fresh = grant(
+            &fixture.path(),
+            "cloud-1",
+            "Gurren",
+            &[Capability::Context],
+            None,
+            "2026-07-01T00:00:00Z",
+        );
+        assert_eq!(fresh, Ok(None));
+        let peer = registry::load(&fixture.path())
+            .expect("valid")
+            .peer("cloud-1")
+            .cloned()
+            .expect("peer");
+        assert!(peer.allows("Gurren", Capability::Context, "2030-01-01T00:00:00Z"));
+        assert!(
+            !peer.allows("Gurren", Capability::Tasks, "2026-07-01T00:00:00Z"),
+            "expired capabilities are not revived"
+        );
     }
 
     #[test]

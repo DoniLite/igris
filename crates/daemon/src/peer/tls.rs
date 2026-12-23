@@ -175,6 +175,37 @@ pub fn request(
     path: &str,
     body: Option<&str>,
 ) -> Result<(u16, String), String> {
+    exchange(
+        identity,
+        peer,
+        method,
+        path,
+        body,
+        Duration::from_secs(5),
+        Duration::from_secs(30),
+    )
+}
+
+/// `request` where connecting, and each read or write, stops after `limit`.
+pub fn request_within(
+    identity: &Identity,
+    peer: &Peer,
+    method: &str,
+    path: &str,
+    limit: Duration,
+) -> Result<(u16, String), String> {
+    exchange(identity, peer, method, path, None, limit, limit)
+}
+
+fn exchange(
+    identity: &Identity,
+    peer: &Peer,
+    method: &str,
+    path: &str,
+    body: Option<&str>,
+    connect: Duration,
+    io: Duration,
+) -> Result<(u16, String), String> {
     let config = client_config(identity, &peer.fingerprint)?;
     let name = ServerName::try_from("peer.igris")
         .map_err(|error| error.to_string())?
@@ -187,9 +218,9 @@ pub fn request(
             peer.id, peer.address
         )
     })?;
-    let tcp = TcpStream::connect_timeout(&address, Duration::from_secs(5))
+    let tcp = TcpStream::connect_timeout(&address, connect)
         .map_err(|error| format!("cannot reach peer {} at {}: {error}", peer.id, peer.address))?;
-    let timeout = Some(Duration::from_secs(30));
+    let timeout = Some(io);
     tcp.set_read_timeout(timeout)
         .map_err(|error| error.to_string())?;
     tcp.set_write_timeout(timeout)

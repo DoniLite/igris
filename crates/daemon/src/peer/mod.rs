@@ -4,11 +4,14 @@
 //! do then depends on that peer's grants.
 
 mod identity;
+mod sessions;
 mod tasks;
+#[cfg(test)]
+pub(crate) mod testing;
 mod tls;
 
 pub use identity::{Identity, fingerprint, verification_code};
-pub use tls::{request, server_config};
+pub use tls::{request, request_within, server_config};
 
 use axum::extract::{Request, State};
 use axum::http::StatusCode;
@@ -93,6 +96,7 @@ pub(crate) fn router(state: PeerState) -> Router {
     Router::new()
         .route("/peer/v1/health", get(health))
         .merge(tasks::routes())
+        .merge(sessions::routes())
         .layer(axum::extract::DefaultBodyLimit::max(BODY_LIMIT))
         .fallback(|| async { error(StatusCode::NOT_FOUND, "no such endpoint") })
         .layer(middleware::from_fn_with_state(state.clone(), admit))
@@ -249,6 +253,7 @@ pub(crate) async fn serve(
 
 #[cfg(test)]
 mod tests {
+    use super::testing::{Serving, serve_state};
     use super::*;
     use igris::domain::peer::Grant;
 
@@ -323,32 +328,6 @@ mod tests {
             Vec::new(),
         );
         serve_state(&server.identity, &registry_path, state)
-    }
-
-    type Serving = (
-        String,
-        Arc<tokio::sync::Notify>,
-        std::thread::JoinHandle<()>,
-    );
-
-    fn serve_state(identity: &Identity, registry_path: &Path, state: PeerState) -> Serving {
-        let tls = server_config(identity, registry_path).expect("tls");
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
-        listener.set_nonblocking(true).expect("nonblocking");
-        let address = listener.local_addr().expect("address").to_string();
-        let shutdown = Arc::new(tokio::sync::Notify::new());
-        let stop = shutdown.clone();
-        let handle = std::thread::spawn(move || {
-            let runtime = tokio::runtime::Builder::new_multi_thread()
-                .enable_all()
-                .build()
-                .expect("runtime");
-            runtime.block_on(async move {
-                let listener = tokio::net::TcpListener::from_std(listener).expect("listener");
-                serve(listener, tls, router(state), stop).await;
-            });
-        });
-        (address, shutdown, handle)
     }
 
     #[test]
@@ -480,6 +459,63 @@ mod tests {
         let (status, body) =
             request(&client.identity, server, method, path, body).expect("request");
         (status, serde_json::from_str(&body).expect("json"))
+    }
+
+    /// Saves a session record of project `app` on `scratch`'s node.
+    fn save_session(scratch: &crate::tasks::testing::Scratch, title: &str) -> String {
+        use igris::application::session::{ActiveSession, memory_root};
+        let path = scratch.dir.join("registry.toml");
+        let registry = registry::load(&path).expect("registry");
+        let root = memory_root(&registry, &path);
+        let update = igris::domain::session::SessionUpdate {
+            title: Some(title.to_owned()),
+            ..Default::default()
+        };
+        ActiveSession::new(&root, &registry.projects[0], "codex", None)
+            .save(&update)
+            .expect("save")
+            .id
+    }
+
+    #[test]
+    fn a_peer_with_context_reads_session_records_and_one_without_sees_nothing() {
+        let client = Node::new("client-s");
+        for (capabilities, granted) in [("\"context\"", true), ("\"tasks\"", false)] {
+            let name = format!("peer-sessions-{granted}");
+            let (scratch, identity, (address, shutdown, handle)) =
+                task_node(&name, &client, capabilities);
+            let id = save_session(&scratch, "Shared work");
+            let server = Peer {
+                id: "server".to_owned(),
+                address,
+                fingerprint: identity.fingerprint(),
+                grants: Vec::new(),
+            };
+            let (status, listed) = call(
+                &client,
+                &server,
+                "GET",
+                "/peer/v1/projects/app/sessions",
+                None,
+            );
+            let one = format!("/peer/v1/projects/app/sessions/{id}");
+            let (read_status, record) = call(&client, &server, "GET", &one, None);
+            if granted {
+                assert_eq!(status, 200, "{listed}");
+                assert_eq!(listed["sessions"][0]["id"], id.as_str());
+                assert_eq!(read_status, 200, "{record}");
+                assert_eq!(record["title"], "Shared work");
+                let missing = "/peer/v1/projects/app/sessions/nope";
+                assert_eq!(call(&client, &server, "GET", missing, None).0, 404);
+                let unknown = "/peer/v1/projects/other/sessions";
+                assert_eq!(call(&client, &server, "GET", unknown, None).0, 404);
+            } else {
+                assert_eq!(status, 404, "listed without a context grant: {listed}");
+                assert_eq!(read_status, 404, "read without a context grant: {record}");
+            }
+            shutdown.notify_one();
+            handle.join().expect("join");
+        }
     }
 
     const SPAWN: &str = r#"{"harness":"fake","project":"app","title":"Remote","instruction":"go"}"#;

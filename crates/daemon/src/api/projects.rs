@@ -1,13 +1,15 @@
 //! Registered projects, their context package, and their session records.
 
-use super::{Answer, AppState, Failure, blocking, find, load};
+use super::{Answer, AppState, Failure, blocking, find, load, peers};
 use axum::Json;
 use axum::Router;
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use igris::application::{context, session};
 use serde_json::json;
+use std::collections::HashMap;
 
 pub(super) fn routes() -> Router<AppState> {
     Router::new()
@@ -27,17 +29,20 @@ async fn projects(State(state): State<AppState>) -> Answer {
     .await
 }
 
-/// The package `igris context resolve --json` prints from the project root.
+/// The package `igris context resolve --json` prints from the project root,
+/// with the sessions peers share.
 async fn project_context(State(state): State<AppState>, Path(id): Path<String>) -> Answer {
     blocking(move || {
         let (registry, project) = find(&state, &id)?;
-        let package = context::resolve(&context::Inputs {
+        let mut package = context::resolve(&context::Inputs {
             memory_root: &session::memory_root(&registry, &state.config.registry_path),
             policies_dir: &state.config.policies_dir,
             project: &project,
             cwd: std::path::Path::new(&project.path),
             current_session: None,
         })?;
+        let (shared, silent) = peers::shared_sessions(&state, &project.id);
+        package.add_peers(&shared, &silent);
         Ok(Json(json!({
             "project": project.id,
             "organization": project.organization,
@@ -47,7 +52,23 @@ async fn project_context(State(state): State<AppState>, Path(id): Path<String>) 
     .await
 }
 
-async fn sessions(State(state): State<AppState>, Path(id): Path<String>) -> Answer {
+/// With `node`, the records the peer `node` shares instead.
+async fn sessions(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Query(params): Query<HashMap<String, String>>,
+) -> Response {
+    if let Some(node) = params.get("node") {
+        if !plain_name(&id) {
+            return Failure(StatusCode::NOT_FOUND, format!("no project `{id}`")).into_response();
+        }
+        let path = format!("/peer/v1/projects/{id}/sessions");
+        return peers::forward(state, node.clone(), "GET", path, None).await;
+    }
+    local_sessions(state, id).await.into_response()
+}
+
+async fn local_sessions(state: AppState, id: String) -> Answer {
     blocking(move || {
         let (registry, project) = find(&state, &id)?;
         let root = session::memory_root(&registry, &state.config.registry_path);
@@ -60,7 +81,20 @@ async fn sessions(State(state): State<AppState>, Path(id): Path<String>) -> Answ
 async fn one_session(
     State(state): State<AppState>,
     Path((id, session_id)): Path<(String, String)>,
-) -> Answer {
+    Query(params): Query<HashMap<String, String>>,
+) -> Response {
+    if let Some(node) = params.get("node") {
+        if !plain_name(&id) || !plain_name(&session_id) {
+            return Failure(StatusCode::NOT_FOUND, format!("no session `{session_id}`"))
+                .into_response();
+        }
+        let path = format!("/peer/v1/projects/{id}/sessions/{session_id}");
+        return peers::forward(state, node.clone(), "GET", path, None).await;
+    }
+    local_session(state, id, session_id).await.into_response()
+}
+
+async fn local_session(state: AppState, id: String, session_id: String) -> Answer {
     blocking(move || {
         let (registry, project) = find(&state, &id)?;
         let missing = || Failure(StatusCode::NOT_FOUND, format!("no session `{session_id}`"));
@@ -76,8 +110,8 @@ async fn one_session(
     .await
 }
 
-/// A name that cannot leave its folder.
-fn plain_name(name: &str) -> bool {
+/// A name that cannot leave its folder, nor a peer request's path.
+pub(super) fn plain_name(name: &str) -> bool {
     !name.is_empty()
         && !name.starts_with('.')
         && name
