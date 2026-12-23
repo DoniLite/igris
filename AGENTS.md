@@ -2,7 +2,7 @@
 
 Read [ARCHITECTURE.md](ARCHITECTURE.md) before changing module responsibilities.
 
-- Use English for code, comments, commit messages, and project documentation.
+- Use English for code, comments, commit messages, and project documentation. Write commit messages as Conventional Commits (`feat(daemon): ...`, `fix: ...`); lefthook checks them.
 - Route CLI and harness requests through application operations. Do not put capability logic in protocol adapters.
 - Keep dependency direction toward the core (`crates/core`, imported as `igris`); it must not depend on the CLI, protocol crates, the updater, or harness crates.
 - Name folders and imports short (`crates/daemon`, `harnesses/codex`); only published package names carry the `igris-` prefix.

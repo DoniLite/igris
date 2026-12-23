@@ -13,9 +13,23 @@ cargo check
 
 For a release build, run `cargo build --release`.
 
+### Git hooks
+
+The repository ships a [lefthook](https://lefthook.dev) configuration ([lefthook.yml](lefthook.yml)). Install lefthook (for example `mise use -g lefthook`, `npm install -g lefthook`, `brew install lefthook`, or `winget install evilmartians.lefthook`), then run once in the clone:
+
+```sh
+lefthook install
+```
+
+Before a commit it checks formatting; it checks the commit message; before a push it runs clippy and the tests, as CI does.
+
+## Commit messages
+
+Follow [Conventional Commits](https://www.conventionalcommits.org): `<type>(<scope>)?: <summary>`, with `feat`, `fix`, `docs`, `style`, `refactor`, `perf`, `test`, `build`, `ci`, `chore`, or `revert`, and `!` before the colon for a breaking change. Scopes are the short crate or folder names: `core`, `daemon`, `mcp`, `cli`, `hooks`, `codex`, and so on. Example: `feat(daemon): queue messages for tasks`.
+
 ## Change guidance
 
-- Use English for source code, comments, commit messages, and project documentation.
+- Use English for source code, comments, commit messages, and project documentation; write commit messages as Conventional Commits.
 - Read [ARCHITECTURE.md](ARCHITECTURE.md) before changing module responsibilities.
 - Route harness and CLI entry points through application operations.
 - Preserve project scoping and secret exclusions in workspace capabilities.

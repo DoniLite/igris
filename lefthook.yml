@@ -1,0 +1,21 @@
+# Git hooks for Igris contributors: https://lefthook.dev
+# Install lefthook, then run `lefthook install` once in the clone.
+
+pre-commit:
+  commands:
+    fmt:
+      glob: "*.rs"
+      run: cargo fmt --check
+
+commit-msg:
+  commands:
+    conventional:
+      run: sh scripts/commit-msg.sh {1}
+
+pre-push:
+  piped: true
+  commands:
+    1_clippy:
+      run: cargo clippy --locked --workspace --all-targets -- -D warnings
+    2_test:
+      run: cargo test --locked --workspace
