@@ -115,7 +115,7 @@ A repository can carry its own Igris files, read from the checkout so they follo
 .igris/
   project.toml        type = "project", schema = 1, id; optional organization, [organization_node], [context] shares
   AGENTS.md           rules for agents, shown with the project's instruction files, first and verbatim
-  policies/*.toml     deny and ask rules (the policy format); every path pattern is relative to the repository root, `**/x` included; an absolute pattern makes the file invalid
+  policies/*.toml     deny and ask rules (the policy format); every path pattern is relative to the repository root, `**/x` included; an absolute pattern, or one with a `..` segment, makes the file invalid
   documents/*.md      listed in the context package with their title
   references/*.toml   typed references (see sharing classes)
 ```

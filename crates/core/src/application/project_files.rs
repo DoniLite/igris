@@ -282,30 +282,42 @@ pub fn check(checkout: &Path) -> Result<Vec<Problem>, String> {
 /// others still apply.
 pub fn policies(checkout: &Path) -> Result<Vec<Policy>, String> {
     Ok(policy_rules(checkout, checkout)
+        .rules
         .iter()
         .filter_map(|rules| Policy::compile(rules).ok())
         .collect())
 }
 
-/// The valid policies of the project in `checkout`, their path patterns
-/// anchored at `root` (the checkout, or a task's worktree of it), for
-/// harnesses that translate rules into their own configuration.
-pub fn policy_rules(checkout: &Path, root: &Path) -> Vec<PolicyRules> {
-    let mut all = Vec::new();
+/// The policies a project carries, for harnesses that translate rules
+/// into their own configuration.
+#[derive(Debug, Default)]
+pub struct ProjectRules {
+    /// The valid ones, their path patterns anchored at the root asked for.
+    pub rules: Vec<PolicyRules>,
+    /// The files not applied, and why.
+    pub skipped: Vec<String>,
+}
+
+/// The policies of the project in `checkout`, their path patterns
+/// anchored at `root` (the checkout, or a task's worktree of it).
+pub fn policy_rules(checkout: &Path, root: &Path) -> ProjectRules {
+    let mut found = ProjectRules::default();
     for (path, file) in files(checkout) {
         if !(path.starts_with(&format!("{DIR}/policies/")) && path.ends_with(".toml")) {
             continue;
         }
         let Some(text) = regular(&file).then(|| read_file(&file)).flatten() else {
+            found.skipped.push(format!(
+                "`{path}` not applied: not a regular file, too large, or unreadable"
+            ));
             continue;
         };
-        if let Ok(rules) = anchored(root, &text)
-            && Policy::compile(&rules).is_ok()
-        {
-            all.push(rules);
+        match anchored(root, &text).and_then(|rules| Policy::compile(&rules).map(|_| rules)) {
+            Ok(rules) => found.rules.push(rules),
+            Err(error) => found.skipped.push(format!("`{path}` not applied: {error}")),
         }
     }
-    all
+    found
 }
 
 fn policy(checkout: &Path, text: &str) -> Result<Policy, String> {
@@ -321,6 +333,11 @@ fn anchored(root: &Path, text: &str) -> Result<PolicyRules, String> {
         if clean.starts_with('/') || clean.as_bytes().get(1) == Some(&b':') {
             return Err(format!(
                 "`{pattern}` is an absolute path: a project's policy covers only its repository, so write it relative to the root"
+            ));
+        }
+        if clean.split('/').any(|part| part == "..") {
+            return Err(format!(
+                "`{pattern}` leaves the repository: a project's policy covers only its repository"
             ));
         }
         // `**/x` too stays inside the repository.
@@ -665,9 +682,27 @@ mod tests {
             &dir.0.join(".igris/policies/broken.toml"),
             "schema_version = 1\n[paths]\ndeny = [\"/etc/**\"]\n",
         );
+        put(
+            &dir.0.join(".igris/policies/escape.toml"),
+            "schema_version = 1\n[paths]\ndeny = [\"src/../../other/**\"]\n",
+        );
         let worktree = dir.0.join("tasks/t-1/worktree");
-        let rules = policy_rules(&dir.0, &worktree);
+        let found = policy_rules(&dir.0, &worktree);
+        let rules = &found.rules;
         assert_eq!(rules.len(), 1, "only the valid file applies");
+        assert_eq!(found.skipped.len(), 2, "{:?}", found.skipped);
+        assert!(
+            found
+                .skipped
+                .iter()
+                .any(|skip| skip.contains("escape.toml"))
+                && found
+                    .skipped
+                    .iter()
+                    .any(|skip| skip.contains("broken.toml")),
+            "{:?}",
+            found.skipped
+        );
         let root = normalize(&worktree.display().to_string());
         assert_eq!(
             rules[0].paths.deny,

@@ -55,52 +55,111 @@ pub fn render(policies: &[PolicyRules]) -> Rendered {
 }
 
 /// An absolute file or folder, as Antigravity compares them: forward
-/// slashes, no drive letter.
+/// slashes, no drive letter, `.` and `..` resolved. A trailing `/**` is
+/// the folder itself, which covers what it holds; a bracketed single
+/// character (`[[]`, how Igris escapes a literal `[`) is that character.
 fn path_target(pattern: &str) -> Result<String, String> {
-    let path = pattern.replace('\\', "/");
-    let bytes = path.as_bytes();
-    let without_drive = if bytes.len() >= 3
-        && bytes[0].is_ascii_alphabetic()
-        && bytes[1] == b':'
-        && bytes[2] == b'/'
-    {
-        &path[2..]
-    } else if path.starts_with('/') {
-        path.as_str()
-    } else {
-        return Err(format!(
-            "path `{pattern}` matches at any depth; Antigravity rules take an absolute file or folder, so only Igris's hook covers it"
-        ));
+    let gap = |why: &str| {
+        Err(format!(
+            "path `{}` {why}; Antigravity rules take an absolute file or folder, so only Igris's hook covers it",
+            pattern.escape_debug()
+        ))
     };
-    let folder = without_drive.strip_suffix("/**").unwrap_or(without_drive);
-    if folder.is_empty() || folder.contains(['*', '?', '[', ']', '{', '}', '(', ')']) {
-        return Err(format!(
-            "path `{pattern}` is a pattern; Antigravity rules take an absolute file or folder, so only Igris's hook covers it"
-        ));
+    if pattern.chars().any(char::is_control) {
+        return gap("holds a control character");
     }
-    Ok(folder.trim_end_matches('/').to_owned())
+    let slashed = pattern.replace('\\', "/");
+    let slashed = slashed
+        .strip_prefix("//?/")
+        .or_else(|| slashed.strip_prefix("//./"))
+        .unwrap_or(&slashed);
+    let bytes = slashed.as_bytes();
+    let has_drive = bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':';
+    if !(has_drive && (bytes.len() == 2 || bytes[2] == b'/') || slashed.starts_with('/')) {
+        return gap("matches at any depth");
+    }
+    let normalized = igris::domain::path::normalize(slashed);
+    let without_drive = if has_drive {
+        &normalized[2..]
+    } else {
+        normalized.as_str()
+    };
+    let folder = if without_drive == "/**" {
+        ""
+    } else {
+        without_drive.strip_suffix("/**").unwrap_or(without_drive)
+    };
+    let mut literal = String::new();
+    let characters: Vec<char> = folder.chars().collect();
+    let mut index = 0;
+    while index < characters.len() {
+        let character = characters[index];
+        if character == '[' && characters.get(index + 2) == Some(&']') {
+            literal.push(characters[index + 1]);
+            index += 3;
+            continue;
+        }
+        if matches!(character, '*' | '?' | '[' | ']' | '{' | '}') {
+            return gap("is a pattern");
+        }
+        if matches!(character, '(' | ')') {
+            return gap("holds a parenthesis");
+        }
+        literal.push(character);
+        index += 1;
+    }
+    let literal = literal.trim_end_matches('/');
+    Ok(if literal.is_empty() {
+        "/".to_owned()
+    } else {
+        literal.to_owned()
+    })
 }
 
-/// A glob with `*` and `?` as a regex over the whole command line.
+/// A command pattern as a regex over the whole command line that matches
+/// where Igris's own check does: on any segment between `&`, `|`, `;`, and
+/// line breaks, after leading `NAME=value` assignments, with any run of
+/// whitespace for a space. `*` and `?` stay inside one segment; literal
+/// parentheses are written `\x28` and `\x29`, so the rule's own stay
+/// balanced.
 fn command_regex(pattern: &str) -> Result<String, String> {
-    if pattern.contains(['[', ']', '{', '}']) {
-        return Err(format!(
-            "command `{pattern}` uses wildcards beyond `*` and `?`, which Igris does not translate for Antigravity"
-        ));
+    let gap = |why: &str| {
+        Err(format!(
+            "command `{}` {why}, which Igris does not translate for Antigravity",
+            pattern.escape_debug()
+        ))
+    };
+    if pattern
+        .chars()
+        .any(|character| character.is_control() && character != '\t')
+    {
+        return gap("holds a control character");
     }
-    let mut regex = String::new();
-    for character in pattern.chars() {
+    let collapsed = pattern.split_whitespace().collect::<Vec<_>>().join(" ");
+    if collapsed.is_empty() {
+        return gap("is empty");
+    }
+    if collapsed.contains(['[', ']', '{', '}']) {
+        return gap("uses wildcards beyond `*` and `?`");
+    }
+    let mut body = String::new();
+    for character in collapsed.chars() {
         match character {
-            '*' => regex.push_str(".*"),
-            '?' => regex.push('.'),
-            '\\' | '.' | '+' | '(' | ')' | '|' | '^' | '$' => {
-                regex.push('\\');
-                regex.push(character);
+            ' ' => body.push_str(r"\s+"),
+            '*' => body.push_str(r"[^&|;\n]*"),
+            '?' => body.push_str(r"[^&|;\n]"),
+            '(' => body.push_str(r"\x28"),
+            ')' => body.push_str(r"\x29"),
+            '\\' | '.' | '+' | '|' | '^' | '$' => {
+                body.push('\\');
+                body.push(character);
             }
-            _ => regex.push(character),
+            _ => body.push(character),
         }
     }
-    Ok(regex)
+    Ok(format!(
+        r"(?s)^(?:.*[&|;\n])?\s*(?:[A-Za-z0-9_]+=\S*\s+)*{body}\s*(?:[&|;\n].*)?$"
+    ))
 }
 
 /// The `--settings` document for a task: the person's whole `permissions`
@@ -124,6 +183,9 @@ pub fn settings(policies: &[PolicyRules], user: Option<&str>) -> Result<Option<S
         Some(text) => {
             let value: Value = serde_json::from_str(text.trim_start_matches('\u{feff}'))
                 .map_err(|error| unreadable(error.to_string()))?;
+            if !value.is_object() {
+                return Err(unreadable("it is not a JSON object".to_owned()));
+            }
             match value.get("permissions") {
                 None | Some(Value::Null) => Map::new(),
                 Some(Value::Object(permissions)) => permissions.clone(),
@@ -172,7 +234,13 @@ pub fn task_policy(
     }
     let user = match std::fs::read_to_string(user_settings) {
         Ok(text) => Some(text),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        // A link whose target is gone is not "no settings".
+        Err(error)
+            if error.kind() == std::io::ErrorKind::NotFound
+                && user_settings.symlink_metadata().is_err() =>
+        {
+            None
+        }
         Err(error) => {
             return Err(format!(
                 "cannot read {}: {error}; Igris does not launch the task rather than drop your Antigravity permissions",
@@ -239,38 +307,115 @@ mod tests {
     }
 
     #[test]
-    fn patterns_antigravity_cannot_express_are_gaps() {
+    fn paths_are_normalized_as_antigravity_compares_them() {
         let rendered = render(&[rules(
-            &["**/.env*", "C:/Projects/*/secrets", "/a(b)/c", "notes.txt"],
-            &["deploy [a-z]*"],
+            &[
+                "C:/",
+                "C:/x/../Other/**",
+                "C://Projects//Keys/**/",
+                r"\\?\C:\Long\Path\**",
+                r"\\.\D:\Device\file",
+                "C:/a/[[]work[]]/data/**",
+            ],
+            &[],
             &[],
         )]);
-        assert!(rendered.deny.is_empty(), "{:?}", rendered.deny);
-        assert_eq!(rendered.gaps.len(), 5, "{:?}", rendered.gaps);
-        assert!(rendered.gaps[0].contains("**/.env*"));
+        let reads: Vec<&str> = rendered
+            .deny
+            .iter()
+            .filter_map(|rule| rule.strip_prefix("read_file("))
+            .collect();
+        assert_eq!(
+            reads,
+            [
+                "/)",
+                "/Other)",
+                "/Projects/Keys)",
+                "/Long/Path)",
+                "/Device/file)",
+                "/a/[work]/data)",
+            ]
+        );
+        assert!(rendered.gaps.is_empty(), "{:?}", rendered.gaps);
     }
 
     #[test]
-    fn command_patterns_become_whole_line_regex_rules() {
+    fn patterns_antigravity_cannot_express_are_gaps() {
+        let mut policy = rules(
+            &[
+                "**/.env*",
+                "C:/Projects/*/secrets",
+                "/a(b)/c",
+                "notes.txt",
+                "/a/b\nc",
+            ],
+            &["deploy [a-z]*", "", "  "],
+            &[],
+        );
+        policy.commands.deny.push("rm\u{0}x".to_owned());
+        let rendered = render(&[policy]);
+        assert!(rendered.deny.is_empty(), "{:?}", rendered.deny);
+        assert_eq!(rendered.gaps.len(), 9, "{:?}", rendered.gaps);
+        assert!(rendered.gaps[0].contains("**/.env*"));
+    }
+
+    /// The regex inside a rendered `command(regex:...)` rule.
+    fn regex_of(rule: &str) -> regex::Regex {
+        let inner = rule
+            .strip_prefix("command(regex:")
+            .and_then(|rest| rest.strip_suffix(')'))
+            .expect("a command regex rule");
+        regex::Regex::new(inner).expect("valid regex")
+    }
+
+    #[test]
+    fn command_rules_match_every_segment_as_igris_does() {
         let rendered = render(&[rules(
             &[],
-            &["rm -rf*", "npm.cmd run deploy"],
+            &["rm -rf*", "npm.cmd run (deploy)"],
             &["git push*", "terraform apply?"],
         )]);
-        assert_eq!(
-            rendered.deny,
-            [
-                "command(regex:rm -rf.*)",
-                r"command(regex:npm\.cmd run deploy)",
-            ]
-        );
-        assert_eq!(
-            rendered.ask,
-            [
-                "command(regex:git push.*)",
-                "command(regex:terraform apply.)"
-            ]
-        );
+        assert_eq!(rendered.deny.len(), 2);
+        // Parentheses stay balanced, so no literal one closes the rule early.
+        for rule in rendered.deny.iter().chain(&rendered.ask) {
+            let mut depth = 0i32;
+            for character in rule.chars() {
+                depth += match character {
+                    '(' => 1,
+                    ')' => -1,
+                    _ => 0,
+                };
+                assert!(depth >= 0, "{rule}");
+            }
+            assert_eq!(depth, 0, "{rule}");
+        }
+        let rm = regex_of(&rendered.deny[0]);
+        for denied in [
+            "rm -rf build",
+            "rm -rf",
+            "true && rm -rf build",
+            "echo ok; rm -rf build",
+            "FOO=1 BAR=x rm -rf build",
+            "rm   -rf\tbuild",
+            "echo start\nrm -rf build\necho done",
+            "  rm -rf build",
+            "rm -rf build | tee log",
+        ] {
+            assert!(rm.is_match(denied), "{denied:?} escaped {rm}");
+        }
+        for allowed in ["echo rm -rf", "trm -rf x", "rm -r x", "rm -f -r"] {
+            assert!(!rm.is_match(allowed), "{allowed:?} matched {rm}");
+        }
+        let deploy = regex_of(&rendered.deny[1]);
+        assert!(deploy.is_match("npm.cmd run (deploy)"));
+        assert!(!deploy.is_match("npmXcmd run (deploy)"));
+        let push = regex_of(&rendered.ask[0]);
+        assert!(push.is_match("cd repo && git push origin main"));
+        assert!(!push.is_match("git pull; echo push"));
+        let apply = regex_of(&rendered.ask[1]);
+        assert!(apply.is_match("terraform applyx"));
+        assert!(!apply.is_match("terraform apply"));
+        assert!(!apply.is_match("terraform apply;"), "? crossed a separator");
     }
 
     #[test]
@@ -283,20 +428,19 @@ mod tests {
 
     #[test]
     fn the_persons_permissions_come_first_and_igris_only_adds_deny_and_ask() {
-        let user = r#"{"theme": "dark", "permissions": {"allow": ["command(gh pr list)"], "deny": ["read_file(/home/me/.ssh)", "command(regex:rm -rf.*)"], "ask": [], "future": true}}"#;
-        let settings = settings(
-            &[rules(&["/srv/x"], &["rm -rf*"], &["git push*"])],
-            Some(user),
-        )
-        .expect("settings")
-        .expect("some rules");
+        let user = r#"{"theme": "dark", "permissions": {"allow": ["command(gh pr list)"], "deny": ["read_file(/home/me/.ssh)", "read_file(/srv/x)"], "ask": [], "future": true}}"#;
+        let policy = [rules(&["/srv/x"], &["rm -rf*"], &["git push*"])];
+        let ours = render(&policy);
+        let settings = settings(&policy, Some(user))
+            .expect("settings")
+            .expect("some rules");
         let value: Value = serde_json::from_str(&settings).expect("json");
         assert_eq!(
             value,
             json!({"permissions": {
                 "allow": ["command(gh pr list)"],
-                "deny": ["read_file(/home/me/.ssh)", "command(regex:rm -rf.*)", "read_file(/srv/x)", "write_file(/srv/x)"],
-                "ask": ["command(regex:git push.*)"],
+                "deny": ["read_file(/home/me/.ssh)", "read_file(/srv/x)", "write_file(/srv/x)", ours.deny[2]],
+                "ask": [ours.ask[0]],
                 "future": true,
             }})
         );
@@ -304,12 +448,13 @@ mod tests {
 
     #[test]
     fn without_a_settings_file_igris_passes_only_its_rules() {
-        let settings = settings(&[rules(&[], &["rm -rf*"], &[])], None)
+        let policy = [rules(&[], &["rm -rf*"], &[])];
+        let settings = settings(&policy, None)
             .expect("settings")
             .expect("some rules");
         assert_eq!(
             serde_json::from_str::<Value>(&settings).expect("json"),
-            json!({"permissions": {"deny": ["command(regex:rm -rf.*)"]}})
+            json!({"permissions": {"deny": render(&policy).deny}})
         );
     }
 
@@ -330,12 +475,28 @@ mod tests {
             r#"{"permissions": []}"#,
             r#"{"permissions": {"deny": "read_file(/x)"}}"#,
             r#"{"permissions": {"deny": [1]}}"#,
+            "[]",
+            "123",
+            "null",
         ] {
             let error = settings(&policy, Some(user)).expect_err(user);
             assert!(error.contains("settings.json"), "{error}");
         }
         // A byte order mark is not an error.
         assert!(settings(&policy, Some("\u{feff}{}")).is_ok());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_broken_link_for_the_persons_settings_stops_the_task() {
+        let dir = std::env::temp_dir().join(format!("igris-agy-link-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("dir");
+        let link = dir.join("settings.json");
+        std::os::unix::fs::symlink(dir.join("gone.json"), &link).expect("link");
+        let policy = [rules(&[], &["rm -rf*"], &[])];
+        assert!(task_policy(&policy, &dir, &link).is_err());
+        std::fs::remove_dir_all(&dir).expect("cleanup");
     }
 
     #[test]

@@ -108,7 +108,7 @@ fn policy_args(
 ) -> Result<task::TaskPolicy, String> {
     let home = std::env::var_os("USERPROFILE")
         .filter(|home| !home.is_empty())
-        .or_else(|| std::env::var_os("HOME"))
+        .or_else(|| std::env::var_os("HOME").filter(|home| !home.is_empty()))
         .ok_or("cannot find the home directory for Antigravity's settings.json")?;
     rules::task_policy(
         rules,

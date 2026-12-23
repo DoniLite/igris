@@ -91,21 +91,20 @@ pub fn give_secrets(
 }
 
 /// The policies that hold in a task of `project`: its organization's, and
-/// the project's own with their paths anchored at the task's worktree.
+/// the project's own with their paths anchored at the task's worktree;
+/// then the project's policy files not applied, and why.
 fn task_policies(
     policies_dir: &Path,
     project: &igris::domain::registry::Project,
     workdir: &Path,
-) -> Result<Vec<igris::domain::policy::PolicyRules>, String> {
+) -> Result<(Vec<igris::domain::policy::PolicyRules>, Vec<String>), String> {
     let mut rules: Vec<_> =
         igris::application::policy::load_rules(policies_dir, &project.organization)?
             .into_iter()
             .collect();
-    rules.extend(igris::application::project_files::policy_rules(
-        Path::new(&project.path),
-        workdir,
-    ));
-    Ok(rules)
+    let own = igris::application::project_files::policy_rules(Path::new(&project.path), workdir);
+    rules.extend(own.rules);
+    Ok((rules, own.skipped))
 }
 
 /// Checks a request against the registry and creates the task's worktree.
@@ -194,13 +193,21 @@ pub fn prepare(
             .file_stem()
             .map(|stem| stem.to_string_lossy().to_lowercase())
     };
+    // The same file under another name or through a link is the same
+    // harness.
+    let resolved = |program: &Path| fs::canonicalize(program).ok();
+    let this_program = resolved(&program);
     let built_in = executors
         .iter()
         .find(|known| known.harness == request.harness)
         .or_else(|| {
-            executors
-                .iter()
-                .find(|known| stem(&known.program) == stem(&executor.program))
+            executors.iter().find(|known| {
+                stem(&known.program) == stem(&executor.program)
+                    || this_program.is_some()
+                        && program::find_trusted(&known.program, &projects)
+                            .and_then(|found| resolved(&found))
+                            == this_program
+            })
         });
     if let Some(refused) = built_in.and_then(|built_in| {
         let mut given = executor.args.clone();
@@ -222,19 +229,19 @@ pub fn prepare(
     fs::create_dir_all(&dir)
         .map_err(|error| Refusal::Failed(format!("cannot create {}: {error}", dir.display())))?;
     let workdir = dir.join("worktree");
-    let mut extra = settings
-        .map(|settings| settings.args.clone())
-        .unwrap_or_default();
+    let mut extra = Vec::new();
     let mut policy_gaps = Vec::new();
     // A task runs outside the project's folder, where the harness's hooks
     // see no project: the policies go to the harness with the task.
     if let Some(policy_args) = built_in.and_then(|known| known.policy_args) {
         let given = task_policies(policies_dir, project, &workdir)
-            .and_then(|rules| policy_args(&rules, &dir));
+            .and_then(|(rules, skipped)| policy_args(&rules, &dir).map(|policy| (policy, skipped)));
         match given {
-            Ok(policy) => {
-                extra.extend(policy.args);
-                policy_gaps = policy.gaps;
+            Ok((policy, skipped)) => {
+                // Igris's first, so an owner's flag never takes them as its value.
+                extra = policy.args;
+                policy_gaps = skipped;
+                policy_gaps.extend(policy.gaps);
             }
             Err(message) => {
                 let _ = fs::remove_dir_all(&dir);
@@ -247,7 +254,15 @@ pub fn prepare(
     }
     let branch = format!("igris/task/{id}");
     let base = request.base.as_deref().unwrap_or("HEAD");
-    worktree::add(Path::new(&project.path), &workdir, &branch, base).map_err(Refusal::Failed)?;
+    extra.extend(
+        settings
+            .map(|settings| settings.args.clone())
+            .unwrap_or_default(),
+    );
+    if let Err(message) = worktree::add(Path::new(&project.path), &workdir, &branch, base) {
+        let _ = fs::remove_dir_all(&dir);
+        return Err(Refusal::Failed(message));
+    }
     Ok(Launch {
         task: Task {
             id,
@@ -442,6 +457,11 @@ mod tests {
             "schema_version = 1\n[paths]\ndeny = [\"data/**\"]\n",
         )
         .expect("project policy");
+        fs::write(
+            checkout.join(".igris/policies/broken.toml"),
+            "schema_version = [\n",
+        )
+        .expect("broken project policy");
         let mut built_in = fake(&scratch.dir, "echo", "echo", Output::Text);
         built_in.policy_args = Some(rules_as_args);
         let launch = prepare(
@@ -461,15 +481,18 @@ mod tests {
         assert_eq!(
             launch.extra,
             [
-                "--own".to_owned(),
+                // Igris's first, so an owner's flag never takes them as its value.
                 "--rules".to_owned(),
                 "/srv/other/**".to_owned(),
                 "rm -rf*".to_owned(),
                 anchored,
                 task_dir.display().to_string(),
+                "--own".to_owned(),
             ]
         );
-        assert_eq!(launch.policy_gaps, ["one rule it cannot take"]);
+        assert_eq!(launch.policy_gaps.len(), 2, "{:?}", launch.policy_gaps);
+        assert!(launch.policy_gaps[0].contains("broken.toml"));
+        assert_eq!(launch.policy_gaps[1], "one rule it cannot take");
 
         // A command the owner puts in its place still gets the policies.
         registry.executors.insert(
@@ -549,6 +572,73 @@ mod tests {
             ),
             Err(Refusal::Failed(_))
         ));
+    }
+
+    #[test]
+    fn a_task_whose_worktree_cannot_be_made_leaves_no_folder() {
+        let (scratch, registry) = scratch("worktree-fails", "");
+        let policies = scratch.dir.join("policies");
+        fs::create_dir_all(&policies).expect("policies");
+        fs::write(
+            policies.join("acme.toml"),
+            "schema_version = 1\n[paths]\ndeny = [\"/srv/x\"]\n",
+        )
+        .expect("policy");
+        let mut built_in = fake(&scratch.dir, "echo", "echo", Output::Text);
+        built_in.policy_args = Some(rules_as_args);
+        let tasks_dir = scratch.dir.join("tasks");
+        let mut unknown_base = request(None);
+        unknown_base.base = Some("no-such-ref".to_owned());
+        assert!(matches!(
+            prepare(
+                &registry,
+                &tasks_dir,
+                &policies,
+                &[built_in],
+                unknown_base,
+                16
+            ),
+            Err(Refusal::Failed(_))
+        ));
+        assert_eq!(
+            fs::read_dir(&tasks_dir).map(|dir| dir.count()).unwrap_or(0),
+            0,
+            "a task folder was left"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_to_a_built_in_program_is_that_built_in() {
+        let (scratch, mut registry) = scratch("linked-program", "");
+        let mut built_in = fake(&scratch.dir, "echo", "echo", Output::Text);
+        built_in.refused = vec!["--dangerously-skip-permissions".to_owned()];
+        let link = scratch.dir.join("renamed");
+        std::os::unix::fs::symlink(&built_in.program, &link).expect("link");
+        registry.executors.insert(
+            "mine".to_owned(),
+            igris::domain::registry::ExecutorConfig {
+                command: vec![
+                    link.display().to_string(),
+                    "--dangerously-skip-permissions".to_owned(),
+                ],
+                ..Default::default()
+            },
+        );
+        let mut renamed = request(None);
+        renamed.harness = "mine".to_owned();
+        let refused = prepare(
+            &registry,
+            &scratch.dir.join("tasks"),
+            &scratch.dir.join("policies"),
+            &[built_in],
+            renamed,
+            17,
+        );
+        assert!(
+            matches!(refused, Err(Refusal::Invalid(_))),
+            "a linked program bypassed the refusal"
+        );
     }
 
     #[test]
