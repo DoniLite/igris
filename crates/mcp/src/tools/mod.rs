@@ -2,6 +2,7 @@
 //! `tools/list` descriptions, and its tests.
 
 pub(crate) mod focus;
+pub(crate) mod ideas;
 pub(crate) mod memory;
 pub(crate) mod messages;
 pub(crate) mod sessions;
@@ -14,6 +15,7 @@ use serde_json::Value;
 pub(crate) fn all() -> Vec<Value> {
     let mut tools = sessions::tools();
     tools.extend(focus::tools());
+    tools.extend(ideas::tools());
     tools.extend(memory::tools());
     tools.extend(tasks::tools());
     tools.extend(messages::tools());

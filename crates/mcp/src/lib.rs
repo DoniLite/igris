@@ -25,6 +25,8 @@ const TOOLS: &[&str] = &[
     "igris_session_read",
     "igris_project_list",
     "igris_focus",
+    "igris_idea_add",
+    "igris_idea_list",
     "igris_memory_search",
     "igris_task_spawn",
     "igris_task_list",
@@ -248,6 +250,8 @@ impl Server {
             "igris_session_read" => self.read(&args)?,
             "igris_project_list" => self.project_list()?,
             "igris_focus" => self.focus(&args)?,
+            "igris_idea_add" => self.idea_add(&args)?,
+            "igris_idea_list" => self.idea_list(&args)?,
             "igris_memory_search" => self.search(&args)?,
             "igris_task_spawn" => self.task_spawn(&args)?,
             "igris_task_list" => self.task_list(&args)?,
@@ -388,6 +392,8 @@ mod tests {
             "igris_session_read",
             "igris_project_list",
             "igris_focus",
+            "igris_idea_add",
+            "igris_idea_list",
             "igris_memory_search",
         ];
         assert_eq!(tool_names(&mut server), session_tools);
