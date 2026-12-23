@@ -130,6 +130,16 @@ fn workspace_layers(
             continue;
         };
         let Some(file) = inside(root, &path) else {
+            // Left on the remote by a partial checkout: listed, not read.
+            let safe = Path::new(&path)
+                .components()
+                .all(|part| matches!(part, Component::Normal(_)));
+            if file_type == FileType::Document && safe && !root.join(&path).exists() {
+                documents.push((
+                    order,
+                    format!("- `{path}` (on the remote: `igris space fetch {path}`)"),
+                ));
+            }
             continue;
         };
         match file_type {
@@ -534,15 +544,22 @@ mod tests {
             crate::application::ideas::Status::Dropped("done".into()),
         )
         .expect("drop");
+        // A document the catalog lists but this machine does not hold yet.
+        fs::remove_file(space.join("contexts/Gurren/documents/notes.md")).expect("lazy");
         fx.space = Some(space);
         let text = fx.resolve(&fx.checkout, None);
+        assert!(
+            text.contains(
+                "`contexts/Gurren/documents/notes.md` (on the remote: `igris space fetch"
+            ),
+            "a document left on the remote must stay listed: {text}"
+        );
         let project_at = text
             .find("Run `cargo fmt`")
             .expect("project rules verbatim");
         let context_at = text.find("Gurren secret sauce").expect("context rules");
         let person_at = text.find("Answer in French.").expect("person rules");
         assert!(project_at < context_at && context_at < person_at, "{text}");
-        assert!(text.contains("Gurren internal notes"), "{text}");
         assert!(
             text.contains("1 idea waits for review"),
             "only this context's waiting ideas are counted: {text}"

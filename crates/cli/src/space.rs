@@ -1,7 +1,7 @@
-//! `igris space init|attach|show|check|migrate`: the owner's workspace
-//! (spec 0008).
+//! `igris space init|attach|show|check|migrate|sync|clone|fetch|remote`:
+//! the owner's workspace (spec 0008).
 
-use igris::application::{registry, space};
+use igris::application::{registry, space, space_sync};
 use igris::domain::space::{FileType, WorkspaceKind};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -18,12 +18,91 @@ pub(crate) fn run(command: &str, args: &[String]) -> Result<(), String> {
                 .first()
                 .filter(|arg| !arg.starts_with("--"))
                 .ok_or("space attach needs the workspace folder")?;
-            registry::attach_workspace(
-                &registry_path,
-                Path::new(dir),
-                option_value(args, "--remote").as_deref(),
-            )?;
+            let remote = option_value(args, "--remote");
+            if let Some(url) = &remote {
+                space_sync::set_remote(Path::new(dir), url)?;
+            }
+            registry::attach_workspace(&registry_path, Path::new(dir), remote.as_deref())?;
             println!("workspace attached: {dir}");
+            Ok(())
+        }
+        "sync" => {
+            let root = root(&registry_path, args)?;
+            let report = space_sync::sync(&root, &machine(&registry_path))?;
+            if as_json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&report).map_err(|error| error.to_string())?
+                );
+                return Ok(());
+            }
+            match &report.committed {
+                Some(commit) => println!("committed this machine's changes as {commit}"),
+                None => println!("nothing new to commit on this machine"),
+            }
+            for (path, reason) in &report.skipped {
+                println!("left out {path}: {reason}");
+            }
+            for path in &report.conflicts {
+                println!(
+                    "conflict on {path}: your version stays, the remote's is beside it; merge them, then sync again"
+                );
+            }
+            for note in &report.notes {
+                println!("{note}");
+            }
+            if report.pushed {
+                println!("the remote is up to date");
+            }
+            Ok(())
+        }
+        "clone" => {
+            let url = positional(args).ok_or("space clone needs the remote URL")?;
+            let dir = match option_value(args, "--dir") {
+                Some(dir) => PathBuf::from(dir),
+                None => registry_path
+                    .parent()
+                    .ok_or("the registry path has no folder")?
+                    .join("workspace"),
+            };
+            space_sync::clone(&url, &dir)?;
+            let listed = space::entries(&dir)?.len();
+            let lazy = space_sync::lazy_paths(&dir).len();
+            println!(
+                "workspace joined: {} ({listed} typed file(s); {lazy} file(s) stay on the remote until you need them)",
+                dir.display()
+            );
+            if registry_path.is_file() {
+                registry::attach_workspace(&registry_path, &dir, Some(&url))?;
+                println!("registry points to it: {}", registry_path.display());
+            }
+            Ok(())
+        }
+        "fetch" => {
+            let root = root(&registry_path, args)?;
+            let paths: Vec<String> = args
+                .iter()
+                .filter(|arg| !arg.starts_with("--"))
+                .filter(|arg| Some(arg.as_str()) != option_value(args, "--dir").as_deref())
+                .filter(|arg| Some(arg.as_str()) != option_value(args, "--path").as_deref())
+                .cloned()
+                .collect();
+            if paths.is_empty() {
+                return Err("space fetch needs the paths to bring here".to_owned());
+            }
+            for path in space_sync::fetch(&root, &paths)? {
+                println!("here now: {path}");
+            }
+            Ok(())
+        }
+        "remote" => {
+            let root = root(&registry_path, args)?;
+            let url = positional(args).ok_or("space remote needs the remote URL")?;
+            space_sync::set_remote(&root, &url)?;
+            if registry_path.is_file() {
+                registry::attach_workspace(&registry_path, &root, Some(&url))?;
+            }
+            println!("the workspace syncs with {url}; run `igris space sync`");
             Ok(())
         }
         "show" => {
@@ -43,11 +122,19 @@ pub(crate) fn run(command: &str, args: &[String]) -> Result<(), String> {
                 scan.owner.as_deref().unwrap_or("no owner")
             );
             let mut counts: BTreeMap<FileType, usize> = BTreeMap::new();
-            for entry in &scan.entries {
+            // The catalog also lists what stays on the remote.
+            let listed = space::entries(&root).unwrap_or_else(|_| scan.entries.clone());
+            for entry in &listed {
                 *counts.entry(entry.file_type).or_default() += 1;
             }
             for (file_type, count) in counts {
                 println!("  {:<13} {count}", file_type.name());
+            }
+            let lazy = space_sync::lazy_paths(&root).len();
+            if lazy > 0 {
+                println!(
+                    "{lazy} file(s) stay on the remote; bring one with `igris space fetch PATH`"
+                );
             }
             match scan.problems.len() {
                 0 => println!("no problems"),
@@ -94,7 +181,7 @@ pub(crate) fn run(command: &str, args: &[String]) -> Result<(), String> {
             Ok(())
         }
         _ => Err(format!(
-            "unknown space command `{command}`; use init, attach, show, check, or migrate"
+            "unknown space command `{command}`; use init, attach, show, check, migrate, sync, clone, fetch, or remote"
         )),
     }
 }
@@ -118,6 +205,10 @@ fn init(registry_path: &Path, args: &[String]) -> Result<(), String> {
             .join("workspace"),
     };
     let written = space::init(&dir, kind, &owner)?;
+    space_sync::init_repo(&dir)?;
+    if let Some(url) = option_value(args, "--remote") {
+        space_sync::set_remote(&dir, &url)?;
+    }
     println!(
         "workspace created: {} ({} files)",
         dir.display(),
@@ -142,6 +233,32 @@ fn init(registry_path: &Path, args: &[String]) -> Result<(), String> {
         dir.join("README.md").display()
     );
     Ok(())
+}
+
+/// This machine's name in commit messages: the registry's machine id.
+fn machine(registry_path: &Path) -> String {
+    registry::load_if_exists(registry_path)
+        .ok()
+        .flatten()
+        .map(|registry| registry.machine.id)
+        .unwrap_or_else(|| "machine".to_owned())
+}
+
+/// The first argument that is neither an option nor an option's value.
+fn positional(args: &[String]) -> Option<String> {
+    let mut skip = false;
+    for arg in args {
+        if skip {
+            skip = false;
+            continue;
+        }
+        match arg.as_str() {
+            "--dir" | "--path" | "--remote" | "--owner" | "--kind" => skip = true,
+            "--json" | "--apply" => {}
+            _ => return Some(arg.clone()),
+        }
+    }
+    None
 }
 
 /// The workspace folder: `--dir`, or the one the registry names.

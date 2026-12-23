@@ -83,9 +83,15 @@ igris space init --owner "Your Name"        # or --kind organization for a compa
 igris space show
 igris space check                           # validates every file, updates the catalog
 igris space migrate --apply                 # moves the registry's projects into the workspace
+igris space remote <git URL>                # any Git remote: GitHub, GitLab, Gitea, a bare repository
+igris space sync                            # commits this machine's changes, takes the remote's, pushes
+igris space clone <git URL>                 # on another machine: join the workspace
+igris space fetch <path>                    # bring a document that stayed on the remote
 ```
 
-`igris space init` creates the folder next to the registry (or `--dir`), with a README, your profile and rules in `me/`, and a `personal` context. A file with a problem is reported with its path and line; the others keep working. Each machine's registry keeps only where projects are checked out there. See [docs/formats/workspace.md](docs/formats/workspace.md) for the file formats. Synchronization between machines comes next.
+`igris space init` creates the folder next to the registry (or `--dir`), with a README, your profile and rules in `me/`, and a `personal` context. A file with a problem is reported with its path and line; the others keep working. Each machine's registry keeps only where projects are checked out there. See [docs/formats/workspace.md](docs/formats/workspace.md) for the file formats.
+
+The workspace is a Git repository; Igris uses the remote's own authentication and stores no credential. Another machine joins with a partial clone: it holds your settings and rules, lists every document through the catalog, and downloads a document only when you or an agent asks for it (the context package lists it with the command). `igris space sync` leaves out files that are invalid, look like secrets, or are larger than 1 MB, and says why. When a file changed on both machines, your version stays and the remote's sits beside it as `<name>.from-remote.<ext>`; nothing is overwritten. Without the remote, the work is committed locally and goes out at the next sync. The daemon takes the remote's new commits every 15 minutes when nothing changed locally.
 
 ## Memory index
 

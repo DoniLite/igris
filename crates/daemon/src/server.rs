@@ -122,6 +122,7 @@ pub fn serve(listener: TcpListener, config: Config) -> Result<(), String> {
         if state.config.reindex_on_start {
             crate::api::start_job(&state, crate::api::MEMORY_REINDEX)?;
         }
+        tokio::spawn(follow_workspace(state.config.registry_path.clone()));
         axum::serve(listener, router(state))
             .with_graceful_shutdown(async move {
                 tokio::select! {
@@ -134,6 +135,35 @@ pub fn serve(listener: TcpListener, config: Config) -> Result<(), String> {
         peers_stop.notify_one();
         Ok(())
     })
+}
+
+/// How often the daemon looks at the workspace's remote.
+const WORKSPACE_FETCH: std::time::Duration = std::time::Duration::from_secs(15 * 60);
+
+/// Keeps the workspace up to date with its remote (spec 0008 W3): commits
+/// and trees only, documents stay on the remote until asked for, and a
+/// local change waits for `igris space sync`. Never prompts; failures wait
+/// for the next round.
+async fn follow_workspace(registry_path: std::path::PathBuf) {
+    let mut first = true;
+    loop {
+        let wait = if first {
+            std::time::Duration::from_secs(60)
+        } else {
+            WORKSPACE_FETCH
+        };
+        first = false;
+        tokio::time::sleep(wait).await;
+        let path = registry_path.clone();
+        let _ = tokio::task::spawn_blocking(move || {
+            let root = igris::application::registry::load_if_exists(&path)
+                .ok()
+                .flatten()
+                .and_then(|registry| registry.space_root().map(std::path::Path::to_path_buf))?;
+            igris::application::space_sync::background_fetch(&root).ok()
+        })
+        .await;
+    }
 }
 
 fn router(state: AppState) -> Router {

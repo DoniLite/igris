@@ -190,11 +190,25 @@ fn cross_check(scan: &mut Scan) {
 pub fn check(root: &Path) -> Result<Scan, String> {
     let scan = scan(root)?;
     if let (Some(kind), Some(owner)) = (scan.kind, &scan.owner) {
+        let mut entries = scan.entries.clone();
+        // On a machine that holds only part of the workspace, files left on
+        // the remote keep the entries the catalog already had.
+        let lazy = crate::application::space_sync::lazy_paths(root);
+        if !lazy.is_empty() {
+            let known: Vec<Entry> = self::entries(root).unwrap_or_default();
+            for entry in known {
+                if lazy.contains(&entry.path) && !entries.iter().any(|kept| kept.path == entry.path)
+                {
+                    entries.push(entry);
+                }
+            }
+        }
+        entries.sort_by(|a, b| a.path.cmp(&b.path));
         let catalog = Catalog {
             schema: SCHEMA,
             kind,
             owner: owner.clone(),
-            entries: scan.entries.clone(),
+            entries,
         };
         let text = serde_json::to_string_pretty(&catalog).map_err(|error| error.to_string())?;
         let path = root.join(CATALOG);

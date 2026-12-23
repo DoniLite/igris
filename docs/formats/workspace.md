@@ -60,6 +60,17 @@ A file scoped to another context, organization, or project never reaches the pac
 
 `igris space check` writes `catalog.json` at the root: the valid typed files with their type, id, scope, and path, sorted, without timestamps. Machines read it to know what exists without scanning; Igris rebuilds it, nobody edits it.
 
+## Synchronization
+
+The workspace is a Git repository (`igris space init` creates it; `igris space remote URL` names its remote).
+
+- **Joining**: `igris space clone URL` makes a partial clone (`--filter=blob:none`) with a non-cone sparse checkout. The machine holds `igris.toml`, `catalog.json`, `README.md`, `.gitignore`, and every typed file but `document` files. Documents stay on the remote; the catalog still lists them. `igris space fetch PATH` adds one to the sparse checkout, which downloads it. A remote without partial clone support gives a full clone.
+- **Catalog on a partial machine**: `igris space check` keeps the catalog entries of tracked files this machine does not hold, so a partial machine never drops them. Entries are sorted by path.
+- **Sync**: `igris space sync` commits this machine's changes, except files that are invalid, have a secret-like name, look like they hold a secret, or exceed 1 MB; each is reported with its reason. It then fetches, rebases on the remote (or merges when the rebase stops), regenerates the catalog, and pushes. A file changed on both sides keeps this machine's version in place and the remote's as `<name>.from-remote.<ext>`; the catalog is never merged by hand.
+- **Offline**: a sync without the remote commits locally; the next sync pushes.
+- **In the background**: the daemon fetches every 15 minutes and fast-forwards only when the working tree is clean and nothing is ahead. It never prompts for credentials.
+- **Commits**: under the person's Git identity, or "Igris on <machine>" when Git has none.
+
 ## Projects and checkouts
 
 A project is defined once, in the workspace. Each machine's registry says where it is checked out:
