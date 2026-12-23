@@ -8,4 +8,5 @@ pub mod registry;
 pub mod session;
 pub mod space;
 pub mod space_sync;
+pub mod start;
 pub mod workspace;

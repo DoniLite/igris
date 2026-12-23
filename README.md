@@ -78,6 +78,18 @@ Records live in the memory folder (`[memory] path` in the registry, `memory/` ne
 
 Your workspace is where everything you shape with Igris lives: your rules for agents, the contexts you group your work in (a company, a client, personal projects), your projects, documents, and later your kits. It is a folder of plain files; every file Igris reads says what it is in its first lines, so you can arrange folders as you like.
 
+Start with the guided first run. In a terminal it asks for each step; every step is also an option, and any can be skipped:
+
+```powershell
+igris space start                                       # asks: join or create, owner, remote, contexts, project folders
+igris space start --owner "Your Name" --remote <git URL> --context "Acme:employer" --projects C:/Projects --yes
+igris space start --join <git URL> --projects C:/Projects --yes   # another machine
+```
+
+Igris looks for Git checkouts up to three folders down under each folder you name, without following links or entering dependency folders. A checkout whose `origin` matches a workspace project (`git@github.com:me/app` and `https://github.com/me/app.git` are the same) is recorded for this machine; any other becomes a new project under the context its remote owner or parent folder names, or under `personal`, marked as guessed so you can move its file. Checkouts without a remote are skipped: another machine could not find them. `--create github --name NAME` creates the private repository with `gh` (you log in with `gh auth login`; Igris keeps no token); for other forges, create it yourself and pass `--remote`.
+
+The same steps one by one:
+
 ```powershell
 igris space init --owner "Your Name"        # or --kind organization for a company
 igris space show

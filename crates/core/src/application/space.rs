@@ -322,7 +322,7 @@ fn marker(kind: &str, owner: &str) -> String {
     )
 }
 
-fn rules(scope: &str, title: &str, hint: &str) -> String {
+pub(crate) fn rules(scope: &str, title: &str, hint: &str) -> String {
     format!(
         "---\ntype: rules\nschema: {SCHEMA}\nscope: {scope}\n---\n\n# {title}\n\n{hint}\n\nA project's own rules (its AGENTS.md, CLAUDE.md, .igris/) always come first: these add to them, they never replace them.\n"
     )

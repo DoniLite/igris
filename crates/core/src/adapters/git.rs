@@ -40,6 +40,11 @@ pub fn commits_since(root: &Path, since: &str, limit: usize) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// The checkout's `origin` remote URL, when it has one.
+pub fn origin(root: &Path) -> Option<String> {
+    git(root, &["remote", "get-url", "origin"]).and_then(first_line)
+}
+
 fn first_line(output: String) -> Option<String> {
     output
         .lines()

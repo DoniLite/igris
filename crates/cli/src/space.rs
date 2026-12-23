@@ -1,4 +1,4 @@
-//! `igris space init|attach|show|check|migrate|sync|clone|fetch|remote`:
+//! `igris space start|init|attach|show|check|migrate|sync|clone|fetch|remote`:
 //! the owner's workspace (spec 0008).
 
 use igris::application::{registry, space, space_sync};
@@ -12,6 +12,7 @@ pub(crate) fn run(command: &str, args: &[String]) -> Result<(), String> {
     let registry_path = parse_path(args)?;
     let as_json = args.iter().any(|arg| arg == "--json");
     match command {
+        "start" => super::start::run(&registry_path, args),
         "init" => init(&registry_path, args),
         "attach" => {
             let dir = args
@@ -181,7 +182,7 @@ pub(crate) fn run(command: &str, args: &[String]) -> Result<(), String> {
             Ok(())
         }
         _ => Err(format!(
-            "unknown space command `{command}`; use init, attach, show, check, migrate, sync, clone, fetch, or remote"
+            "unknown space command `{command}`; use start, init, attach, show, check, migrate, sync, clone, fetch, or remote"
         )),
     }
 }

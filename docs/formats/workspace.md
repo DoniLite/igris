@@ -84,4 +84,6 @@ project = "app"
 path = "C:/Projects/Gurren/app"
 ```
 
+`igris space start --projects DIR` fills both: it recognizes a checkout by its `origin` remote, compared as `host/owner/repo` in lowercase whatever the URL form, records the checkout of a known project, and writes a project file for a new one (`contexts/<context>/projects/<id>.toml`, `organizations/<organization>/projects/<id>.toml` for an organization you work with, or `projects/<id>.toml` in an organization workspace).
+
 The registry's own `[[projects]]` still work; `igris space migrate --apply` moves them into the workspace (a project file under the context named by its organization) and records their checkouts.
