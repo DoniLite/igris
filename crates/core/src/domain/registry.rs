@@ -1,4 +1,5 @@
 use crate::domain::peer::{NodeConfig, Peer, is_fingerprint, is_plain_name};
+use crate::domain::task::{Executor, Input, Output};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
 
@@ -29,6 +30,8 @@ pub struct Registry {
     /// The owner's settings per task executor, by harness id.
     #[serde(default)]
     pub executors: BTreeMap<String, ExecutorConfig>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extensions: Option<ExtensionsConfig>,
 }
 
 /// What the owner adds to a harness's task runs. These arguments may skip
@@ -36,11 +39,88 @@ pub struct Registry {
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ExecutorConfig {
+    /// Defines the executor as data: the program, then its arguments, with
+    /// `{result_file}` and `{workdir}` filled at launch. Without it the
+    /// name must be a built-in harness, which these settings adjust.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub command: Vec<String>,
+    /// How the instruction reaches the program; default: standard input.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input: Option<Input>,
+    /// Where the final message is read; default: the last lines printed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output: Option<Output>,
     #[serde(default)]
     pub args: Vec<String>,
     /// Seconds before a task is ended; the default is two hours.
     #[serde(default)]
     pub time_limit: Option<u64>,
+}
+
+impl ExecutorConfig {
+    /// The executor `name` this entry defines, when it has a `command`.
+    pub fn executor(&self, name: &str) -> Option<Executor> {
+        let (program, args) = self.command.split_first()?;
+        Some(Executor {
+            harness: name.to_owned(),
+            program: program.clone(),
+            args: args.to_vec(),
+            input: self.input.unwrap_or(Input::Stdin),
+            output: self.output.unwrap_or(Output::Text),
+        })
+    }
+
+    fn validate(&self, name: &str) -> Result<(), String> {
+        if !is_plain_name(name) {
+            return Err(format!("executor name `{name}` must be a plain name"));
+        }
+        let Some(program) = self.command.first() else {
+            if self.input.is_some() || self.output.is_some() {
+                return Err(format!(
+                    "executor {name} sets input or output without a command"
+                ));
+            }
+            return Ok(());
+        };
+        let bare = !program.contains(['/', '\\']);
+        if program.trim().is_empty() || !(bare || looks_absolute(program)) {
+            return Err(format!(
+                "executor {name}: the program must be a name found on PATH or an absolute path, never a relative one"
+            ));
+        }
+        if self.output == Some(Output::ResultFile)
+            && !self.command.iter().any(|arg| arg.contains("{result_file}"))
+        {
+            return Err(format!(
+                "executor {name} reads a result file but its command never names {{result_file}}"
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// Where `igris <name>` finds `igris-<name>` programs before `PATH`, and
+/// the time they may run.
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ExtensionsConfig {
+    #[serde(default)]
+    pub dirs: Vec<String>,
+    /// Seconds before an extension is ended; the default is two hours.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub time_limit: Option<u64>,
+}
+
+/// Whether `path` is absolute on any system the registry may serve: `/x`,
+/// `C:/x`, `C:\x`, or `\\server\share`.
+pub fn looks_absolute(path: &str) -> bool {
+    let bytes = path.as_bytes();
+    path.starts_with('/')
+        || path.starts_with(r"\\")
+        || (bytes.len() > 2
+            && bytes[0].is_ascii_alphabetic()
+            && bytes[1] == b':'
+            && matches!(bytes[2], b'/' | b'\\'))
 }
 
 /// The local daemon. Without a port, the system picks a free one.
@@ -253,6 +333,19 @@ impl Registry {
             }
         }
 
+        for (name, executor) in &self.executors {
+            executor.validate(name)?;
+        }
+        for dir in self
+            .extensions
+            .iter()
+            .flat_map(|extensions| &extensions.dirs)
+        {
+            if !looks_absolute(dir) {
+                return Err(format!("extension folder `{dir}` must be an absolute path"));
+            }
+        }
+
         for source in self.memory.iter().flat_map(|memory| &memory.docs) {
             require_text("memory docs path", &source.path)?;
             let plain = !source.scope.is_empty()
@@ -335,6 +428,69 @@ mod tests {
             ));
         }
         toml::from_str(&text).expect("test registry parses")
+    }
+
+    #[test]
+    fn an_executor_defined_as_data_becomes_a_runnable_executor() {
+        let base = "schema_version = 1\n[machine]\nid = \"m\"\nos = \"windows\"\n[control_plane]\nremote = \"r\"\nrevision = \"main\"\n";
+        let registry: Registry = toml::from_str(&format!(
+            "{base}[executors.aider]\ncommand = [\"aider\", \"--yes\", \"--message\"]\ninput = \"argument\"\noutput = \"text\"\ntime_limit = 600\n[executors.codex]\nargs = [\"--sandbox\", \"workspace-write\"]\n"
+        ))
+        .expect("parses");
+        registry.validate().expect("valid");
+        let executor = registry.executors["aider"]
+            .executor("aider")
+            .expect("data executor");
+        assert_eq!(executor.harness, "aider");
+        assert_eq!(executor.program, "aider");
+        assert_eq!(executor.args, ["--yes", "--message"]);
+        assert_eq!(executor.input, crate::domain::task::Input::LastArgument);
+        assert_eq!(executor.output, crate::domain::task::Output::Text);
+        assert!(
+            registry.executors["codex"].executor("codex").is_none(),
+            "settings only"
+        );
+        for (bad, why) in [
+            ("[executors.\"a b\"]\ncommand = [\"x\"]\n", "name"),
+            ("[executors.x]\ncommand = [\"./x\"]\n", "relative program"),
+            ("[executors.x]\ncommand = [\"bin/x\"]\n", "relative program"),
+            ("[executors.x]\ncommand = [\"\"]\n", "empty program"),
+            (
+                "[executors.x]\ninput = \"stdin\"\n",
+                "input without command",
+            ),
+            (
+                "[executors.x]\ncommand = [\"x\"]\noutput = \"result-file\"\n",
+                "result file never named",
+            ),
+        ] {
+            let registry: Registry = toml::from_str(&format!("{base}{bad}")).expect("parses");
+            assert!(registry.validate().is_err(), "accepted a {why}: {bad}");
+        }
+        let registry: Registry = toml::from_str(&format!(
+            "{base}[executors.x]\ncommand = [\"C:/tools/x.exe\", \"-o\", \"{{result_file}}\"]\noutput = \"result-file\"\n"
+        ))
+        .expect("parses");
+        registry
+            .validate()
+            .expect("an absolute program writing a result file");
+    }
+
+    #[test]
+    fn extension_folders_are_absolute() {
+        let base = "schema_version = 1\n[machine]\nid = \"m\"\nos = \"windows\"\n[control_plane]\nremote = \"r\"\nrevision = \"main\"\n";
+        let registry: Registry = toml::from_str(&format!(
+            "{base}[extensions]\ndirs = [\"C:/igris/ext\", \"/opt/igris\"]\ntime_limit = 60\n"
+        ))
+        .expect("parses");
+        registry.validate().expect("valid");
+        assert_eq!(
+            registry.extensions.as_ref().expect("extensions").time_limit,
+            Some(60)
+        );
+        let registry: Registry =
+            toml::from_str(&format!("{base}[extensions]\ndirs = [\"ext\"]\n")).expect("parses");
+        assert!(registry.validate().is_err(), "a relative extension folder");
     }
 
     #[test]

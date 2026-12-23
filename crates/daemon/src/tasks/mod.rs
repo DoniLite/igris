@@ -8,7 +8,7 @@
 mod control;
 mod launch;
 mod supervise;
-mod tree;
+pub mod tree;
 
 #[cfg(test)]
 pub(crate) mod testing;

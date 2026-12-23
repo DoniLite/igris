@@ -249,16 +249,19 @@ pub struct Executor {
     pub output: Output,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Input {
     /// The instruction is written to standard input.
+    #[serde(rename = "stdin")]
     Stdin,
     /// The instruction is the last argument.
+    #[serde(rename = "argument")]
     LastArgument,
 }
 
 /// How the final message is found in what the harness prints.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum Output {
     /// The `{result_file}` the harness writes.
     ResultFile,

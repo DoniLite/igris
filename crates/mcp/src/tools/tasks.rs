@@ -12,7 +12,7 @@ const TASK_LINE_LIMIT: usize = 300;
 pub(crate) fn tools() -> Vec<Value> {
     vec![
         json!({"name":"igris_task_spawn","description":"Start another harness (another agent) on a task in this organization. It runs on this machine, or on the peer `node`, in its own Git worktree and branch, never in your checkout, with the owner's settings for that harness. Use it to hand off work that can run on its own; follow it with igris_task_read.","inputSchema":{"type":"object","additionalProperties":false,"properties":{
-            "harness":{"type":"string","enum":["claude-code","codex","hermes","opencode"]},
+            "harness":{"type":"string","description":"The executor: claude-code, codex, hermes, opencode, or one the owner defined in the registry. An unknown name is refused with the list the node knows."},
             "title":{"type":"string","description":"Short name of the task (at most 120 characters)."},
             "instruction":{"type":"string","description":"What the task must do, self-contained: the other agent does not see this conversation. Never include secrets."},
             "project":{"type":"string","description":"A project id of this organization; default: the current project."},

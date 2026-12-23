@@ -3,6 +3,7 @@ mod context;
 mod daemon;
 mod doctor;
 mod evolution;
+mod extension;
 mod harnesses;
 mod hook;
 mod mcp;
@@ -19,6 +20,9 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 pub fn run(args: Vec<String>) -> ExitCode {
+    if let Some(code) = extension::dispatch(&args) {
+        return code;
+    }
     match dispatch(&args) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
@@ -55,6 +59,7 @@ fn dispatch(args: &[String]) -> Result<(), String> {
         [group, command, rest @ ..] if group == "node" => node::run(command, rest),
         [group, command, rest @ ..] if group == "task" => task::run(command, rest),
         [command, rest @ ..] if command == "update" => update::run(rest),
+        [command, rest @ ..] if command == "extensions" => extension::list(rest),
         [group, command, rest @ ..] if group == "context" && command == "resolve" => {
             context::resolve(rest)
         }
@@ -89,7 +94,7 @@ fn dispatch(args: &[String]) -> Result<(), String> {
             evolution::build(rest)
         }
         [group, command, rest @ ..] if group == "mcp" && command == "serve" => mcp::serve(rest),
-        _ => Err("usage: igris --version | registry init [--apply] [--path PATH] | registry validate [--path PATH] | models show --harness ID [--path PATH] | context resolve [--cwd PATH] [--json] [--path PATH] [--policies DIR] | setup [--harness claude-code|codex|opencode|hermes|daemon]... [--apply] [--remove] [--home DIR] [--exe PATH] [--path PATH] [--state DIR] | daemon run|start|stop|status [--path PATH] [--port PORT] | memory reindex [--json] [--path PATH] | memory search QUERY [--organization ORG] [--limit N] [--json] [--path PATH] | node init [--id ID] [--listen HOST:PORT] | node show | node pair [CODE] [--replace] [--address HOST:PORT] | node peers | node grant PEER --organization ORG --capability NAMES|all [--project IDS] [--expires 7d|DATE] | node revoke PEER [--organization ORG] [--capability NAMES] | node unpair PEER | node rotate --yes [--address HOST:PORT] | node audit [--peer PEER] [--limit N] | task spawn --harness ID --project ID --title TEXT [--instruction TEXT | --instruction-file FILE] [--base REF] [--protected] [--node PEER] | task list [--node PEER] | task show ID [--node PEER] | task cancel ID [--confirm | --node PEER] | task resume ID | task protect ID | task message ID TEXT [--node PEER] | update [--check] [--source URL] [--path PATH] | doctor [--path PATH] [--policies DIR] [--state DIR] | hook pre-tool-use --harness claude-code|codex|hermes [--path PATH] [--policies DIR] | hook session-start --harness claude-code|codex [--path PATH] [--policies DIR] | hook observe --harness claude-code|codex [--path PATH] | policy apply --harness claude-code|opencode|codex --project ID [--apply] [--path PATH] [--policies DIR] [--state DIR] | evolve export --source PATH --sync-root PATH --base REVISION [--apply] | evolve prepare --source PATH --sync-root PATH --set PATH --upstream REVISION --candidate PATH [--apply] [--build] | evolve continue --candidate PATH [--build] | evolve skip --candidate PATH | evolve abort --candidate PATH | evolve build --candidate PATH | mcp serve [--root PATH] [--harness NAME] [--path PATH]".to_owned()),
+        _ => Err("usage: igris --version | registry init [--apply] [--path PATH] | registry validate [--path PATH] | models show --harness ID [--path PATH] | context resolve [--cwd PATH] [--json] [--path PATH] [--policies DIR] | setup [--harness claude-code|codex|opencode|hermes|daemon]... [--apply] [--remove] [--home DIR] [--exe PATH] [--path PATH] [--state DIR] | daemon run|start|stop|status [--path PATH] [--port PORT] | memory reindex [--json] [--path PATH] | memory search QUERY [--organization ORG] [--limit N] [--json] [--path PATH] | node init [--id ID] [--listen HOST:PORT] | node show | node pair [CODE] [--replace] [--address HOST:PORT] | node peers | node grant PEER --organization ORG --capability NAMES|all [--project IDS] [--expires 7d|DATE] | node revoke PEER [--organization ORG] [--capability NAMES] | node unpair PEER | node rotate --yes [--address HOST:PORT] | node audit [--peer PEER] [--limit N] | task spawn --harness ID --project ID --title TEXT [--instruction TEXT | --instruction-file FILE] [--base REF] [--protected] [--node PEER] | task list [--node PEER] | task show ID [--node PEER] | task cancel ID [--confirm | --node PEER] | task resume ID | task protect ID | task message ID TEXT [--node PEER] | update [--check] [--source URL] [--path PATH] | doctor [--path PATH] [--policies DIR] [--state DIR] | hook pre-tool-use --harness claude-code|codex|hermes [--path PATH] [--policies DIR] | hook session-start --harness claude-code|codex [--path PATH] [--policies DIR] | hook observe --harness claude-code|codex [--path PATH] | policy apply --harness claude-code|opencode|codex --project ID [--apply] [--path PATH] [--policies DIR] [--state DIR] | evolve export --source PATH --sync-root PATH --base REVISION [--apply] | evolve prepare --source PATH --sync-root PATH --set PATH --upstream REVISION --candidate PATH [--apply] [--build] | evolve continue --candidate PATH [--build] | evolve skip --candidate PATH | evolve abort --candidate PATH | evolve build --candidate PATH | mcp serve [--root PATH] [--harness NAME] [--path PATH] | extensions [--path PATH] | NAME [ARGS] (runs the extension igris-NAME)".to_owned()),
     }
 }
 
@@ -121,9 +126,12 @@ pub(crate) fn locations(args: &[String]) -> Result<Locations, String> {
     })
 }
 
+/// The registry path, absolute: a daemon started from it works in
+/// another folder.
 pub(crate) fn parse_path(args: &[String]) -> Result<PathBuf, String> {
     match option_value(args, "--path") {
-        Some(path) => Ok(PathBuf::from(path)),
+        Some(path) => std::path::absolute(&path)
+            .map_err(|error| format!("cannot resolve the registry path {path}: {error}")),
         None => igris::application::registry::default_path(),
     }
 }
@@ -136,6 +144,14 @@ pub(crate) fn option_value(args: &[String], option: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_relative_registry_path_becomes_absolute() {
+        let args = ["--path".to_owned(), "b/registry.toml".to_owned()];
+        let path = super::parse_path(&args).expect("path");
+        assert!(path.is_absolute(), "{}", path.display());
+        assert!(path.ends_with("b/registry.toml"));
+    }
+
     #[test]
     fn the_version_comes_from_the_package() {
         assert_eq!(

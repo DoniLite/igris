@@ -131,6 +131,18 @@ args = ["--sandbox", "workspace-write"]
 time_limit = 3600      # seconds
 ```
 
+Any other harness or script becomes an executor without rebuilding Igris: define it in the registry, which the daemon reads at each request. A `command` on a built-in name replaces that harness's command, for instance to follow a CLI change:
+
+```toml
+[executors.aider]
+command = ["aider", "--yes-always", "--message"]   # the program, then its arguments
+input = "argument"     # the instruction as the last argument; default "stdin"
+output = "text"        # the last lines printed; or "result-file" ({result_file}), "result-event"
+time_limit = 1800
+```
+
+`{workdir}` and `{result_file}` in the arguments are filled at launch. The program is a name looked up on `PATH` or an absolute path; Igris never starts one from a project folder, from a relative `PATH` entry, or from the current folder.
+
 Task records live in `tasks/<id>/` next to the registry, with the last 500 log lines; the instruction is not recorded.
 
 Sessions you start by hand show up too, as observed tasks, once the hooks `igris setup` installs see them (Claude Code, Codex, Hermes Agent), with their subagents as child tasks. `igris task cancel <id>` stops one: Igris writes a stop signal that the session's pre-tool hook reads at its next tool call and answers with the harness's deny; Claude Code then ends the turn, or only the subagent. Stopping a Codex subagent stops its whole session, since Codex hooks do not say which subagent makes a call. `igris task resume <id>` lifts the stop.
@@ -138,6 +150,18 @@ Sessions you start by hand show up too, as observed tasks, once the hooks `igris
 `igris task message <id> "<text>"` (or `igris_task_message` from an agent) queues a message for a running task. Igris keeps it in `messages/` next to the registry until the task's own Igris MCP server returns it with its next tool result, or the session-start hook adds it to the context package; each message is delivered once, with its sender. The MCP server knows which session it serves from the harness: Claude Code gives it `CLAUDE_CODE_SESSION_ID`, Codex `CODEX_THREAD_ID`, and a launched task `IGRIS_TASK_ID`. A message to a subagent goes to its session, which shares one Igris server. Messages to a task that has ended are refused.
 
 `igris task protect <id>` (or `--protected` at spawn) protects a task: a cancel then only records the request, and the task runs on until you confirm with `igris task cancel <id> --confirm` in an interactive terminal, typing the id back. No MCP tool can confirm or lift a stop. Every stop, request, confirmation, and resume is appended to `tasks/audit.log`. Agents run as your user: one with a shell can still reach the daemon's token, so your harness's own command approvals remain the barrier around the `igris` CLI.
+
+## Extensions
+
+`igris <name> [args]` runs `igris-<name>` when `<name>` is not a built-in command, the way Git runs its subcommands. Igris looks in the folders you list, then on `PATH`, never in a project, a relative `PATH` entry, or the current folder; `igris extensions` lists what it finds.
+
+```toml
+[extensions]
+dirs = ["C:/Users/me/igris-extensions"]   # absolute folders, searched before PATH
+time_limit = 7200                         # seconds; the default is two hours
+```
+
+An extension runs with the limits of a task: past its time limit its process tree is ended. It inherits your environment and gets `IGRIS_REGISTRY` (the registry path) and `IGRIS_EXE` (the `igris` program) to call back into Igris. Its arguments and exit code pass through unchanged.
 
 ## Daemon and HTTP API
 

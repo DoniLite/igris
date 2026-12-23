@@ -72,22 +72,51 @@ pub fn prepare(
             request.project
         )));
     }
-    let executor = executors
-        .iter()
-        .find(|executor| executor.harness == request.harness)
+    // An executor the owner defines in the registry, read at each request,
+    // comes first: it adds a harness or replaces a built-in's command.
+    let defined = registry
+        .executors
+        .get(&request.harness)
+        .and_then(|settings| settings.executor(&request.harness));
+    let executor = defined
+        .or_else(|| {
+            executors
+                .iter()
+                .find(|executor| executor.harness == request.harness)
+                .cloned()
+        })
         .ok_or_else(|| {
+            let mut known: Vec<&str> = executors
+                .iter()
+                .map(|executor| executor.harness.as_str())
+                .chain(
+                    registry
+                        .executors
+                        .iter()
+                        .filter(|(_, settings)| !settings.command.is_empty())
+                        .map(|(name, _)| name.as_str()),
+                )
+                .collect();
+            known.sort_unstable();
+            known.dedup();
             Refusal::Invalid(format!(
                 "no executor for `{}`; known: {}",
                 request.harness,
-                executors
-                    .iter()
-                    .map(|executor| executor.harness.as_str())
-                    .collect::<Vec<_>>()
-                    .join(", ")
+                known.join(", ")
             ))
         })?;
-    let program = program::find(&executor.program)
-        .ok_or_else(|| Refusal::Failed(format!("`{}` is not on PATH", executor.program)))?;
+    // Never a program from a project or the current folder.
+    let projects: Vec<PathBuf> = registry
+        .projects
+        .iter()
+        .map(|project| PathBuf::from(&project.path))
+        .collect();
+    let program = program::find_trusted(&executor.program, &projects).ok_or_else(|| {
+        Refusal::Failed(format!(
+            "`{}` is not on PATH, outside the projects",
+            executor.program
+        ))
+    })?;
     let settings = registry.executors.get(&request.harness);
     let now = clock::now();
     let id = task::task_id(&now, &request.harness, random);
@@ -120,7 +149,7 @@ pub fn prepare(
             error: None,
             cancel_request: None,
         },
-        executor: executor.clone(),
+        executor,
         program,
         extra: settings
             .map(|settings| settings.args.clone())
@@ -171,5 +200,56 @@ mod tests {
         assert_eq!(launch.extra, ["--yolo"]);
         assert_eq!(launch.time_limit, Duration::from_secs(60));
         assert!(launch.workdir.join(".git").exists());
+    }
+
+    #[test]
+    fn an_executor_defined_in_the_registry_runs_without_a_rebuild() {
+        let (scratch, mut registry) = scratch("data-executor", "");
+        let script = fake(&scratch.dir, "echo", "echo", Output::Text).program;
+        registry.executors.insert(
+            "scripted".to_owned(),
+            igris::domain::registry::ExecutorConfig {
+                command: vec![script.clone(), "--flag".to_owned()],
+                input: Some(igris::domain::task::Input::LastArgument),
+                ..Default::default()
+            },
+        );
+        let tasks_dir = scratch.dir.join("tasks");
+        let mut asked = request(None);
+        asked.harness = "scripted".to_owned();
+        let launch = prepare(&registry, &tasks_dir, &[], asked, 4).expect("prepare");
+        assert_eq!(launch.executor.harness, "scripted");
+        assert_eq!(launch.program, std::path::PathBuf::from(&script));
+        assert_eq!(launch.executor.args, ["--flag"]);
+        assert_eq!(launch.task.harness, "scripted");
+        let mut unknown = request(None);
+        unknown.harness = "nope".to_owned();
+        let Err(Refusal::Invalid(message)) = prepare(&registry, &tasks_dir, &[], unknown, 5) else {
+            panic!("an unknown executor was accepted");
+        };
+        assert!(message.contains("scripted"), "{message}");
+    }
+
+    #[test]
+    fn a_registry_command_replaces_a_built_in_executor() {
+        let (scratch, mut registry) = scratch("override-executor", "");
+        let built_in = fake(&scratch.dir, "echo", "echo", Output::Text);
+        let mut command = vec![built_in.program.clone(), "--fixed".to_owned()];
+        registry.executors.insert(
+            "fake".to_owned(),
+            igris::domain::registry::ExecutorConfig {
+                command: std::mem::take(&mut command),
+                ..Default::default()
+            },
+        );
+        let launch = prepare(
+            &registry,
+            &scratch.dir.join("tasks"),
+            &[built_in],
+            request(None),
+            6,
+        )
+        .expect("prepare");
+        assert_eq!(launch.executor.args, ["--fixed"]);
     }
 }

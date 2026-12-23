@@ -112,4 +112,4 @@ mod platform {
     }
 }
 
-pub(super) use platform::*;
+pub use platform::*;
