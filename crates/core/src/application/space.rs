@@ -261,6 +261,123 @@ pub fn projects(root: &Path, checkouts: &BTreeMap<String, String>) -> Result<Vec
     Ok(projects)
 }
 
+/// The starting text of rules files: a file whose body holds nothing else
+/// is still to be filled.
+const PERSONAL_HINT: &str = "Write here how you want agents to work with you, in every context: language, tone, how much to ask before acting, what never to do.";
+const CONTEXT_HINT: &str = "Rules that apply only to your personal projects.";
+const ORGANIZATION_HINT: &str = "Write here how agents must work on this organization's projects.";
+const RULES_FOOTER: &str = "A project's own rules (its AGENTS.md, CLAUDE.md, .igris/) always come first: these add to them, they never replace them.";
+const STARTING_TEXT: &[&str] = &[PERSONAL_HINT, CONTEXT_HINT, ORGANIZATION_HINT, RULES_FOOTER];
+
+/// What a harness needs to help the user shape the workspace.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct Overview {
+    pub kind: Option<WorkspaceKind>,
+    pub owner: Option<String>,
+    /// Typed files by type, those left on the remote included.
+    pub counts: BTreeMap<FileType, usize>,
+    /// Rules and documents that still hold only their starting text.
+    pub unfilled: Vec<String>,
+    /// What is missing, one sentence each.
+    pub gaps: Vec<String>,
+    pub problems: usize,
+    /// Files that stay on the remote.
+    pub lazy: usize,
+}
+
+/// Says what `root` holds, what is still empty, and what is missing.
+pub fn overview(root: &Path) -> Result<Overview, String> {
+    let scan = scan(root)?;
+    // What is here, then what the catalog knows that stays on the remote.
+    let mut listed = scan.entries.clone();
+    for entry in entries(root).unwrap_or_default() {
+        if !listed.iter().any(|known| known.path == entry.path) {
+            listed.push(entry);
+        }
+    }
+    let mut overview = Overview {
+        kind: scan.kind,
+        owner: scan.owner.clone(),
+        problems: scan.problems.len(),
+        lazy: crate::application::space_sync::lazy_paths(root).len(),
+        ..Overview::default()
+    };
+    for entry in &listed {
+        *overview.counts.entry(entry.file_type).or_default() += 1;
+    }
+    let mut owners_with_projects = HashSet::new();
+    for entry in &scan.entries {
+        match entry.file_type {
+            FileType::Rules | FileType::Document => {
+                let text = read_limited(&root.join(&entry.path)).unwrap_or_default();
+                if starting_only(space::body(&text)) {
+                    overview.unfilled.push(entry.path.clone());
+                }
+            }
+            FileType::Project => {
+                if let Ok(text) = fs::read_to_string(root.join(&entry.path))
+                    && let Ok(project) = toml::from_str::<ProjectFile>(&text)
+                {
+                    owners_with_projects.insert(project.owner().to_owned());
+                }
+            }
+            _ => {}
+        }
+    }
+    for entry in &listed {
+        let (noun, scope) = match entry.file_type {
+            FileType::Context => ("context", "context"),
+            FileType::Organization => ("organization", "organization"),
+            _ => continue,
+        };
+        let Some(id) = &entry.id else { continue };
+        let scoped = format!("{scope}:{id}");
+        let has_rules = listed.iter().any(|other| {
+            other.file_type == FileType::Rules
+                && other
+                    .scope
+                    .as_ref()
+                    .map(|scope| String::from(scope.clone()))
+                    .as_deref()
+                    == Some(scoped.as_str())
+        });
+        let mut missing = Vec::new();
+        if !has_rules {
+            missing.push("no rules");
+        }
+        if !owners_with_projects.contains(id) {
+            missing.push("no project");
+        }
+        if !missing.is_empty() {
+            overview.gaps.push(format!(
+                "{noun} `{id}` ({}): {}",
+                entry.path,
+                missing.join(", ")
+            ));
+        }
+    }
+    overview.unfilled.sort();
+    Ok(overview)
+}
+
+/// Whether a body holds only headings and starting text.
+fn starting_only(body: &str) -> bool {
+    body.lines()
+        .map(str::trim)
+        .all(|line| line.is_empty() || line.starts_with('#') || STARTING_TEXT.contains(&line))
+}
+
+/// Reads at most `FILE_LIMIT` bytes of a file.
+fn read_limited(path: &Path) -> Option<String> {
+    let mut text = String::new();
+    fs::File::open(path)
+        .ok()?
+        .take(FILE_LIMIT)
+        .read_to_string(&mut text)
+        .ok()?;
+    Some(text)
+}
+
 /// Creates a workspace at `root` from the starting layout of `kind`;
 /// returns the files written. `root` must be missing or empty.
 pub fn init(root: &Path, kind: WorkspaceKind, owner: &str) -> Result<Vec<PathBuf>, String> {
@@ -324,7 +441,7 @@ fn marker(kind: &str, owner: &str) -> String {
 
 pub(crate) fn rules(scope: &str, title: &str, hint: &str) -> String {
     format!(
-        "---\ntype: rules\nschema: {SCHEMA}\nscope: {scope}\n---\n\n# {title}\n\n{hint}\n\nA project's own rules (its AGENTS.md, CLAUDE.md, .igris/) always come first: these add to them, they never replace them.\n"
+        "---\ntype: rules\nschema: {SCHEMA}\nscope: {scope}\n---\n\n# {title}\n\n{hint}\n\n{RULES_FOOTER}\n"
     )
 }
 
@@ -348,7 +465,7 @@ fn personal_layout(owner: &str) -> Vec<(&'static str, String)> {
             rules(
                 "all",
                 "My rules for every agent",
-                "Write here how you want agents to work with you, in every context: language, tone, how much to ask before acting, what never to do.",
+                PERSONAL_HINT,
             ),
         ),
         (
@@ -362,7 +479,7 @@ fn personal_layout(owner: &str) -> Vec<(&'static str, String)> {
             rules(
                 "context:personal",
                 "Rules for personal work",
-                "Rules that apply only to your personal projects.",
+                CONTEXT_HINT,
             ),
         ),
         (
@@ -405,7 +522,7 @@ fn organization_layout(owner: &str) -> Vec<(&'static str, String)> {
             rules(
                 &format!("organization:{id}"),
                 &format!("Rules for {owner}'s projects"),
-                "Write here how agents must work on this organization's projects.",
+                ORGANIZATION_HINT,
             ),
         ),
         (
@@ -591,6 +708,80 @@ mod tests {
         assert_eq!(projects[0].organization, "personal");
         assert_eq!(projects[0].revision, "dev");
         assert_eq!(projects[0].path, "C:/Projects/app");
+    }
+
+    #[test]
+    fn the_overview_says_what_is_filled_and_what_is_still_empty() {
+        let scratch = scratch("overview");
+        let root = scratch.0.join("space");
+        init(&root, WorkspaceKind::Personal, "Doni").expect("init");
+        let fresh = overview(&root).expect("overview");
+        assert_eq!(fresh.kind, Some(WorkspaceKind::Personal));
+        assert_eq!(
+            fresh.unfilled,
+            ["contexts/personal/AGENTS.md", "me/AGENTS.md"],
+            "starting rules count as empty"
+        );
+        assert!(
+            fresh
+                .gaps
+                .iter()
+                .any(|gap| gap.contains("context `personal`") && gap.contains("no project")),
+            "{:?}",
+            fresh.gaps
+        );
+        assert_eq!(fresh.counts[&FileType::Rules], 2);
+
+        fs::write(
+            root.join("me/AGENTS.md"),
+            "---\ntype: rules\nschema: 1\nscope: all\n---\n\n# My rules for every agent\n\nAnswer in French.\n",
+        )
+        .expect("fill");
+        fs::create_dir_all(root.join("contexts/gurren")).expect("context");
+        fs::write(
+            root.join("contexts/gurren/context.toml"),
+            "type = \"context\"\nschema = 1\nid = \"gurren\"\n",
+        )
+        .expect("context");
+        let filled = overview(&root).expect("overview");
+        assert_eq!(filled.unfilled, ["contexts/personal/AGENTS.md"]);
+        assert!(
+            filled
+                .gaps
+                .iter()
+                .any(|gap| gap.contains("context `gurren`") && gap.contains("no rules")),
+            "{:?}",
+            filled.gaps
+        );
+    }
+
+    #[test]
+    fn every_type_has_one_schema_line() {
+        for name in [
+            "workspace",
+            "profile",
+            "context",
+            "organization",
+            "project",
+            "rules",
+            "policy",
+            "document",
+            "reference",
+            "recipe",
+            "share",
+            "kit",
+            "idea",
+        ] {
+            let file_type = FileType::parse(name).expect("type");
+            assert_eq!(
+                crate::domain::space::SCHEMAS
+                    .iter()
+                    .filter(|schema| schema.file_type == file_type)
+                    .count(),
+                1,
+                "{name}"
+            );
+        }
     }
 
     #[test]

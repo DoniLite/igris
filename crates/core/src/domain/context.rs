@@ -255,6 +255,8 @@ pub struct Sources<'a> {
     /// What the repository's `.igris/` carries besides its rules: documents,
     /// references, policies, a named organization node; one line each.
     pub project_files: &'a [String],
+    /// The user's workspace root, which the harness can help shape.
+    pub workspace: Option<&'a str>,
     /// Ideas in scope waiting for the owner's review; counted, never shown.
     pub ideas_waiting: usize,
     /// The package size, in bytes; see `PACKAGE_LIMIT`.
@@ -285,6 +287,18 @@ pub fn package(sources: &Sources<'_>) -> ContextPackage {
         ];
         lines.extend(sources.project_files.iter().cloned());
         sections.push(section("Project files", lines, 12, budget(600)));
+    }
+    if let Some(root) = sources.workspace {
+        sections.push(section(
+            "Workspace",
+            vec![
+                format!("The user's Igris workspace is `{root}`: their rules, contexts, projects, and documents."),
+                "When they ask, help them shape it: `igris_space_show` explains it; you edit its files with your own tools.".to_owned(),
+                "Then `igris_space_check` validates them, and `igris_space_sync` shares them once they agree (or `igris space show|check|sync`).".to_owned(),
+            ],
+            3,
+            budget(600),
+        ));
     }
     if !sources.workspace_rules.is_empty() {
         sections.push(verbatim(
@@ -571,6 +585,7 @@ mod tests {
                 workspace_rules: &[],
                 documents: &[],
                 project_files: &[],
+                workspace: None,
                 ideas_waiting: 0,
                 records: &[],
                 limit,
@@ -642,6 +657,7 @@ mod tests {
             workspace_rules: &[],
             documents: &[],
             project_files: &[],
+            workspace: None,
             ideas_waiting: 0,
             records: &[],
             limit: PACKAGE_LIMIT,
@@ -684,6 +700,7 @@ mod tests {
             workspace_rules: &[],
             documents: &[],
             project_files: &[],
+            workspace: None,
             ideas_waiting: 0,
             records: &records,
             limit: PACKAGE_LIMIT,
@@ -781,6 +798,7 @@ mod tests {
                 workspace_rules: &files,
                 documents: &documents,
                 project_files: &[],
+                workspace: None,
                 ideas_waiting: 99,
                 records: &records,
                 limit,
@@ -819,6 +837,32 @@ mod tests {
     }
 
     #[test]
+    fn the_package_names_the_workspace_and_how_to_shape_it() {
+        let package = package(&Sources {
+            project: &project(),
+            checkout: &Checkout::default(),
+            policy: None,
+            instructions: &[],
+            workspace_rules: &[],
+            documents: &[],
+            project_files: &[],
+            workspace: Some("C:/Users/doni/igris-space"),
+            ideas_waiting: 0,
+            records: &[],
+            limit: PACKAGE_LIMIT,
+        });
+        let text = package.render();
+        assert!(text.contains("`C:/Users/doni/igris-space`"), "{text}");
+        for tool in ["igris_space_show", "igris_space_check", "igris_space_sync"] {
+            assert!(text.contains(tool), "{tool} missing: {text}");
+        }
+        assert!(
+            text.contains("your own tools"),
+            "the harness edits with its own tools: {text}"
+        );
+    }
+
+    #[test]
     fn project_instructions_come_first_and_verbatim_then_workspace_rules() {
         let long_line = format!("Always run `cargo test` {}", "z".repeat(400));
         let project_files = [instruction(
@@ -843,6 +887,7 @@ mod tests {
             workspace_rules: &rules,
             documents: &documents,
             project_files: &[],
+            workspace: None,
             ideas_waiting: 0,
             records: &[],
             limit: PACKAGE_LIMIT,
@@ -887,6 +932,7 @@ mod tests {
             workspace_rules: &[],
             documents: &[],
             project_files: &[],
+            workspace: None,
             ideas_waiting: 0,
             records: &[],
             limit: PACKAGE_LIMIT,

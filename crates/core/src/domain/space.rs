@@ -105,6 +105,106 @@ impl FileType {
     }
 }
 
+/// What a file of one type holds, told to a harness that helps the user
+/// fill the workspace; it follows docs/formats/workspace.md.
+pub struct Schema {
+    pub file_type: FileType,
+    pub format: &'static str,
+    pub required: &'static str,
+    pub optional: &'static str,
+}
+
+const fn schema(
+    file_type: FileType,
+    format: &'static str,
+    required: &'static str,
+    optional: &'static str,
+) -> Schema {
+    Schema {
+        file_type,
+        format,
+        required,
+        optional,
+    }
+}
+
+/// The schema 1 of each type.
+pub const SCHEMAS: &[Schema] = &[
+    schema(
+        FileType::Workspace,
+        "TOML, only igris.toml at the root",
+        "kind (personal or organization), owner",
+        "nothing",
+    ),
+    schema(
+        FileType::Profile,
+        "TOML",
+        "name",
+        "languages, anything for the user's own use",
+    ),
+    schema(
+        FileType::Context,
+        "TOML",
+        "id",
+        "kind (employer, client, personal, community, other), name",
+    ),
+    schema(
+        FileType::Organization,
+        "TOML",
+        "id",
+        "name, [node] (id, address HOST:PORT, fingerprint)",
+    ),
+    schema(
+        FileType::Project,
+        "TOML",
+        "id, remote, context or organization",
+        "branch (default main), assets",
+    ),
+    schema(
+        FileType::Rules,
+        "Markdown",
+        "nothing besides type and schema",
+        "scope (default all); the body is given to agents verbatim",
+    ),
+    schema(
+        FileType::Policy,
+        "TOML",
+        "nothing besides type and schema",
+        "scope (default all), deny and ask rules",
+    ),
+    schema(
+        FileType::Document,
+        "Markdown",
+        "nothing besides type and schema",
+        "scope (default all), audience; agents see its path and first heading",
+    ),
+    schema(
+        FileType::Reference,
+        "TOML",
+        "id, kind, location (never a secret value)",
+        "name, sha256, size, note",
+    ),
+    schema(
+        FileType::Recipe,
+        "TOML",
+        "id, command (a list) or kit",
+        "output, sha256, size, note",
+    ),
+    schema(
+        FileType::Share,
+        "TOML",
+        "id, audience (contributors)",
+        "projects, include (workspace paths), cache",
+    ),
+    schema(FileType::Kit, "TOML", "id (or name)", "see spec 0009"),
+    schema(
+        FileType::Idea,
+        "Markdown",
+        "id, status (review, ripe, promoted, dropped)",
+        "scope (default all), captured, from, promoted_to, reason",
+    ),
+];
+
 /// Who owns a workspace.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]

@@ -66,6 +66,7 @@ The MCP tools are:
 - `igris_session_read`: read a record of the current project by id, to resume another session's work; with `node`, a record a peer shares.
 - `igris_project_list` and `igris_focus`: work on any project from wherever the harness started. Outside a project, `igris_context` lists the projects; `igris_focus {project}` makes one the session's focus and returns its package, with the checkout path for the harness's own file tools. Context, records, memory search, and tasks then follow the focus, one project at a time; the session keeps one record per project and resumes it when it comes back. The focus is kept per harness session (`focus/` next to the registry), so it survives a restart of the server; `igris focus` shows it, and `igris focus --session ID PROJECT|--clear` changes it.
 - `igris_idea_add` and `igris_idea_list`: keep an idea for later from the chat, out of the current work, and list those waiting (never their text). The scope defaults to the session's project. See [Ideas](#ideas).
+- `igris_space_show`, `igris_space_check`, `igris_space_sync`: help the user shape their workspace. The agent sees what is filled, what is still empty, and each file type's schema; it edits the files with its own tools; Igris validates them and, when the user agrees, commits and pushes them. See [Workspace](#workspace).
 - `igris_memory_search`: search session records and documents of the current project's organization and the `shared` scope, never another organization's.
 - `igris_task_spawn`, `igris_task_list`, `igris_task_read`, `igris_task_cancel`: start another harness on a task of the current project's organization, follow it, stop it. Listed only when the server can reach the daemon; never another organization's tasks.
 - `igris_task_message`: send a short message to a running task of the organization, here or on a peer. The receiving session reads it, with its sender, in the result of its next Igris tool call and in its context package, as data rather than an instruction. Messages are limited to 2000 bytes, refused when they look like a secret, and a task holds at most 20 unread.
@@ -115,6 +116,8 @@ igris project check            # validates .igris/, in CI too
 ```
 
 Igris reads them from the checkout: `.igris/AGENTS.md` comes with the project's instruction files, documents are listed in the context package, and the policies apply in that project. A project that names an organization node is asked about once; Igris never contacts a node you have not accepted.
+
+Any harness connected to Igris can help you fill and reorganize the workspace: ask it "help me write my rules for Acme". It calls `igris_space_show` to see what is there and what is still empty, edits the files with its own tools (under its own approvals), checks them with `igris_space_check`, and syncs them with `igris_space_sync` when you agree.
 
 The same steps one by one:
 

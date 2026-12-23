@@ -85,7 +85,7 @@ impl Server {
     }
 
     /// The workspace of the session's project, else the registry's.
-    fn space_root(&self) -> Result<PathBuf, String> {
+    pub(crate) fn space_root(&self) -> Result<PathBuf, String> {
         if let Some(root) = self
             .context
             .as_ref()

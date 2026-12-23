@@ -6,6 +6,7 @@ pub(crate) mod ideas;
 pub(crate) mod memory;
 pub(crate) mod messages;
 pub(crate) mod sessions;
+pub(crate) mod space;
 pub(crate) mod tasks;
 pub(crate) mod workspace;
 
@@ -17,6 +18,7 @@ pub(crate) fn all() -> Vec<Value> {
     tools.extend(focus::tools());
     tools.extend(ideas::tools());
     tools.extend(memory::tools());
+    tools.extend(space::tools());
     tools.extend(tasks::tools());
     tools.extend(messages::tools());
     tools.extend(workspace::tools());

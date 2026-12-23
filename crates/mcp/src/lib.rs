@@ -28,6 +28,9 @@ const TOOLS: &[&str] = &[
     "igris_idea_add",
     "igris_idea_list",
     "igris_memory_search",
+    "igris_space_show",
+    "igris_space_check",
+    "igris_space_sync",
     "igris_task_spawn",
     "igris_task_list",
     "igris_task_read",
@@ -253,6 +256,9 @@ impl Server {
             "igris_idea_add" => self.idea_add(&args)?,
             "igris_idea_list" => self.idea_list(&args)?,
             "igris_memory_search" => self.search(&args)?,
+            "igris_space_show" => self.space_show()?,
+            "igris_space_check" => self.space_check()?,
+            "igris_space_sync" => self.space_sync()?,
             "igris_task_spawn" => self.task_spawn(&args)?,
             "igris_task_list" => self.task_list(&args)?,
             "igris_node_list" => self.node_list()?,
@@ -395,6 +401,9 @@ mod tests {
             "igris_idea_add",
             "igris_idea_list",
             "igris_memory_search",
+            "igris_space_show",
+            "igris_space_check",
+            "igris_space_sync",
         ];
         assert_eq!(tool_names(&mut server), session_tools);
         let (error, text) = call(&mut server, "igris_task_list", json!({}));

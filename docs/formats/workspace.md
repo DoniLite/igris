@@ -56,6 +56,8 @@ The context package of a project carries, after the project's own instruction fi
 
 A file scoped to another context, organization, or project never reaches the package. A file without `scope` is `all`: it reaches every project, so give company material its scope. The package tells the agent to follow the project's own instructions where a workspace rule disagrees, and to say so.
 
+The package also names the workspace and the tools a harness uses to help shape it (`igris_space_show`, `igris_space_check`, `igris_space_sync`). `igris_space_show` counts a rules or document file as still empty while its body holds only headings and the starting text of `igris space init`.
+
 ## Catalog
 
 `igris space check` writes `catalog.json` at the root: the valid typed files with their type, id, scope, and path, sorted, without timestamps. Machines read it to know what exists without scanning; Igris rebuilds it, nobody edits it.

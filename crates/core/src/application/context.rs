@@ -83,6 +83,9 @@ pub fn resolve(inputs: &Inputs<'_>) -> Result<ContextPackage, String> {
         Some(space_root) => workspace_layers(space_root, project)?,
         None => (Vec::new(), Vec::new(), 0),
     };
+    let workspace = inputs
+        .space
+        .map(|space_root| space_root.display().to_string().replace('\\', "/"));
     let mut carried = project_files::listed(root);
     match project_files::read(root) {
         Ok(Some(found)) => {
@@ -106,6 +109,7 @@ pub fn resolve(inputs: &Inputs<'_>) -> Result<ContextPackage, String> {
         workspace_rules: &workspace_rules,
         documents: &documents,
         project_files: &carried,
+        workspace: workspace.as_deref(),
         ideas_waiting,
         records: &records,
         limit: inputs.limit,
