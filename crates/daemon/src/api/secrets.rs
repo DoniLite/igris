@@ -283,15 +283,25 @@ mod tests {
         assert!(!answer.to_string().contains(VALUE), "{answer}");
         assert!(fixture.keystore_is_empty());
         let big = json!({"value": "x".repeat(64 * 1024), "env": "X"}).to_string();
-        let (status, _) = crate::client::request(
+        // The server answers 413 without reading the whole body; some
+        // systems (macOS) then reset the connection before the client reads
+        // the answer. Either way the body is refused.
+        match crate::client::request(
             fixture.port(),
             "POST",
             "/v1/secrets/a.b",
             Some(crate::api::fixture::TOKEN),
             Some(&big),
-        )
-        .expect("request");
-        assert_eq!(status, 413);
+        ) {
+            Ok((status, _)) => assert_eq!(status, 413),
+            Err(error) => assert!(
+                ["reset", "broken pipe", "aborted"]
+                    .iter()
+                    .any(|cut| error.to_lowercase().contains(cut)),
+                "{error}"
+            ),
+        }
+        assert!(fixture.keystore_is_empty());
     }
 
     #[test]
