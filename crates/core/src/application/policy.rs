@@ -4,6 +4,7 @@
 //! file per context, in a machine-local directory.
 
 use crate::adapters::policy_file;
+use crate::application::project_files;
 use crate::domain::policy::{Action, Decision, Policy, PolicyRules};
 use crate::domain::registry::Registry;
 use std::path::Path;
@@ -75,22 +76,30 @@ pub fn decide_focused(
         Action::Command(_) => (None, None),
     };
     let mut organizations: Vec<&str> = Vec::new();
+    let mut checkouts: Vec<&str> = Vec::new();
     for project in [working, focused, target].into_iter().flatten() {
         if !organizations.contains(&project.organization.as_str()) {
             organizations.push(&project.organization);
         }
+        if !checkouts.contains(&project.path.as_str()) {
+            checkouts.push(&project.path);
+        }
     }
-    let mut decisions = Vec::new();
+    let mut policies = Vec::new();
     for organization in organizations {
-        let Some(policy) = load(dir, organization)? else {
-            continue;
-        };
-        decisions.push(match (action, path.as_deref()) {
+        policies.extend(load(dir, organization)?);
+    }
+    // A project's own `.igris/policies/` (layer 4) only add restrictions.
+    for checkout in checkouts {
+        policies.extend(project_files::policies(Path::new(checkout))?);
+    }
+    let decisions = policies
+        .iter()
+        .map(|policy| match (action, path.as_deref()) {
             (Action::Read(_), Some(path)) => policy.evaluate(Action::Read(path)),
             (Action::Write(_), Some(path)) => policy.evaluate(Action::Write(path)),
             _ => policy.evaluate(action),
         });
-    }
     Ok(Decision::strictest(decisions))
 }
 
@@ -184,6 +193,40 @@ deny = ["C:/Projects/OBAAS/**", "**/.env*"]
 [commands]
 ask = ["git push*"]
 "#;
+
+    #[test]
+    fn a_project_s_own_policies_apply_with_no_context_policy() {
+        let dir = TempDir::new("dotigris");
+        let checkout = dir.0.join("lib");
+        let policies = checkout.join(".igris/policies");
+        fs::create_dir_all(&policies).expect("dir");
+        fs::write(
+            policies.join("data.toml"),
+            "schema_version = 1\n[paths]\ndeny = [\"data/prod/**\"]\n[commands]\nask = [\"terraform apply*\"]\n",
+        )
+        .expect("policy");
+        let root = checkout.display().to_string().replace('\\', "/");
+        let registry: Registry = toml::from_str(&format!(
+            "schema_version = 1\n[machine]\nid = \"m\"\nos = \"windows\"\n[control_plane]\nremote = \"r\"\nrevision = \"main\"\n[[projects]]\nid = \"lib\"\norganization = \"oss\"\nremote = \"r\"\nrevision = \"main\"\npath = '{root}'\n"
+        ))
+        .expect("registry");
+        let read = decide(
+            &registry,
+            &dir.0.join("policies"),
+            "C:/Users/me",
+            Action::Read(&format!("{root}/data/prod/users.csv")),
+        )
+        .expect("decision");
+        assert!(matches!(read, Decision::Deny(_)), "{read:?}");
+        let command = decide(
+            &registry,
+            &dir.0.join("policies"),
+            &root,
+            Action::Command("terraform apply"),
+        )
+        .expect("decision");
+        assert!(matches!(command, Decision::Ask(_)), "{command:?}");
+    }
 
     #[test]
     fn the_working_context_policy_denies_another_organization() {

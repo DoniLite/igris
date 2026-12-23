@@ -209,6 +209,9 @@ pub struct Sources<'a> {
     pub workspace_rules: &'a [Instruction],
     /// Workspace documents in scope, one line each.
     pub documents: &'a [String],
+    /// What the repository's `.igris/` carries besides its rules: documents,
+    /// references, policies, a named organization node; one line each.
+    pub project_files: &'a [String],
     /// Ideas in scope waiting for the owner's review; counted, never shown.
     pub ideas_waiting: usize,
     /// The package size, in bytes; see `PACKAGE_LIMIT`.
@@ -233,6 +236,13 @@ pub fn package(sources: &Sources<'_>) -> ContextPackage {
             budget(INSTRUCTIONS_BUDGET),
         ),
     ];
+    if !sources.project_files.is_empty() {
+        let mut lines = vec![
+            "From the repository's `.igris/`, shared by its maintainers with everyone working on it; read a document in the checkout when it helps.".to_owned(),
+        ];
+        lines.extend(sources.project_files.iter().cloned());
+        sections.push(section("Project files", lines, 12, budget(600)));
+    }
     if !sources.workspace_rules.is_empty() {
         sections.push(verbatim(
             "Workspace rules",
@@ -534,6 +544,7 @@ mod tests {
             instructions: &files,
             workspace_rules: &[],
             documents: &[],
+            project_files: &[],
             ideas_waiting: 0,
             records: &[],
             limit: PACKAGE_LIMIT,
@@ -575,6 +586,7 @@ mod tests {
             instructions: &[],
             workspace_rules: &[],
             documents: &[],
+            project_files: &[],
             ideas_waiting: 0,
             records: &records,
             limit: PACKAGE_LIMIT,
@@ -671,6 +683,7 @@ mod tests {
                 instructions: &files,
                 workspace_rules: &files,
                 documents: &documents,
+                project_files: &[],
                 ideas_waiting: 99,
                 records: &records,
                 limit,
@@ -732,6 +745,7 @@ mod tests {
             instructions: &project_files,
             workspace_rules: &rules,
             documents: &documents,
+            project_files: &[],
             ideas_waiting: 0,
             records: &[],
             limit: PACKAGE_LIMIT,
@@ -775,6 +789,7 @@ mod tests {
             instructions: &files,
             workspace_rules: &[],
             documents: &[],
+            project_files: &[],
             ideas_waiting: 0,
             records: &[],
             limit: PACKAGE_LIMIT,

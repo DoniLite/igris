@@ -289,6 +289,12 @@ fn projects(
     }
     let applied = start::apply(root, registry_path, &proposals)?;
     println!("{} step(s) done", applied.steps.len());
+    // A checkout's `.igris/` may name an organization node: ask once.
+    for proposal in &proposals {
+        if !matches!(proposal.action, Action::Skip(_)) {
+            super::project::first_contact(registry_path, Path::new(&proposal.path), interactive)?;
+        }
+    }
     Ok(proposals
         .iter()
         .any(|proposal| matches!(proposal.action, Action::Create { .. })))
@@ -346,7 +352,7 @@ fn list(text: &str) -> Vec<String> {
         .collect()
 }
 
-fn ask(question: &str) -> Result<String, String> {
+pub(crate) fn ask(question: &str) -> Result<String, String> {
     print!("{question}");
     std::io::stdout()
         .flush()

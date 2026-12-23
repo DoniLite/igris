@@ -4,7 +4,7 @@
 //! read.
 
 use crate::adapters::git;
-use crate::application::{policy, session, space};
+use crate::application::{policy, project_files, session, space};
 use crate::domain::context::{self, Checkout, ContextPackage, Instruction, Sources};
 use crate::domain::path::is_within;
 use crate::domain::registry::Project;
@@ -67,7 +67,11 @@ pub fn resolve(inputs: &Inputs<'_>) -> Result<ContextPackage, String> {
         commits_since,
     };
     let rules = policy::load_rules(inputs.policies_dir, &project.organization)?;
-    let instructions: Vec<Instruction> = instruction_files(root, inputs.cwd)
+    let mut files = instruction_files(root, inputs.cwd);
+    // The repository's `.igris/` rules are its own (layer 4), after the
+    // instruction files harnesses load themselves.
+    files.extend(project_files::rules_path(root));
+    let instructions: Vec<Instruction> = files
         .into_iter()
         .map(|path| Instruction {
             text: read_bounded(&root.join(&path)).unwrap_or_default(),
@@ -79,6 +83,21 @@ pub fn resolve(inputs: &Inputs<'_>) -> Result<ContextPackage, String> {
         Some(space_root) => workspace_layers(space_root, project)?,
         None => (Vec::new(), Vec::new(), 0),
     };
+    let mut carried = project_files::listed(root);
+    match project_files::read(root) {
+        Ok(Some(found)) => {
+            if let Some(node) = found.node {
+                carried.push(format!(
+                    "- names organization node `{}` at `{}`: Igris contacts it only after the user accepts it once (`igris project check` asks)",
+                    node.id, node.address
+                ));
+            }
+        }
+        Ok(None) => {}
+        Err(message) => carried.push(format!(
+            "- {message} (`igris project check` shows every problem)"
+        )),
+    }
     Ok(context::package(&Sources {
         project,
         checkout: &checkout,
@@ -86,6 +105,7 @@ pub fn resolve(inputs: &Inputs<'_>) -> Result<ContextPackage, String> {
         instructions: &instructions,
         workspace_rules: &workspace_rules,
         documents: &documents,
+        project_files: &carried,
         ideas_waiting,
         records: &records,
         limit: inputs.limit,
@@ -478,6 +498,45 @@ mod tests {
             "{text}"
         );
         assert_eq!(text.matches("AGENTS.md").count(), 1, "{text}");
+    }
+
+    #[test]
+    fn the_project_s_igris_files_reach_the_package_labeled_with_the_project() {
+        let fx = fixture("dotigris");
+        commit(&fx.checkout, "AGENTS.md", "root rules");
+        let put = |path: &str, text: &str| {
+            let file = fx.checkout.join(path);
+            fs::create_dir_all(file.parent().expect("parent")).expect("dir");
+            fs::write(file, text).expect("write");
+        };
+        put(
+            ".igris/AGENTS.md",
+            "# Contributing\n\nRun `just check` before a PR.\n",
+        );
+        put(
+            ".igris/documents/glossary.md",
+            "# Glossary\n\nA ledger is...\n",
+        );
+        put(
+            ".igris/project.toml",
+            "type = \"project\"\nschema = 1\nid = \"app\"\n[organization_node]\nid = \"acme-hq\"\naddress = \"igris.acme.example:7443\"\n",
+        );
+        let text = fx.resolve(&fx.checkout, None);
+        let instructions = text.find("Run `just check` before a PR.").expect("rules");
+        assert!(
+            text.find("root rules").expect("root") < instructions,
+            "{text}"
+        );
+        assert!(text.contains("`.igris/AGENTS.md`"), "{text}");
+        assert!(
+            text.contains("`.igris/documents/glossary.md`: Glossary"),
+            "{text}"
+        );
+        assert!(text.contains("acme-hq"), "{text}");
+        assert!(
+            !text.contains("A ledger is"),
+            "documents are listed, not copied: {text}"
+        );
     }
 
     #[test]

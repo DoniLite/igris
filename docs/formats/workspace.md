@@ -103,3 +103,35 @@ path = "C:/Projects/Gurren/app"
 `igris space start --projects DIR` fills both: it recognizes a checkout by its `origin` remote, compared as `host/owner/repo` in lowercase whatever the URL form, records the checkout of a known project, and writes a project file for a new one (`contexts/<context>/projects/<id>.toml`, `organizations/<organization>/projects/<id>.toml` for an organization you work with, or `projects/<id>.toml` in an organization workspace).
 
 The registry's own `[[projects]]` still work; `igris space migrate --apply` moves them into the workspace (a project file under the context named by its organization) and records their checkouts.
+
+## Project files: `.igris/`
+
+A repository can carry its own Igris files, read from the checkout so they follow the branch you are on. Nothing in them grants anything or runs:
+
+```text
+.igris/
+  project.toml        type = "project", schema = 1, id; optional organization, [organization_node], [context] shares
+  AGENTS.md           rules for agents, shown with the project's instruction files, first and verbatim
+  policies/*.toml     deny and ask rules (the policy format); paths without a leading `**/` or `/` are relative to the repository root
+  documents/*.md      listed in the context package with their title
+  references/*.toml   typed references (see sharing classes)
+```
+
+```toml
+type = "project"
+schema = 1
+id = "billing-api"
+organization = "acme"
+
+[organization_node]
+id = "acme-hq"
+address = "igris.acme.example:7443"
+fingerprint = "sha256:..."   # optional; pinned at first contact otherwise
+
+[context]
+shares = ["engineering"]
+```
+
+- `igris project init [DIR] [--share]` writes `project.toml` (and with `--share` the `AGENTS.md`, `documents/`, and `policies/` skeleton) without overwriting anything; `igris project check [DIR]` reports each problem with its file (invalid project file, policy, or reference; a secret-like file or content; a link, never followed) and fails when there is one, for CI.
+- The project's policies add to the context policy for actions in that project; the strictest decision wins.
+- **First contact**: when a checkout names an organization node this machine has not met, `igris project check` and `igris space start` show the organization, node, address, fingerprint, and the shares asked for, and ask once in a terminal. The answer is kept per node in `nodes.toml` beside the registry; a node whose address or fingerprint changed is asked about again. Without a terminal nothing is contacted, and `igris project node accept|refuse [DIR]` decides. A refused node is never contacted.

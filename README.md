@@ -107,6 +107,15 @@ igris space add model.bin --recipe -- curl -L -o model.bin https://example.com/m
 igris space resolve model                                        # runs the recipe into this machine's cache
 ```
 
+A repository can share rules, policies, and documents with everyone who works on it, open source or not, in `.igris/`:
+
+```powershell
+igris project init --share     # .igris/project.toml, AGENTS.md, documents/, policies/; commit them
+igris project check            # validates .igris/, in CI too
+```
+
+Igris reads them from the checkout: `.igris/AGENTS.md` comes with the project's instruction files, documents are listed in the context package, and the policies apply in that project. A project that names an organization node is asked about once; Igris never contacts a node you have not accepted.
+
 The same steps one by one:
 
 ```powershell
