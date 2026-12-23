@@ -62,6 +62,7 @@ mod tests {
     fn whole(dir: &Path, content: &str) -> Setup {
         Setup {
             harness: "daemon",
+            gaps: Vec::new(),
             files: vec![SetupFile {
                 path: dir.join("igris.service"),
                 format: Format::Whole(content.to_owned()),

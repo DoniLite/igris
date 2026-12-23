@@ -73,6 +73,7 @@ pub fn setup(exe: &str, home: &Path) -> Setup {
     };
     Setup {
         harness: "claude-code",
+        gaps: Vec::new(),
         files: vec![SetupFile {
             format: Format::Json,
             path: home.join("settings.json"),

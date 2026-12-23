@@ -160,6 +160,7 @@ pub fn setup(exe: &str, home: &Path) -> Setup {
     };
     Setup {
         harness: "codex",
+        gaps: Vec::new(),
         files: vec![
             SetupFile {
                 format: Format::Json,

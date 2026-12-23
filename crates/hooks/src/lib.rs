@@ -14,10 +14,16 @@ pub enum Harness {
     ClaudeCode,
     Codex,
     Hermes,
+    Antigravity,
 }
 
 impl Harness {
-    pub const ALL: [Harness; 3] = [Harness::ClaudeCode, Harness::Codex, Harness::Hermes];
+    pub const ALL: [Harness; 4] = [
+        Harness::ClaudeCode,
+        Harness::Codex,
+        Harness::Hermes,
+        Harness::Antigravity,
+    ];
 
     /// The environment variable through which the harness gives its
     /// session id, the one its hooks report, to the processes it starts,
@@ -26,7 +32,7 @@ impl Harness {
         match self {
             Harness::ClaudeCode => Some("CLAUDE_CODE_SESSION_ID"),
             Harness::Codex => Some("CODEX_THREAD_ID"),
-            Harness::Hermes => None,
+            Harness::Hermes | Harness::Antigravity => None,
         }
     }
 
@@ -36,7 +42,7 @@ impl Harness {
     pub fn session_context_limit(self) -> usize {
         match self {
             Harness::ClaudeCode => 9_500,
-            Harness::Codex | Harness::Hermes => 8 * 1024,
+            Harness::Codex | Harness::Hermes | Harness::Antigravity => 8 * 1024,
         }
     }
 
@@ -45,6 +51,7 @@ impl Harness {
             Harness::ClaudeCode => "claude-code",
             Harness::Codex => "codex",
             Harness::Hermes => "hermes",
+            Harness::Antigravity => "antigravity",
         }
     }
 
@@ -53,8 +60,9 @@ impl Harness {
             "claude-code" => Ok(Harness::ClaudeCode),
             "codex" => Ok(Harness::Codex),
             "hermes" => Ok(Harness::Hermes),
+            "antigravity" | "agy" => Ok(Harness::Antigravity),
             _ => Err(format!(
-                "unsupported harness `{name}`; supported: claude-code, codex, hermes"
+                "unsupported harness `{name}`; supported: claude-code, codex, hermes, antigravity"
             )),
         }
     }
@@ -94,11 +102,26 @@ pub fn parse(harness: Harness, input: &str) -> Result<Request, String> {
         .filter(|cwd| !cwd.is_empty())
         .ok_or("hook payload has no `cwd`")?
         .to_owned();
-    let tool = payload
-        .get("tool_name")
-        .and_then(Value::as_str)
-        .unwrap_or_default();
-    let input = payload.get("tool_input").cloned().unwrap_or(Value::Null);
+    // Antigravity nests the call: `toolCall: {name, args}`.
+    let (tool, input) = match harness {
+        Harness::Antigravity => (
+            payload
+                .pointer("/toolCall/name")
+                .and_then(Value::as_str)
+                .unwrap_or_default(),
+            payload
+                .pointer("/toolCall/args")
+                .cloned()
+                .unwrap_or(Value::Null),
+        ),
+        _ => (
+            payload
+                .get("tool_name")
+                .and_then(Value::as_str)
+                .unwrap_or_default(),
+            payload.get("tool_input").cloned().unwrap_or(Value::Null),
+        ),
+    };
     let actions = match kind(harness, tool) {
         Kind::Read => path(&input).map(ToolAction::Read).into_iter().collect(),
         Kind::Write => path(&input).map(ToolAction::Write).into_iter().collect(),
@@ -120,10 +143,16 @@ pub fn parse(harness: Harness, input: &str) -> Result<Request, String> {
 pub fn render(harness: Harness, decision: &Decision) -> String {
     let blocked = |reason: &str| match harness {
         Harness::Hermes => serde_json::json!({"decision": "block", "reason": reason}),
+        Harness::Antigravity => serde_json::json!({"decision": "deny", "reason": reason}),
         Harness::ClaudeCode | Harness::Codex => pre_tool_use("deny", reason),
     };
     match (harness, decision) {
-        (Harness::Hermes, Decision::NoObjection) => "{}".to_owned(),
+        // Antigravity parses answers strictly: only `decision` and
+        // `reason`, and `{}` for its own permission checks.
+        (Harness::Hermes | Harness::Antigravity, Decision::NoObjection) => "{}".to_owned(),
+        (Harness::Antigravity, Decision::Ask(reason)) => {
+            serde_json::json!({"decision": "ask", "reason": reason}).to_string()
+        }
         (_, Decision::NoObjection) => String::new(),
         (_, Decision::Deny(reason)) => blocked(reason).to_string(),
         (Harness::ClaudeCode, Decision::Ask(reason)) => pre_tool_use("ask", reason).to_string(),
@@ -161,20 +190,37 @@ fn kind(harness: Harness, tool: &str) -> Kind {
         (Harness::Hermes, "read_file" | "search_files") => Kind::Read,
         (Harness::Hermes, "write_file" | "patch") => Kind::Write,
         (Harness::Hermes, "terminal") => Kind::Command,
+        (Harness::Antigravity, "read_file" | "view_file") => Kind::Read,
+        (
+            Harness::Antigravity,
+            "write_file"
+            | "edit_file"
+            | "write_to_file"
+            | "replace_file_content"
+            | "multi_replace_file_content",
+        ) => Kind::Write,
+        (Harness::Antigravity, "run_command") => Kind::Command,
         _ => Kind::Unknown,
     }
 }
 
 fn path(input: &Value) -> Option<String> {
-    ["file_path", "notebook_path", "path"]
-        .iter()
-        .find_map(|key| input.get(key).and_then(Value::as_str))
-        .filter(|path| !path.is_empty())
-        .map(str::to_owned)
+    [
+        "file_path",
+        "notebook_path",
+        "path",
+        "Path",
+        "TargetFile",
+        "AbsolutePath",
+    ]
+    .iter()
+    .find_map(|key| input.get(key).and_then(Value::as_str))
+    .filter(|path| !path.is_empty())
+    .map(str::to_owned)
 }
 
 fn command(input: &Value) -> Option<String> {
-    match input.get("command")? {
+    match input.get("command").or_else(|| input.get("CommandLine"))? {
         Value::String(text) => Some(text.clone()),
         Value::Array(items) => {
             let words: Vec<&str> = items.iter().filter_map(Value::as_str).collect();
@@ -252,6 +298,17 @@ pub fn identity(input: &str) -> Option<Identity> {
             .filter(|value| !value.is_empty())
             .map(str::to_owned)
     };
+    if let Some(conversation) = text("conversationId") {
+        // Antigravity: a subagent runs its own conversation under the root.
+        let root = text("rootConversationId").unwrap_or_else(|| conversation.clone());
+        return Some(Identity {
+            agent: (conversation != root).then_some(conversation),
+            session: root,
+            agent_type: None,
+            event: text("hookEventName").unwrap_or_default(),
+            cwd: text("cwd"),
+        });
+    }
     Some(Identity {
         session: text("session_id")?,
         agent: text("agent_id"),
@@ -285,7 +342,26 @@ pub fn render_stop(harness: Harness, message: &str) -> String {
         }
         Harness::Codex => pre_tool_use("deny", message).to_string(),
         Harness::Hermes => serde_json::json!({"decision": "block", "reason": message}).to_string(),
+        Harness::Antigravity => {
+            serde_json::json!({"decision": "deny", "reason": message}).to_string()
+        }
     }
+}
+
+/// The pre-tool answer when Igris itself fails, for a harness whose hooks
+/// let a call through on a failing hook (Antigravity): a block, rather
+/// than a check silently skipped. Other harnesses keep their own failure
+/// setting.
+pub fn render_failure(harness: Harness, error: &str) -> Option<String> {
+    (harness == Harness::Antigravity).then(|| {
+        serde_json::json!({
+            "decision": "deny",
+            "reason": format!(
+                "Igris could not decide ({error}); it blocks the call rather than let it through unchecked"
+            ),
+        })
+        .to_string()
+    })
 }
 
 /// The working directory of a session-start hook payload.
@@ -306,7 +382,15 @@ pub fn session_start_cwd(harness: Harness, input: &str) -> Result<String, String
 /// The session-start hook response that adds `context` for the model.
 /// Empty context produces no output.
 pub fn render_session_start(harness: Harness, context: &str) -> String {
-    let _ = harness;
+    if harness == Harness::Antigravity {
+        // Antigravity wants valid JSON every time, and adds context as an
+        // injected system message.
+        if context.is_empty() {
+            return "{}".to_owned();
+        }
+        return serde_json::json!({"injectSteps": [{"systemMessage": {"systemMessage": context}}]})
+            .to_string();
+    }
     if context.is_empty() {
         return String::new();
     }
@@ -593,5 +677,116 @@ mod tests {
         assert_eq!(identity(&start).expect("identity").event, "SessionStart");
         let tool = json!({"session_id":"h1","hook_event_name":"pre_tool_call"}).to_string();
         assert_eq!(identity(&tool).expect("identity").event, "PreToolUse");
+    }
+
+    /// An Antigravity payload as `agy` 1.6.3 sends it (camelCase, the tool
+    /// under `toolCall`).
+    fn agy(tool: &str, args: Value) -> String {
+        json!({
+            "conversationId": "c2", "rootConversationId": "c1",
+            "hookEventName": "PreToolUse", "cwd": "C:/w", "stepIdx": 3,
+            "workspacePaths": ["C:/w"], "modelName": "m",
+            "toolCall": {"id": "call_1", "name": tool, "args": args},
+        })
+        .to_string()
+    }
+
+    #[test]
+    fn antigravity_tools_map_to_actions() {
+        let read = parse(
+            Harness::Antigravity,
+            &agy("read_file", json!({"Path": "C:/w/.env"})),
+        );
+        assert_eq!(
+            read.expect("read"),
+            Request {
+                cwd: "C:/w".into(),
+                actions: vec![ToolAction::Read("C:/w/.env".into())]
+            }
+        );
+        for (tool, args) in [
+            ("write_file", json!({"Path": "C:/w/a.txt", "Content": "x"})),
+            (
+                "edit_file",
+                json!({"Path": "C:/w/a.txt", "Target": "a", "Replacement": "b"}),
+            ),
+            ("write_to_file", json!({"TargetFile": "C:/w/a.txt"})),
+        ] {
+            let request = parse(Harness::Antigravity, &agy(tool, args)).expect("write");
+            assert_eq!(
+                request.actions,
+                vec![ToolAction::Write("C:/w/a.txt".into())],
+                "{tool}"
+            );
+        }
+        let command = parse(
+            Harness::Antigravity,
+            &agy(
+                "run_command",
+                json!({"CommandLine": "git push", "WaitMsBeforeAsync": 5000}),
+            ),
+        );
+        assert_eq!(
+            command.expect("command").actions,
+            vec![ToolAction::Command("git push".into())]
+        );
+        let unknown = parse(
+            Harness::Antigravity,
+            &agy("search_web", json!({"Query": "x"})),
+        );
+        assert!(unknown.expect("unknown").actions.is_empty());
+    }
+
+    #[test]
+    fn antigravity_receives_only_a_decision_and_a_reason() {
+        assert_eq!(render(Harness::Antigravity, &Decision::NoObjection), "{}");
+        let denied = json_of(&render(
+            Harness::Antigravity,
+            &Decision::Deny("no .env".into()),
+        ));
+        assert_eq!(denied, json!({"decision": "deny", "reason": "no .env"}));
+        let asked = json_of(&render(
+            Harness::Antigravity,
+            &Decision::Ask("push?".into()),
+        ));
+        assert_eq!(asked, json!({"decision": "ask", "reason": "push?"}));
+        let stop = json_of(&render_stop(Harness::Antigravity, "stopped"));
+        assert_eq!(stop, json!({"decision": "deny", "reason": "stopped"}));
+        assert_eq!(
+            render_failure(Harness::Antigravity, "boom")
+                .as_deref()
+                .map(json_of),
+            Some(
+                json!({"decision": "deny", "reason": "Igris could not decide (boom); it blocks the call rather than let it through unchecked"})
+            )
+        );
+        assert_eq!(render_failure(Harness::ClaudeCode, "boom"), None);
+    }
+
+    #[test]
+    fn antigravity_sessions_and_subagents_come_from_conversation_ids() {
+        let who = identity(&agy("read_file", json!({}))).expect("identity");
+        assert_eq!(who.session, "c1");
+        assert_eq!(who.agent.as_deref(), Some("c2"));
+        assert_eq!(who.event, "PreToolUse");
+        assert_eq!(who.cwd.as_deref(), Some("C:/w"));
+        let main = json!({"conversationId": "c1", "rootConversationId": "c1", "hookEventName": "SessionStart", "cwd": "C:/w"}).to_string();
+        assert_eq!(identity(&main).expect("main").agent, None);
+        assert_eq!(
+            session_start_cwd(Harness::Antigravity, &main).as_deref(),
+            Ok("C:/w")
+        );
+    }
+
+    #[test]
+    fn antigravity_context_arrives_as_an_injected_system_message() {
+        let answer = json_of(&render_session_start(Harness::Antigravity, "the package"));
+        assert_eq!(
+            answer,
+            json!({"injectSteps": [{"systemMessage": {"systemMessage": "the package"}}]})
+        );
+        assert_eq!(render_session_start(Harness::Antigravity, ""), "{}");
+        assert_eq!(Harness::parse("agy"), Ok(Harness::Antigravity));
+        assert_eq!(Harness::parse("antigravity"), Ok(Harness::Antigravity));
     }
 }

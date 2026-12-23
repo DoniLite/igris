@@ -27,6 +27,7 @@ pub fn setup(exe: &str, home: &Path) -> Setup {
     let observe = command_line(exe, &["hook", "observe", "--harness", "hermes"]);
     Setup {
         harness: "hermes",
+        gaps: Vec::new(),
         files: Vec::new(),
         registrations: Vec::new(),
         manual: vec![format!(

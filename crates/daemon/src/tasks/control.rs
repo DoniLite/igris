@@ -284,7 +284,9 @@ impl Tasks {
                 format!("{} session {}", seen.harness, short(&seen.session)),
             )
         });
-        if seen.event == "SessionEnd" {
+        // Antigravity has no session end: its `Stop` ends a turn, and the
+        // next call reopens the session.
+        if seen.event == "SessionEnd" || seen.event == "Stop" {
             for entry in self.list(None) {
                 let task = entry.task();
                 if task.id == session_id || task.parent.as_deref() == Some(session_id.as_str()) {
@@ -426,6 +428,22 @@ mod tests {
             2,
             "observed records were not kept"
         );
+    }
+
+    #[test]
+    fn an_antigravity_turn_ends_at_stop_and_reopens_at_the_next_call() {
+        let (_scratch, tasks) = tasks("agy-stop");
+        let session = tasks
+            .observe(&seen("antigravity", None, "SessionStart"), None)
+            .expect("session");
+        tasks
+            .observe(&seen("antigravity", None, "Stop"), None)
+            .expect("stop");
+        assert_eq!(session.task().status, TaskStatus::Succeeded);
+        tasks
+            .observe(&seen("antigravity", None, "PreToolUse"), None)
+            .expect("next turn");
+        assert_eq!(session.task().status, TaskStatus::Running);
     }
 
     #[test]

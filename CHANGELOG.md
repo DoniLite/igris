@@ -33,6 +33,7 @@ First release. Igris observes coding harnesses, adds per-context restrictions th
 ### Antigravity CLI
 
 - Antigravity CLI (`agy`) is Igris's fifth harness, `--harness antigravity` or its alias `agy` (spec 0013 A1): `igris task spawn --harness agy` runs it headless in the task's worktree (instruction on stdin, `--sandbox`, `stream-json`) and reads its final `result` event, with given secrets redacted. Igris refuses `--dangerously-skip-permissions` and `--mode auto` for it, from the registry too and under another executor name for the same program. A harness can declare aliases and refused arguments.
+- `igris setup --harness agy` writes the named hook `igris` in `~/.gemini/config/hooks.json` (context at session start, policies and stop signals before every tool, the end of each turn at `Stop`) and the server `mcpServers.igris` in `mcp_config.json`, keeping every other entry (spec 0013 A2). The pre-tool hook answers `{"decision":"deny"|"ask","reason"}` or `{}`, and a block when Igris cannot decide, since Antigravity lets a failed hook through; `igris doctor` lists that fail-open hook as a gap.
 
 ### Secrets
 

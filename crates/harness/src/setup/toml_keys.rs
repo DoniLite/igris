@@ -147,6 +147,7 @@ mod tests {
     fn codex(dir: &Path, command: &str) -> Setup {
         Setup {
             harness: "codex",
+            gaps: Vec::new(),
             files: vec![SetupFile {
                 path: dir.join("home/config.toml"),
                 format: Format::Toml,

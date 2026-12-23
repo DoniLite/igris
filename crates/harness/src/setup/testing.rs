@@ -8,6 +8,7 @@ use std::fs;
 pub(crate) fn setup(dir: &Path) -> Setup {
     Setup {
         harness: "claude-code",
+        gaps: Vec::new(),
         files: vec![SetupFile {
             path: dir.join("home/settings.json"),
             format: Format::Json,

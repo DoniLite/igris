@@ -124,6 +124,7 @@ fn reject_unsupported(pattern: &str) -> Result<(), String> {
 pub fn setup(exe: &str, home: &Path) -> Setup {
     Setup {
         harness: "opencode",
+        gaps: Vec::new(),
         files: vec![SetupFile {
             format: Format::Json,
             path: home.join("opencode.json"),

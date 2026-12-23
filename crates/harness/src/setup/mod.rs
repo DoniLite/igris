@@ -32,6 +32,9 @@ pub struct Setup {
     pub registrations: Vec<Registration>,
     /// Steps Igris cannot perform itself, printed for the person to do.
     pub manual: Vec<String>,
+    /// What the harness cannot enforce even when set up, reported by
+    /// `igris doctor` as gaps.
+    pub gaps: Vec<String>,
     /// Things to know after setup, such as trusting new hooks.
     pub notes: Vec<String>,
 }

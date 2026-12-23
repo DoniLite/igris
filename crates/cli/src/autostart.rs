@@ -18,6 +18,7 @@ const AGENT: &str = "dev.igris.daemon.plist";
 pub(super) fn setup(os: &str, exe: &str, registry: &str, home: &Path) -> Setup {
     let mut setup = Setup {
         harness: TARGET,
+        gaps: Vec::new(),
         files: Vec::new(),
         registrations: Vec::new(),
         manual: Vec::new(),

@@ -57,13 +57,14 @@ Keep native read, edit, write, patch, and shell tools enabled. Igris adds deny o
 
 ## Antigravity CLI
 
-`--harness antigravity`, or its alias `agy`. For now, register the MCP server yourself:
+`--harness antigravity`, or its alias `agy`. `igris setup --harness agy` writes two entries in `~/.gemini/config/` and touches nothing else there:
 
-```sh
-agy mcp add igris /path/to/igris mcp serve
-```
+- `hooks.json`: the named hook `igris`, which runs `igris hook session-start` (Igris's context arrives as a system message), `igris hook pre-tool-use` before every tool (deny becomes `{"decision":"deny"}`, ask becomes `{"decision":"ask"}`, no objection `{}`), and `igris hook observe` at `Stop`, the end of each turn. Hooks of your own sit beside it under other names.
+- `mcp_config.json`: the server `mcpServers.igris`. `agy mcp add` or `agy mcp remove` rewrite this file without its comments.
 
-Igris launches `agy` for tasks with the instruction on standard input, `--sandbox`, and `--output-format stream-json`, and reads the final `result` event. It passes no `--mode`: edits inside the task's worktree go through, and shell commands without an allow rule in your `settings.json` are denied, since nobody can answer a prompt. Igris refuses to run `agy` with `--dangerously-skip-permissions` or `--mode auto`, even from `[executors.antigravity]` or another executor that runs `agy`, because they would bypass Igris's policies. Igris's hooks, context at session start, and policies for Antigravity come next (spec 0013 A2, A3). Igris never reads Antigravity's credentials.
+Antigravity's user hooks fail open: when `igris hook` is missing, too slow (10 s), or crashes, the call goes through with Antigravity's own checks. Igris answers a block when it cannot decide (an invalid payload or policy), rather than exit with an error that would let the call through, and `igris doctor` lists the fail-open hook as a gap. Policies written as Antigravity rules, which do not depend on the hook, come next (spec 0013 A3). A subagent is a conversation whose `conversationId` differs from its `rootConversationId`; a turn ends at `Stop` and the next call reopens the session.
+
+Igris launches `agy` for tasks with the instruction on standard input, `--sandbox`, and `--output-format stream-json`, and reads the final `result` event. It passes no `--mode`: edits inside the task's worktree go through, and shell commands without an allow rule in your `settings.json` are denied, since nobody can answer a prompt. Igris refuses to run `agy` with `--dangerously-skip-permissions` or `--mode auto`, even from `[executors.antigravity]` or another executor that runs `agy`, because they would bypass Igris's policies. Igris never reads Antigravity's credentials.
 
 ## Session records
 
@@ -168,11 +169,11 @@ It then checks the user setup of each harness found, or set up before: an entry 
 
 ### Pre-tool hook
 
-`igris hook pre-tool-use --harness <claude-code|codex|hermes>` reads a hook payload on stdin and prints the harness's hook response. A path is judged by the policy of the project that contains it and by the policy of the project the harness works in (its `cwd`); the strictest wins. So a harness started outside every project still meets the policy of the project whose files it touches. A command is judged by the policy of the project the harness works in. When the session chose a project with `igris_focus`, that project's policy also judges every action, as if the harness worked in it. It adds a dynamic decision on top of the static rules; the static rules remain the guarantee.
+`igris hook pre-tool-use --harness <claude-code|codex|hermes|antigravity>` reads a hook payload on stdin and prints the harness's hook response. A path is judged by the policy of the project that contains it and by the policy of the project the harness works in (its `cwd`); the strictest wins. So a harness started outside every project still meets the policy of the project whose files it touches. A command is judged by the policy of the project the harness works in. When the session chose a project with `igris_focus`, that project's policy also judges every action, as if the harness worked in it. It adds a dynamic decision on top of the static rules; the static rules remain the guarantee.
 
-- Deny becomes a block in every harness. Ask becomes a confirmation prompt in Claude Code; Codex and Hermes hooks cannot ask, so Igris blocks the call and says why.
-- No objection prints nothing (Claude Code, Codex) or `{}` (Hermes): the harness follows its own permissions. Unknown tools get no objection.
-- Without a registry, or for a path and a working folder both outside registered projects, Igris has no objection. An invalid payload or policy exits with status 1, so the harness's own failure setting decides.
+- Deny becomes a block in every harness. Ask becomes a confirmation prompt in Claude Code and Antigravity; Codex and Hermes hooks cannot ask, so Igris blocks the call and says why.
+- No objection prints nothing (Claude Code, Codex) or `{}` (Hermes, Antigravity): the harness follows its own permissions. Unknown tools get no objection.
+- Without a registry, or for a path and a working folder both outside registered projects, Igris has no objection. An invalid payload or policy exits with status 1, so the harness's own failure setting decides; Antigravity, whose hooks fail open, gets a deny instead.
 - Before any policy, the hook reads the stop signal of the session or subagent (`signals/<task id>.json` next to the registry). A stopped session gets the harness's deny with `stopped by <who>: <reason>`; Claude Code also gets `continue: false`, which ends the turn, or only the subagent when the call comes from one. Codex gets the deny alone and attributes no call to a subagent, so stopping a Codex subagent stops its whole session. The signal is a local file: a stop holds while the daemon is down.
 - The hook reports a session or subagent the daemon has not recorded yet, within 1.5 s and without failing when the daemon is down. `igris hook session-start` reports each start, and `igris hook observe --harness <claude-code|codex>` reports `SubagentStart`, `SubagentStop`, and `SessionEnd`.
 

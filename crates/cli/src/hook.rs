@@ -87,12 +87,27 @@ pub(super) fn observe(args: &[String]) -> Result<(), String> {
 use super::option_value;
 
 /// Answers a harness pre-tool hook. Errors exit with status 1, so the
-/// harness's own failure setting decides whether the call proceeds.
+/// harness's own failure setting decides whether the call proceeds; for a
+/// harness that lets calls through on a failing hook (Antigravity), Igris
+/// answers with a block instead.
 pub(super) fn pre_tool_use(args: &[String]) -> Result<(), String> {
     let harness = Harness::parse(
         &option_value(args, "--harness")
             .ok_or_else(|| "hook pre-tool-use requires --harness NAME".to_owned())?,
     )?;
+    match decide_pre_tool(args, harness) {
+        Err(error) => match hooks::render_failure(harness, &error) {
+            Some(answer) => {
+                print!("{answer}");
+                Ok(())
+            }
+            None => Err(error),
+        },
+        done => done,
+    }
+}
+
+fn decide_pre_tool(args: &[String], harness: Harness) -> Result<(), String> {
     let mut input = String::new();
     std::io::stdin()
         .read_to_string(&mut input)

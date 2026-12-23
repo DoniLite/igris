@@ -161,6 +161,9 @@ pub fn check_setup(setup: &Setup, state_dir: &Path, run: Option<Runner<'_>>) -> 
             }
         }
     }
+    for gap in &setup.gaps {
+        report(Severity::Gap, gap.clone());
+    }
     if setup.files.is_empty() && setup.registrations.is_empty() && !setup.manual.is_empty() {
         report(
             Severity::Notice,
@@ -237,6 +240,7 @@ mod setup_tests {
         let value = json!({"command": "igris"});
         Setup {
             harness: "test-harness",
+            gaps: Vec::new(),
             files: vec![SetupFile {
                 path: dir.join("home/config.json"),
                 format: Format::Json,
@@ -261,6 +265,21 @@ mod setup_tests {
 
     fn severities(findings: &[Finding]) -> Vec<Severity> {
         findings.iter().map(|finding| finding.severity).collect()
+    }
+
+    #[test]
+    fn what_a_harness_cannot_enforce_is_a_gap() {
+        let dir = temp("gaps");
+        let mut setup = harness(&dir.0);
+        setup.gaps = vec!["hooks fail open".to_owned()];
+        let findings = check_setup(&setup, &dir.0.join("state"), None);
+        assert!(
+            findings
+                .iter()
+                .any(|finding| finding.severity == Severity::Gap
+                    && finding.message == "hooks fail open"),
+            "{findings:?}"
+        );
     }
 
     #[test]

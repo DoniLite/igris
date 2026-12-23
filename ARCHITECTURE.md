@@ -15,7 +15,7 @@ harnesses/claude/    Claude Code: permission rules from policies; hooks and MCP 
 harnesses/codex/     Codex: prefix rules in an Igris-owned rules file; hooks and config.toml setup
 harnesses/opencode/  OpenCode: policies statements; MCP server setup
 harnesses/hermes/    Hermes: setup snippet (config.yaml is not rewritten)
-harnesses/antigravity/ Antigravity CLI (agy): task executor; hooks, rules, and policies to come (spec 0013)
+harnesses/antigravity/ Antigravity CLI (agy): task executor, user setup (named hook, MCP server), hook answers; policy rules to come (spec 0013)
 install/scripts/     end-user installers (PowerShell, POSIX shell), published with each release
 docs/                product architecture, decisions, and distribution
 .github/             source CI and release automation
