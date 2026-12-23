@@ -2,6 +2,7 @@ pub mod clock;
 pub mod focus;
 pub mod git;
 pub mod inbox;
+pub mod keystore;
 pub mod memory_index;
 pub mod policy_file;
 pub mod program;

@@ -9,6 +9,7 @@ pub mod org;
 pub mod policy;
 pub mod project_files;
 pub mod registry;
+pub mod secrets;
 pub mod session;
 pub mod space;
 pub mod space_sync;

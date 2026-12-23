@@ -136,6 +136,19 @@ igris space fetch <path>                    # bring a document that stayed on th
 
 The workspace is a Git repository; Igris uses the remote's own authentication and stores no credential. Another machine joins with a partial clone: it holds your settings and rules, lists every document through the catalog, and downloads a document only when you or an agent asks for it (the context package lists it with the command). `igris space sync` leaves out files that are invalid, look like secrets, or are larger than 1 MB, and says why. When a file changed on both machines, your version stays and the remote's sits beside it as `<name>.from-remote.<ext>`; nothing is overwritten. Without the remote, the work is committed locally and goes out at the next sync. The daemon takes the remote's new commits every 15 minutes when nothing changed locally.
 
+## Secrets
+
+Give Igris the secrets your work needs, such as each organization's Coolify token, on each machine yourself. Igris keeps the value in the system's credential store (Windows Credential Manager, the macOS login Keychain, the Secret Service on Linux). On a machine without one, such as a server with no desktop session, it keeps the value in a file of its own state readable only by you, and says so. The workspace keeps only a description, next to the organization or context it concerns, so your other machines know which secrets exist:
+
+```powershell
+igris secret set acme.coolify --scope organization:acme --env COOLIFY_TOKEN --description "Coolify API token"
+#   asks for the value without showing it; or pipe it in with --stdin
+igris secret list              # ids, scopes, variables, and present / missing on this machine; never a value
+igris secret remove acme.coolify [--description]
+```
+
+A value is never typed as an argument, never written to the workspace, synced, sent to a peer or a model, or printed. No MCP tool creates or reads one. Giving secrets to the tasks Igris launches comes next (spec 0012).
+
 ## Memory index
 
 Igris indexes session records and the document folders you declare, kept by the documentation convention (`README.md`, `CONTENT.md` or `DECISION.md`, `INDEX.md`):

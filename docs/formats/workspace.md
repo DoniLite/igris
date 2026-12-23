@@ -41,6 +41,7 @@ Files without a type are ignored: READMEs, notes, and assets can sit next to typ
 | `share` | TOML | `id`, `audience` | |
 | `kit` | TOML | `id` (or `name`) | see spec 0009 |
 | `idea` | Markdown | `id`, `status` (`review`, `ripe`, `promoted`, `dropped`) | `scope` (default `all`), `captured`, `from`, `promoted_to`, `reason` |
+| `secret` | TOML | `id`, `env` (a variable name) | `scope` (default `all`), `description`; never a value |
 
 - Ids are plain names: letters, digits, `-`, `_`, `.`, at most 64 characters, not starting with a dot. An id is defined once per type.
 - A scope is `all`, `context:<id>`, `organization:<id>`, or `project:<id>`, and must name a file that exists.

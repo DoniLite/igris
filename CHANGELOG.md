@@ -30,6 +30,10 @@ First release. Igris observes coding harnesses, adds per-context restrictions th
 - Sharing classes: `igris space add` never writes through a link in `assets/` and compares files by streamed hash; `igris space resolve` refuses links in the cache and runs a recipe without a recorded hash every time; a recipe's program is checked after links and `..` are resolved, so it never comes from the workspace or the cache.
 - Secret detection also catches URLs carrying a password (`https://user:pass@host`).
 
+### Secrets
+
+- `igris secret set|list|remove`: secrets a person gives Igris on each machine, kept by the system's credential store (Windows Credential Manager, macOS login Keychain, Linux Secret Service through `keyring-core`), or, where there is none or it does not open within 5 seconds, in a file of the machine's state (`0600` on Unix) that `list` names. The value is typed without being shown or read from standard input, at most 1 KB, never from an argument. The workspace gets a `secret` description (`id`, `scope`, `env`, `description`) next to its organization or context, committed like Igris's other writes; validation rejects a description holding a value. Another machine lists the secret as missing. A scratch registry keeps its values under a service of its own, never the default one's.
+
 ### Daemon and HTTP API
 
 - `igris daemon run|start|stop|status`: a user-level daemon serving a versioned HTTP API on 127.0.0.1, behind a per-start bearer token and a loopback `Host` check. See [docs/api.md](docs/api.md).

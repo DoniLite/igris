@@ -34,6 +34,7 @@ pub enum FileType {
     Share,
     Kit,
     Idea,
+    Secret,
 }
 
 /// The statuses of an idea (decision 0001 §12): captured and waiting for
@@ -59,6 +60,7 @@ impl FileType {
             "share" => FileType::Share,
             "kit" => FileType::Kit,
             "idea" => FileType::Idea,
+            "secret" => FileType::Secret,
             _ => return None,
         })
     }
@@ -78,6 +80,7 @@ impl FileType {
             FileType::Share => "share",
             FileType::Kit => "kit",
             FileType::Idea => "idea",
+            FileType::Secret => "secret",
         }
     }
 
@@ -93,6 +96,7 @@ impl FileType {
                 | FileType::Share
                 | FileType::Kit
                 | FileType::Idea
+                | FileType::Secret
         )
     }
 
@@ -100,7 +104,11 @@ impl FileType {
     fn scoped(self) -> bool {
         matches!(
             self,
-            FileType::Rules | FileType::Policy | FileType::Document | FileType::Idea
+            FileType::Rules
+                | FileType::Policy
+                | FileType::Document
+                | FileType::Idea
+                | FileType::Secret
         )
     }
 }
@@ -202,6 +210,12 @@ pub const SCHEMAS: &[Schema] = &[
         "Markdown",
         "id, status (review, ripe, promoted, dropped)",
         "scope (default all), captured, from, promoted_to, reason",
+    ),
+    schema(
+        FileType::Secret,
+        "TOML",
+        "id, env (a variable name)",
+        "scope (default all), description; never a value",
     ),
 ];
 
@@ -505,8 +519,47 @@ fn check_fields(
             )),
             None => Err("an idea file needs `status`".to_owned()),
         },
+        FileType::Secret => {
+            let env = text_of("env")
+                .filter(|value| !value.trim().is_empty())
+                .ok_or_else(|| "a secret file needs `env`".to_owned())?;
+            if !valid_env_name(env) {
+                return Err("`env` must be a valid environment variable name".to_owned());
+            }
+            for key in ["value", "secret", "token", "password", "key"] {
+                if fields.contains_key(key) {
+                    return Err(format!(
+                        "a secret file holds no value; remove `{key}` and keep only where it lives"
+                    ));
+                }
+            }
+            for (key, value) in fields {
+                if let Some(text) = value.as_str()
+                    && crate::domain::session::looks_like_secret(text)
+                {
+                    return Err(format!(
+                        "field `{key}` looks like a secret value; a secret file describes a secret, it never holds one"
+                    ));
+                }
+            }
+            Ok(())
+        }
         _ => Ok(()),
     }
+}
+
+fn valid_env_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    if !(first.is_ascii_alphabetic() || first == '_') {
+        return false;
+    }
+    if name.len() > 64 {
+        return false;
+    }
+    chars.all(|character| character.is_ascii_alphanumeric() || character == '_')
 }
 
 /// The line of the first conflict marker when `text` holds both ends of a
@@ -653,5 +706,47 @@ mod tests {
         .expect("project");
         assert_eq!(project.owner(), "gurren");
         assert_eq!(project.branch, "main");
+    }
+
+    #[test]
+    fn a_secret_file_is_typed_and_never_holds_a_value() {
+        let secret = typed(
+            "secrets/coolify.toml",
+            "type = \"secret\"\nschema = 1\nid = \"acme.coolify\"\nscope = \"organization:acme\"\nenv = \"COOLIFY_TOKEN\"\ndescription = \"Coolify API token for Acme's deployments\"\n",
+        );
+        assert_eq!(secret.file_type, FileType::Secret);
+        assert_eq!(secret.id.as_deref(), Some("acme.coolify"));
+        assert_eq!(secret.scope, Some(Scope::Organization("acme".to_owned())));
+
+        let missing = problem(
+            "s.toml",
+            "type = \"secret\"\nschema = 1\nid = \"acme.token\"\n",
+        );
+        assert!(missing.message.contains("env"), "{missing:?}");
+
+        let bad = problem(
+            "s.toml",
+            "type = \"secret\"\nschema = 1\nid = \"acme.token\"\nenv = \"1BAD-NAME\"\n",
+        );
+        assert!(bad.message.contains("env"), "{bad:?}");
+
+        let value = problem(
+            "s.toml",
+            "type = \"secret\"\nschema = 1\nid = \"acme.token\"\nenv = \"TOKEN\"\nvalue = \"x\"\n",
+        );
+        assert!(value.message.contains("value"), "{value:?}");
+        assert!(!value.message.contains("\"x\""), "{value:?}");
+
+        let leaked = problem(
+            "s.toml",
+            "type = \"secret\"\nschema = 1\nid = \"acme.token\"\nenv = \"TOKEN\"\ndescription = \"use ghp_abcdefghijklmnopqrstuvwxyz0123456789\"\n",
+        );
+        assert!(leaked.message.contains("secret"), "{leaked:?}");
+        assert!(
+            !leaked
+                .message
+                .contains("ghp_abcdefghijklmnopqrstuvwxyz0123456789"),
+            "message leaked the secret: {leaked:?}"
+        );
     }
 }

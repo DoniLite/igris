@@ -771,6 +771,7 @@ mod tests {
             "share",
             "kit",
             "idea",
+            "secret",
         ] {
             let file_type = FileType::parse(name).expect("type");
             assert_eq!(
@@ -789,5 +790,34 @@ mod tests {
         assert_eq!(slug("Acme Corp."), "acme-corp");
         assert_eq!(slug("  Ünï  "), "n");
         assert_eq!(slug("!!!"), "owner");
+    }
+
+    #[test]
+    fn a_secret_scoped_to_an_unknown_context_is_a_problem() {
+        let scratch = scratch("secret-scope");
+        let root = scratch.0.join("space");
+        init(&root, WorkspaceKind::Personal, "Doni").expect("init");
+        fs::create_dir_all(root.join("contexts/gurren/secrets")).expect("dir");
+        fs::write(
+            root.join("contexts/gurren/secrets/coolify.toml"),
+            "type = \"secret\"\nschema = 1\nid = \"acme.coolify\"\nscope = \"context:gurren\"\nenv = \"COOLIFY_TOKEN\"\ndescription = \"Coolify API token\"\n",
+        )
+        .expect("secret");
+        let scan = check(&root).expect("check");
+        let messages: Vec<&str> = scan.problems.iter().map(|p| p.message.as_str()).collect();
+        assert!(
+            messages
+                .iter()
+                .any(|m| m.contains("context `gurren`") && m.contains("no file defines")),
+            "{messages:?}"
+        );
+        // The entry is reported as a problem like any other scoped type.
+        assert!(
+            scan.entries
+                .iter()
+                .any(|entry| entry.path.ends_with("coolify.toml")),
+            "the file is still typed; only its scope is reported: {:?}",
+            scan.entries
+        );
     }
 }

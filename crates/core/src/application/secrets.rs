@@ -1,0 +1,883 @@
+//! Local secrets (spec 0012): values the person gives Igris on this
+//! machine, kept by the operating system's store (or a file of this
+//! machine's state where there is none), and their descriptions, typed
+//! workspace files that hold no value.
+
+use crate::application::{space, space_sync};
+use crate::domain::peer::is_plain_name;
+use crate::domain::space::{CATALOG, FileType, SCHEMA, Scope};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+/// Largest value kept, in bytes: Windows keeps at most 2560 bytes per
+/// credential, and a value may be stored as UTF-16.
+pub const VALUE_LIMIT: usize = 1024;
+
+/// Why a store could not do what was asked.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StoreError {
+    /// This machine has no such store (no session bus, say): use the file.
+    Unavailable(String),
+    Failed(String),
+}
+
+/// Where values are kept: the operating system's store, or the file of
+/// this machine's state.
+pub trait Keystore {
+    fn set(&self, id: &str, value: &str) -> Result<(), StoreError>;
+    fn get(&self, id: &str) -> Result<Option<String>, StoreError>;
+    /// Removing a value that is not there is not an error.
+    fn remove(&self, id: &str) -> Result<(), StoreError>;
+}
+
+/// What a new secret's description says; `scope`, `env`, and
+/// `description` are used only when the workspace has no description yet.
+#[derive(Debug, Clone, Default)]
+pub struct Description {
+    pub id: String,
+    pub scope: Option<String>,
+    pub env: Option<String>,
+    pub description: Option<String>,
+}
+
+/// Where a value went.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Kept {
+    Os,
+    File,
+}
+
+/// What `set` did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Set {
+    pub store: Kept,
+    /// The description written, relative to the workspace, when there was
+    /// none.
+    pub described: Option<String>,
+    pub commit: Option<String>,
+}
+
+/// Whether this machine holds a described secret's value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum State {
+    Present,
+    Missing,
+    /// Present, in the file of this machine's state.
+    FileStore,
+}
+
+/// One described secret, never its value.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Listed {
+    pub id: String,
+    pub scope: String,
+    pub env: Option<String>,
+    pub description: Option<String>,
+    /// The description, relative to the workspace.
+    pub path: String,
+    pub state: State,
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct Index {
+    #[serde(default)]
+    secrets: Vec<Indexed>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct Indexed {
+    id: String,
+    store: Kept,
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct Values {
+    #[serde(default)]
+    values: BTreeMap<String, String>,
+}
+
+/// The file store: values in this machine's state, readable only by the
+/// user where the system allows saying so.
+pub struct FileStore {
+    path: PathBuf,
+}
+
+impl FileStore {
+    pub fn new(state: &Path) -> Self {
+        FileStore {
+            path: folder(state).join("values.toml"),
+        }
+    }
+
+    fn load(&self) -> Result<Values, StoreError> {
+        match fs::read_to_string(&self.path) {
+            Ok(text) => toml::from_str(&text).map_err(|error| {
+                StoreError::Failed(format!("{}: {}", self.path.display(), error.message()))
+            }),
+            Err(_) => Ok(Values::default()),
+        }
+    }
+
+    fn save(&self, values: &Values) -> Result<(), StoreError> {
+        let text =
+            toml::to_string(values).map_err(|error| StoreError::Failed(error.to_string()))?;
+        write_private(&self.path, &text).map_err(StoreError::Failed)
+    }
+}
+
+impl Keystore for FileStore {
+    fn set(&self, id: &str, value: &str) -> Result<(), StoreError> {
+        let mut values = self.load()?;
+        values.values.insert(id.to_owned(), value.to_owned());
+        self.save(&values)
+    }
+
+    fn get(&self, id: &str) -> Result<Option<String>, StoreError> {
+        Ok(self.load()?.values.get(id).cloned())
+    }
+
+    fn remove(&self, id: &str) -> Result<(), StoreError> {
+        let mut values = self.load()?;
+        if values.values.remove(id).is_some() {
+            self.save(&values)?;
+        }
+        Ok(())
+    }
+}
+
+/// This machine's secrets folder, in its state, never in a workspace.
+pub fn folder(state: &Path) -> PathBuf {
+    state.join("secrets")
+}
+
+/// Keeps `value` for the secret `wanted.id` in `os`, or in the file store
+/// when this machine has no OS store, and writes and commits its
+/// description when the workspace at `root` has none.
+pub fn set(
+    root: &Path,
+    state: &Path,
+    os: &dyn Keystore,
+    wanted: &Description,
+    value: &str,
+    machine: &str,
+) -> Result<Set, String> {
+    let id = &wanted.id;
+    if !is_plain_name(id) {
+        return Err(format!("id `{id}` must be a plain name"));
+    }
+    if value.is_empty() || value.contains('\0') {
+        return Err("the value is empty".to_owned());
+    }
+    if value.len() > VALUE_LIMIT {
+        return Err(format!(
+            "the value is longer than {VALUE_LIMIT} bytes: keep a file of that size outside Igris and give its path in a secret instead"
+        ));
+    }
+    if wanted
+        .description
+        .as_deref()
+        .is_some_and(|description| description.contains(value))
+    {
+        return Err("the description holds the value: describe the secret without it".to_owned());
+    }
+    outside_workspace(root, state)?;
+    space::check(root)?;
+    let entries = space::entries(root)?;
+    let existing = entries
+        .iter()
+        .find(|entry| entry.file_type == FileType::Secret && entry.id.as_deref() == Some(id));
+    // Everything is checked before anything is kept.
+    let new_description = match existing {
+        Some(_) => None,
+        None => Some(describe(&entries, wanted)?),
+    };
+    let mut set = Set {
+        store: Kept::Os,
+        described: None,
+        commit: None,
+    };
+    if let Some((path, text)) = &new_description {
+        let path = path.clone();
+        let file = root.join(&path);
+        if let Some(parent) = file.parent() {
+            fs::create_dir_all(parent)
+                .map_err(|error| format!("cannot create {}: {error}", parent.display()))?;
+        }
+        if fs::symlink_metadata(&file).is_ok() {
+            return Err(format!("{path} already exists; give the secret another id"));
+        }
+        let real_root = fs::canonicalize(root).map_err(|error| error.to_string())?;
+        let real_parent = file
+            .parent()
+            .and_then(|parent| fs::canonicalize(parent).ok())
+            .ok_or_else(|| format!("cannot resolve the folder of {path}"))?;
+        if !real_parent.starts_with(&real_root) {
+            return Err(format!(
+                "{path}: its folder leads out of the workspace through a link"
+            ));
+        }
+        fs::write(&file, text).map_err(|error| format!("cannot write {path}: {error}"))?;
+        let scan = space::check(root)?;
+        if let Some(problem) = scan.problems.iter().find(|problem| problem.path == path) {
+            let _ = fs::remove_file(&file);
+            space::check(root)?;
+            return Err(format!("{path}: {}", problem.message));
+        }
+        set.store = keep(state, os, id, value)?;
+        set.commit = space_sync::commit_paths(
+            root,
+            machine,
+            &[path.clone(), CATALOG.to_owned()],
+            &format!("igris: describe secret {id}"),
+        )?;
+        set.described = Some(path);
+    } else {
+        set.store = keep(state, os, id, value)?;
+    }
+    Ok(set)
+}
+
+/// The value of `id` on this machine, for a process Igris launches.
+pub fn value(state: &Path, os: &dyn Keystore, id: &str) -> Result<Option<String>, String> {
+    let Some(indexed) = load_index(state)?
+        .secrets
+        .into_iter()
+        .find(|known| known.id == id)
+    else {
+        return Ok(None);
+    };
+    let found = match indexed.store {
+        Kept::Os => os.get(id),
+        Kept::File => FileStore::new(state).get(id),
+    };
+    match found {
+        Ok(value) => Ok(value),
+        Err(StoreError::Unavailable(_)) => Ok(None),
+        Err(StoreError::Failed(message)) => Err(message),
+    }
+}
+
+/// The secrets the workspace describes, and whether this machine holds
+/// each value. Never a value.
+pub fn list(root: &Path, state: &Path, os: &dyn Keystore) -> Result<Vec<Listed>, String> {
+    let index = load_index(state)?;
+    let mut listed = Vec::new();
+    for entry in space::entries(root)? {
+        if entry.file_type != FileType::Secret || !inside(&entry.path) {
+            continue;
+        }
+        let Some(id) = entry.id.clone() else { continue };
+        let table: toml::Table = fs::read_to_string(root.join(&entry.path))
+            .ok()
+            .and_then(|text| toml::from_str(&text).ok())
+            .unwrap_or_default();
+        let text_of = |key: &str| {
+            table
+                .get(key)
+                .and_then(toml::Value::as_str)
+                .map(str::to_owned)
+        };
+        let state = match index.secrets.iter().find(|known| known.id == id) {
+            Some(Indexed {
+                store: Kept::Os, ..
+            }) => match os.get(&id) {
+                Ok(Some(_)) => State::Present,
+                _ => State::Missing,
+            },
+            Some(Indexed {
+                store: Kept::File, ..
+            }) => match FileStore::new(state).get(&id) {
+                Ok(Some(_)) => State::FileStore,
+                _ => State::Missing,
+            },
+            None => State::Missing,
+        };
+        listed.push(Listed {
+            scope: entry
+                .scope
+                .clone()
+                .map(String::from)
+                .unwrap_or_else(|| "all".to_owned()),
+            env: text_of("env"),
+            description: text_of("description"),
+            path: entry.path.clone(),
+            id,
+            state,
+        });
+    }
+    listed.sort_by(|a, b| a.id.cmp(&b.id));
+    Ok(listed)
+}
+
+/// Deletes the value of `id` on this machine; with `description`, also
+/// removes and commits its workspace file.
+pub fn remove(
+    root: &Path,
+    state: &Path,
+    os: &dyn Keystore,
+    id: &str,
+    description: bool,
+    machine: &str,
+) -> Result<Option<String>, String> {
+    if !is_plain_name(id) {
+        return Err(format!("id `{id}` must be a plain name"));
+    }
+    let mut index = load_index(state)?;
+    let indexed = index.secrets.iter().find(|known| known.id == id).cloned();
+    let had_value = indexed.is_some();
+    match os.remove(id) {
+        Ok(()) => {}
+        // A value the system's store keeps must not be forgotten while it
+        // stays there.
+        Err(StoreError::Unavailable(message))
+            if matches!(
+                indexed,
+                Some(Indexed {
+                    store: Kept::Os,
+                    ..
+                })
+            ) =>
+        {
+            return Err(format!(
+                "the system's credential store did not open ({message}); the value of `{id}` is still there"
+            ));
+        }
+        Err(StoreError::Unavailable(_)) => {}
+        Err(StoreError::Failed(message)) => return Err(message),
+    }
+    FileStore::new(state)
+        .remove(id)
+        .map_err(|error| format!("{error:?}"))?;
+    index.secrets.retain(|known| known.id != id);
+    save_index(state, &index)?;
+    let mut commit = None;
+    let mut had_description = false;
+    if description {
+        let entries = space::entries(root)?;
+        if let Some(entry) = entries.iter().find(|entry| {
+            entry.file_type == FileType::Secret
+                && entry.id.as_deref() == Some(id)
+                && inside(&entry.path)
+        }) {
+            had_description = true;
+            fs::remove_file(root.join(&entry.path))
+                .map_err(|error| format!("cannot remove {}: {error}", entry.path))?;
+            space::check(root)?;
+            commit = space_sync::commit_paths(
+                root,
+                machine,
+                &[entry.path.clone(), CATALOG.to_owned()],
+                &format!("igris: remove secret {id}"),
+            )?;
+        }
+    }
+    if !had_value && !had_description {
+        return Err(format!("this machine holds no value for `{id}`"));
+    }
+    Ok(commit)
+}
+
+/// Stores the value, in the OS store unless this machine has none, and
+/// records where, without the value.
+fn keep(state: &Path, os: &dyn Keystore, id: &str, value: &str) -> Result<Kept, String> {
+    let file = FileStore::new(state);
+    let store = match os.set(id, value) {
+        Ok(()) => {
+            file.remove(id).map_err(|error| format!("{error:?}"))?;
+            Kept::Os
+        }
+        Err(StoreError::Unavailable(_)) => {
+            file.set(id, value).map_err(|error| format!("{error:?}"))?;
+            Kept::File
+        }
+        Err(StoreError::Failed(message)) => {
+            return Err(format!("the system's store refused the value: {message}"));
+        }
+    };
+    let mut index = load_index(state)?;
+    index.secrets.retain(|known| known.id != id);
+    index.secrets.push(Indexed {
+        id: id.to_owned(),
+        store,
+    });
+    index.secrets.sort_by(|a, b| a.id.cmp(&b.id));
+    save_index(state, &index)?;
+    Ok(store)
+}
+
+/// The path and text of a new secret's description, next to the file of
+/// its scope.
+fn describe(
+    entries: &[crate::domain::space::Entry],
+    wanted: &Description,
+) -> Result<(String, String), String> {
+    let id = &wanted.id;
+    let env = wanted.env.as_deref().ok_or_else(|| {
+        format!("`{id}` is a new secret: give the variable a process receives with --env NAME")
+    })?;
+    let scope = Scope::parse(wanted.scope.as_deref().unwrap_or("all"))?;
+    let base = match scope.target() {
+        None => {
+            if entries.iter().any(|entry| entry.path.starts_with("me/")) {
+                "me".to_owned()
+            } else {
+                String::new()
+            }
+        }
+        Some((file_type, target)) => {
+            let entry = entries
+                .iter()
+                .find(|entry| entry.file_type == file_type && entry.id.as_deref() == Some(target))
+                .ok_or_else(|| {
+                    format!(
+                        "scope `{}`: no {} `{target}` in the workspace",
+                        String::from(scope.clone()),
+                        file_type.name()
+                    )
+                })?;
+            entry
+                .path
+                .rsplit_once('/')
+                .map(|(parent, _)| parent.to_owned())
+                .unwrap_or_default()
+        }
+    };
+    let path = if base.is_empty() {
+        format!("secrets/{id}.toml")
+    } else {
+        format!("{base}/secrets/{id}.toml")
+    };
+    let quote = |text: &str| toml::Value::String(text.to_owned()).to_string();
+    let mut text = format!(
+        "# A secret's description. Its value stays on each machine (`igris secret set {id}`), never here.\ntype = \"secret\"\nschema = {SCHEMA}\nid = {}\nscope = {}\nenv = {}\n",
+        quote(id),
+        quote(&String::from(scope)),
+        quote(env)
+    );
+    if let Some(description) = &wanted.description {
+        text.push_str(&format!("description = {}\n", quote(description)));
+    }
+    Ok((path, text))
+}
+
+fn load_index(state: &Path) -> Result<Index, String> {
+    let path = folder(state).join("index.toml");
+    match fs::read_to_string(&path) {
+        Ok(text) => toml::from_str(&text)
+            .map_err(|error| format!("{}: {}", path.display(), error.message())),
+        Err(_) => Ok(Index::default()),
+    }
+}
+
+fn save_index(state: &Path, index: &Index) -> Result<(), String> {
+    let text = toml::to_string(index).map_err(|error| error.to_string())?;
+    write_private(&folder(state).join("index.toml"), &text)
+}
+
+/// Writes `text` to `path` through a temporary file, readable only by the
+/// user on Unix.
+fn write_private(path: &Path, text: &str) -> Result<(), String> {
+    let parent = path.parent().ok_or("a secrets file has no folder")?;
+    fs::create_dir_all(parent)
+        .map_err(|error| format!("cannot create {}: {error}", parent.display()))?;
+    if !fs::symlink_metadata(parent).is_ok_and(|metadata| metadata.is_dir()) {
+        return Err(format!(
+            "{} is a link: Igris keeps secrets only in a real folder",
+            parent.display()
+        ));
+    }
+    if fs::symlink_metadata(path).is_ok_and(|metadata| !metadata.is_file()) {
+        return Err(format!(
+            "{} is a link: Igris does not write through it",
+            path.display()
+        ));
+    }
+    // A new file of this process alone, never one planted beforehand.
+    let temporary = parent.join(format!(
+        ".{}.{}.tmp",
+        path.file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("secrets"),
+        std::process::id()
+    ));
+    let _ = fs::remove_file(&temporary);
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options
+        .open(&temporary)
+        .map_err(|error| format!("cannot write {}: {error}", temporary.display()))?;
+    std::io::Write::write_all(&mut file, text.as_bytes())
+        .map_err(|error| format!("cannot write {}: {error}", temporary.display()))?;
+    drop(file);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&temporary, fs::Permissions::from_mode(0o600))
+            .map_err(|error| format!("cannot protect {}: {error}", temporary.display()))?;
+    }
+    fs::rename(&temporary, path)
+        .map_err(|error| format!("cannot write {}: {error}", path.display()))
+}
+
+/// Whether a catalog path stays inside the workspace: relative, without
+/// `..`, a root, or a drive.
+fn inside(path: &str) -> bool {
+    !path.is_empty()
+        && Path::new(path)
+            .components()
+            .all(|part| matches!(part, std::path::Component::Normal(_)))
+}
+
+/// `path` with links resolved as far as it exists, without Windows's
+/// `\\?\` prefix, so two paths compare.
+fn resolved(path: &Path) -> PathBuf {
+    let absolute = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+    let mut existing = absolute.as_path();
+    let mut rest = Vec::new();
+    while fs::symlink_metadata(existing).is_err() {
+        let (Some(parent), Some(name)) = (existing.parent(), existing.file_name()) else {
+            break;
+        };
+        rest.push(name.to_owned());
+        existing = parent;
+    }
+    let mut real = fs::canonicalize(existing).unwrap_or_else(|_| existing.to_path_buf());
+    if let Some(plain) = real.to_str().and_then(|text| text.strip_prefix(r"\\?\")) {
+        real = PathBuf::from(plain);
+    }
+    for name in rest.into_iter().rev() {
+        real.push(name);
+    }
+    real
+}
+
+/// The machine's state, where the file store lives, must never be inside
+/// the workspace: a value there could be committed.
+fn outside_workspace(root: &Path, state: &Path) -> Result<(), String> {
+    if resolved(state).starts_with(resolved(root)) {
+        return Err(format!(
+            "this machine's state ({}) is inside the workspace: Igris keeps secrets outside it",
+            state.display()
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domain::space::WorkspaceKind;
+    use std::cell::RefCell;
+    use std::collections::BTreeMap;
+
+    /// An operating system store kept in memory, or one that is missing.
+    struct Memory {
+        values: RefCell<BTreeMap<String, String>>,
+        available: bool,
+    }
+
+    impl Keystore for Memory {
+        fn set(&self, id: &str, value: &str) -> Result<(), StoreError> {
+            if !self.available {
+                return Err(StoreError::Unavailable("no session bus".to_owned()));
+            }
+            self.values
+                .borrow_mut()
+                .insert(id.to_owned(), value.to_owned());
+            Ok(())
+        }
+        fn get(&self, id: &str) -> Result<Option<String>, StoreError> {
+            if !self.available {
+                return Err(StoreError::Unavailable("no session bus".to_owned()));
+            }
+            Ok(self.values.borrow().get(id).cloned())
+        }
+        fn remove(&self, id: &str) -> Result<(), StoreError> {
+            if !self.available {
+                return Err(StoreError::Unavailable("no session bus".to_owned()));
+            }
+            self.values.borrow_mut().remove(id);
+            Ok(())
+        }
+    }
+
+    fn memory(available: bool) -> Memory {
+        Memory {
+            values: RefCell::new(BTreeMap::new()),
+            available,
+        }
+    }
+
+    struct Machine {
+        dir: PathBuf,
+        space: PathBuf,
+        state: PathBuf,
+    }
+
+    impl Drop for Machine {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    fn machine(name: &str) -> Machine {
+        let dir = std::env::temp_dir().join(format!("igris-secrets-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let space = dir.join("space");
+        crate::application::space::init(&space, WorkspaceKind::Personal, "Doni").expect("init");
+        std::fs::create_dir_all(space.join("organizations")).expect("orgs");
+        std::fs::write(
+            space.join("organizations/acme.toml"),
+            "type = \"organization\"\nschema = 1\nid = \"acme\"\n",
+        )
+        .expect("org");
+        crate::application::space::check(&space).expect("check");
+        crate::application::space_sync::init_repo(&space).expect("git");
+        Machine {
+            state: dir.join("state"),
+            dir,
+            space,
+        }
+    }
+
+    fn coolify() -> Description {
+        Description {
+            id: "acme.coolify".to_owned(),
+            scope: Some("organization:acme".to_owned()),
+            env: Some("COOLIFY_TOKEN".to_owned()),
+            description: Some("Coolify API token".to_owned()),
+        }
+    }
+
+    const VALUE: &str = "c00l1fy-v4lue-n0t-a-real-one";
+
+    #[test]
+    fn a_secret_is_kept_by_the_store_and_described_without_its_value() {
+        let m = machine("set");
+        let os = memory(true);
+        let kept = set(&m.space, &m.state, &os, &coolify(), VALUE, "laptop").expect("set");
+        assert_eq!(kept.store, Kept::Os);
+        let path = kept.described.expect("description written");
+        assert!(path.starts_with("organizations/"), "{path}");
+        let text = std::fs::read_to_string(m.space.join(&path)).expect("description");
+        assert!(!text.contains(VALUE), "{text}");
+        assert!(text.contains("COOLIFY_TOKEN"), "{text}");
+        for file in walk(&m.state) {
+            let text = std::fs::read_to_string(&file).unwrap_or_default();
+            assert!(!text.contains(VALUE), "{}", file.display());
+        }
+
+        let listed = list(&m.space, &m.state, &os).expect("list");
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].id, "acme.coolify");
+        assert_eq!(listed[0].env.as_deref(), Some("COOLIFY_TOKEN"));
+        assert_eq!(listed[0].state, State::Present);
+        assert_eq!(
+            value(&m.state, &os, "acme.coolify")
+                .expect("value")
+                .as_deref(),
+            Some(VALUE)
+        );
+
+        // Setting again replaces the value and keeps the description.
+        let again = set(&m.space, &m.state, &os, &coolify(), "other", "laptop").expect("again");
+        assert_eq!(again.described, None);
+        assert_eq!(
+            value(&m.state, &os, "acme.coolify")
+                .expect("value")
+                .as_deref(),
+            Some("other")
+        );
+    }
+
+    #[test]
+    fn another_machine_lists_the_secret_as_missing() {
+        let m = machine("missing");
+        set(
+            &m.space,
+            &m.state,
+            &memory(true),
+            &coolify(),
+            VALUE,
+            "laptop",
+        )
+        .expect("set");
+        let elsewhere = m.dir.join("other-state");
+        let listed = list(&m.space, &elsewhere, &memory(true)).expect("list");
+        assert_eq!(listed[0].state, State::Missing);
+        assert_eq!(
+            value(&elsewhere, &memory(true), "acme.coolify").expect("value"),
+            None
+        );
+    }
+
+    #[test]
+    fn without_an_os_store_the_value_goes_to_a_file_and_says_so() {
+        let m = machine("file");
+        let os = memory(false);
+        let kept = set(&m.space, &m.state, &os, &coolify(), VALUE, "laptop").expect("set");
+        assert_eq!(kept.store, Kept::File);
+        let listed = list(&m.space, &m.state, &os).expect("list");
+        assert_eq!(listed[0].state, State::FileStore);
+        assert_eq!(
+            value(&m.state, &os, "acme.coolify")
+                .expect("value")
+                .as_deref(),
+            Some(VALUE)
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(m.state.join("secrets/values.toml"))
+                .expect("file")
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+    }
+
+    #[test]
+    fn removing_deletes_the_value_and_optionally_the_description() {
+        let m = machine("remove");
+        let os = memory(true);
+        let path = set(&m.space, &m.state, &os, &coolify(), VALUE, "laptop")
+            .expect("set")
+            .described
+            .expect("path");
+        remove(&m.space, &m.state, &os, "acme.coolify", false, "laptop").expect("remove");
+        assert_eq!(value(&m.state, &os, "acme.coolify").expect("value"), None);
+        assert!(m.space.join(&path).is_file(), "the description stays");
+        remove(&m.space, &m.state, &os, "acme.coolify", true, "laptop").expect("remove all");
+        assert!(!m.space.join(&path).exists());
+        assert!(list(&m.space, &m.state, &os).expect("list").is_empty());
+    }
+
+    #[test]
+    fn a_new_secret_needs_a_variable_and_a_known_scope_and_a_value() {
+        let m = machine("invalid");
+        let os = memory(true);
+        let mut no_env = coolify();
+        no_env.env = None;
+        assert!(set(&m.space, &m.state, &os, &no_env, VALUE, "laptop").is_err());
+        let mut unknown = coolify();
+        unknown.scope = Some("organization:nowhere".to_owned());
+        assert!(set(&m.space, &m.state, &os, &unknown, VALUE, "laptop").is_err());
+        assert!(set(&m.space, &m.state, &os, &coolify(), "", "laptop").is_err());
+        let mut bad_id = coolify();
+        bad_id.id = "../x".to_owned();
+        assert!(set(&m.space, &m.state, &os, &bad_id, VALUE, "laptop").is_err());
+        assert!(
+            os.values.borrow().is_empty(),
+            "nothing kept after a refusal"
+        );
+    }
+
+    #[test]
+    fn a_description_never_carries_the_value() {
+        let m = machine("echo");
+        let os = memory(true);
+        let mut echoed = coolify();
+        echoed.description = Some(format!("token {VALUE}"));
+        assert!(set(&m.space, &m.state, &os, &echoed, VALUE, "laptop").is_err());
+        assert!(os.values.borrow().is_empty());
+        assert!(list(&m.space, &m.state, &os).expect("list").is_empty());
+    }
+
+    #[test]
+    fn the_file_store_stays_out_of_the_workspace_and_out_of_links() {
+        let m = machine("inside");
+        let os = memory(false);
+        let inside = m.space.join("state");
+        assert!(set(&m.space, &inside, &os, &coolify(), VALUE, "laptop").is_err());
+        assert!(!inside.join("secrets/values.toml").exists());
+
+        let outside = m.dir.join("elsewhere");
+        std::fs::create_dir_all(&outside).expect("outside");
+        std::fs::create_dir_all(&m.state).expect("state");
+        #[cfg(unix)]
+        let linked = std::os::unix::fs::symlink(&outside, m.state.join("secrets")).is_ok();
+        #[cfg(windows)]
+        let linked = std::os::windows::fs::symlink_dir(&outside, m.state.join("secrets")).is_ok();
+        if linked {
+            assert!(set(&m.space, &m.state, &os, &coolify(), VALUE, "laptop").is_err());
+            assert!(
+                std::fs::read_dir(&outside)
+                    .expect("outside")
+                    .next()
+                    .is_none()
+            );
+        }
+    }
+
+    #[test]
+    fn a_catalog_path_leaving_the_workspace_is_never_followed() {
+        let m = machine("escape");
+        let os = memory(true);
+        let victim = m.dir.join("victim.toml");
+        std::fs::write(
+            &victim,
+            "type = \"secret\"\nschema = 1\nid = \"x\"\nenv = \"X\"\n",
+        )
+        .expect("victim");
+        let catalog = std::fs::read_to_string(m.space.join(CATALOG)).expect("catalog");
+        let forged = catalog.replacen(
+            "\"entries\": [",
+            "\"entries\": [\n    {\"type\": \"secret\", \"id\": \"x\", \"path\": \"../victim.toml\"},",
+            1,
+        );
+        assert_ne!(forged, catalog);
+        std::fs::write(m.space.join(CATALOG), forged).expect("forge");
+        let _ = remove(&m.space, &m.state, &os, "x", true, "laptop");
+        assert!(victim.exists(), "a file outside the workspace was removed");
+        assert!(
+            list(&m.space, &m.state, &os)
+                .expect("list")
+                .iter()
+                .all(|secret| secret.id != "x")
+        );
+    }
+
+    #[test]
+    fn a_value_the_store_cannot_delete_stays_indexed() {
+        let m = machine("stuck");
+        let os = memory(true);
+        set(&m.space, &m.state, &os, &coolify(), VALUE, "laptop").expect("set");
+        let stuck = Memory {
+            values: RefCell::new(os.values.borrow().clone()),
+            available: false,
+        };
+        assert!(remove(&m.space, &m.state, &stuck, "acme.coolify", false, "laptop").is_err());
+        assert_eq!(
+            value(&m.state, &os, "acme.coolify")
+                .expect("value")
+                .as_deref(),
+            Some(VALUE),
+            "the index lost a value still in the store"
+        );
+    }
+
+    fn walk(dir: &Path) -> Vec<PathBuf> {
+        let mut found = Vec::new();
+        let mut stack = vec![dir.to_path_buf()];
+        while let Some(dir) = stack.pop() {
+            for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    stack.push(path);
+                } else {
+                    found.push(path);
+                }
+            }
+        }
+        found
+    }
+}
