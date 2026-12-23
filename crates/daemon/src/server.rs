@@ -32,6 +32,9 @@ pub struct Config {
     /// How each harness runs a task; given by the caller, because the
     /// daemon does not depend on harness crates.
     pub executors: Vec<igris::domain::task::Executor>,
+    /// Where this node's secret values are kept: the system's store for
+    /// the registry, or one in memory in tests.
+    pub keystore: std::sync::Arc<dyn igris::application::secrets::Keystore + Send + Sync>,
 }
 
 /// A bound peer listener and what it serves with.
@@ -262,6 +265,9 @@ mod tests {
                 reindex_on_start: false,
                 peers: None,
                 executors: vec![],
+                keystore: std::sync::Arc::new(igris::adapters::keystore::Os::for_registry(
+                    &missing.join("registry.toml"),
+                )),
             };
             let handle = thread::spawn(move || serve(listener, config));
             Server {

@@ -186,7 +186,12 @@ async fn create_task(
             Refusal::Failed(message) => Failure(StatusCode::INTERNAL_SERVER_ERROR, message),
         })?;
         // This node's own secrets, for its own task: never the requester's.
-        crate::tasks::give_secrets(&mut launch, &registry, &state.config.registry_path);
+        crate::tasks::give_secrets(
+            &mut launch,
+            &registry,
+            &state.config.registry_path,
+            state.config.keystore.as_ref(),
+        );
         let entry = state.tasks.start(launch)?;
         Ok::<_, Failure>(entry.describe(false))
     })

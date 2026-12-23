@@ -8,6 +8,7 @@ mod memory;
 mod peers;
 mod policy;
 mod projects;
+mod secrets;
 mod tasks;
 pub(crate) use tasks::{MessageBody, message_answer};
 mod workspace;
@@ -29,6 +30,7 @@ use serde_json::Value;
 pub(crate) fn routes() -> Router<AppState> {
     Router::new()
         .merge(projects::routes())
+        .merge(secrets::routes())
         .merge(policy::routes())
         .merge(doctor::routes())
         .merge(jobs::routes())

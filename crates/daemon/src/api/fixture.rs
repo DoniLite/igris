@@ -10,8 +10,30 @@ use std::thread;
 
 pub(crate) const TOKEN: &str = "api-token";
 
+/// A secret store in memory, so no test writes the system's.
+#[derive(Default)]
+pub(crate) struct Memory(std::sync::Mutex<std::collections::BTreeMap<String, String>>);
+
+impl igris::application::secrets::Keystore for Memory {
+    fn set(&self, id: &str, value: &str) -> Result<(), igris::application::secrets::StoreError> {
+        self.0
+            .lock()
+            .expect("memory")
+            .insert(id.to_owned(), value.to_owned());
+        Ok(())
+    }
+    fn get(&self, id: &str) -> Result<Option<String>, igris::application::secrets::StoreError> {
+        Ok(self.0.lock().expect("memory").get(id).cloned())
+    }
+    fn remove(&self, id: &str) -> Result<(), igris::application::secrets::StoreError> {
+        self.0.lock().expect("memory").remove(id);
+        Ok(())
+    }
+}
+
 pub(crate) struct Fixture {
     pub(crate) dir: PathBuf,
+    pub(crate) keystore: std::sync::Arc<Memory>,
     port: u16,
     handle: Option<thread::JoinHandle<Result<(), String>>>,
 }
@@ -48,6 +70,7 @@ impl Fixture {
         )
         .expect("policy");
         let (listener, address) = bind(0).expect("bind");
+        let keystore = std::sync::Arc::new(Memory::default());
         let config = Config {
             registry_path: dir.join("registry.toml"),
             policies_dir: dir.join("policies"),
@@ -56,10 +79,12 @@ impl Fixture {
             reindex_on_start: false,
             peers: None,
             executors: vec![],
+            keystore: keystore.clone(),
         };
         let handle = thread::spawn(move || serve(listener, config));
         Fixture {
             dir,
+            keystore,
             port: address.port(),
             handle: Some(handle),
         }
@@ -79,6 +104,10 @@ impl Fixture {
                 .replace('\\', "/"),
             active: false,
         }
+    }
+
+    pub(crate) fn keystore_is_empty(&self) -> bool {
+        self.keystore.0.lock().expect("memory").is_empty()
     }
 
     pub(crate) fn get(&self, path: &str) -> (u16, Value) {

@@ -595,6 +595,17 @@ mod tests {
                 assert_eq!(call(&client, &server, "GET", missing, None).0, 404);
                 let unknown = "/peer/v1/projects/other/sessions";
                 assert_eq!(call(&client, &server, "GET", unknown, None).0, 404);
+                // Each node's secrets are created on that node: never here.
+                assert_eq!(call(&client, &server, "GET", "/v1/secrets", None).0, 404);
+                let value = Some("{\"value\":\"p33r-v4lue\",\"env\":\"X\"}");
+                assert_eq!(
+                    call(&client, &server, "POST", "/v1/secrets/a.b", value).0,
+                    404
+                );
+                assert_eq!(
+                    call(&client, &server, "GET", "/peer/v1/secrets", None).0,
+                    404
+                );
             } else {
                 assert_eq!(status, 404, "listed without a context grant: {listed}");
                 assert_eq!(read_status, 404, "read without a context grant: {record}");

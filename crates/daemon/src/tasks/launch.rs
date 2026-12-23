@@ -57,7 +57,12 @@ pub struct Launch {
 /// Gives the task the secrets of its project's scopes held on this node
 /// (spec 0012): those of the project, its context or organization, or
 /// `all`; never another context's.
-pub fn give_secrets(launch: &mut Launch, registry: &Registry, registry_path: &Path) {
+pub fn give_secrets(
+    launch: &mut Launch,
+    registry: &Registry,
+    registry_path: &Path,
+    keystore: &dyn igris::application::secrets::Keystore,
+) {
     let Some(root) = registry.space_root() else {
         return;
     };
@@ -72,8 +77,7 @@ pub fn give_secrets(launch: &mut Launch, registry: &Registry, registry_path: &Pa
         .parent()
         .unwrap_or(Path::new("."))
         .join("state");
-    let os = igris::adapters::keystore::Os::for_registry(registry_path);
-    match igris::application::secrets::for_project(root, &state, &os, project) {
+    match igris::application::secrets::for_project(root, &state, keystore, project) {
         Ok(gift) => {
             launch.secrets = gift.given;
             if !gift.notes.is_empty() {

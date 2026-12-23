@@ -88,6 +88,14 @@ The policy decision on the actions of one tool call, as hooks get it. Request:
 
 Answer: `{"decision": "no_objection"}`, or `{"decision": "ask" | "deny", "reason": "..."}`. The strictest decision of all actions wins. Igris never answers with an explicit allow: the harness's own rules still apply. `400` for a malformed request.
 
+### Secrets
+
+This node's local secrets (spec 0012). Write-only: no answer carries a value, and the peer listener never serves them, so each node's secrets are created on that node. Without a workspace, every call answers `409`.
+
+- `POST /v1/secrets/{id}` with `{"value", "scope"?, "env"?, "description"?}` keeps the value in the system's credential store (or the file store where there is none) and, for a new secret, writes and commits its description; `scope` defaults to `all` and `env` is required for a new secret. Replacing a value keeps the description and agrees to its current scope and variable. Any other field is refused. `201` with `{"id", "store": "os" | "file", "described", "commit"}`; `400` with the reason, never the value.
+- `GET /v1/secrets` gives `{"secrets": [{"id", "scope", "env", "description", "path", "state": "present" | "missing" | "file_store"}]}`, like `igris secret list --json`.
+- `DELETE /v1/secrets/{id}[?description=true]` deletes the value on this node and, with `description=true`, removes and commits its description. `{"id", "removed": true, "commit"}`.
+
 ### `GET /v1/doctor`
 
 The report of `igris doctor --json`: `{"registry", "problems", "findings": [{"severity", "scope", "harness", "message"}]}`, with severity `problem`, `gap`, `notice`, or `ok`. It runs the same checks, including read-only calls to harness CLIs.

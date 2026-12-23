@@ -99,6 +99,9 @@ pub fn run(
             reindex_on_start: true,
             peers,
             executors,
+            keystore: std::sync::Arc::new(igris::adapters::keystore::Os::for_registry(
+                registry_path,
+            )),
         },
     );
     runtime::remove(&paths);

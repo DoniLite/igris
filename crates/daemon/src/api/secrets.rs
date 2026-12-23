@@ -1,0 +1,275 @@
+//! Local secrets (spec 0012 S3): create, list, and remove this node's
+//! secrets from the loopback API. Write-only: no answer ever carries a
+//! value. Never served on the peer listener.
+
+use super::{Answer, AppState, Failure, blocking, load};
+use axum::Json;
+use axum::Router;
+use axum::extract::{Path, Query, State};
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use igris::application::secrets;
+use igris::domain::registry::Registry;
+use serde::Deserialize;
+use serde_json::json;
+use std::collections::HashMap;
+use std::path::PathBuf;
+
+pub(super) fn routes() -> Router<AppState> {
+    Router::new()
+        .route("/v1/secrets", get(list))
+        .route("/v1/secrets/{id}", post(set).delete(remove))
+}
+
+/// A value to keep; `scope`, `env`, and `description` describe a new
+/// secret. Nothing else is accepted.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SetBody {
+    value: String,
+    #[serde(default)]
+    scope: Option<String>,
+    #[serde(default)]
+    env: Option<String>,
+    #[serde(default)]
+    description: Option<String>,
+}
+
+/// The workspace and this machine's state, or a plain refusal without a
+/// workspace.
+fn places(registry: &Option<Registry>, state: &AppState) -> Result<(PathBuf, PathBuf), Failure> {
+    let root = registry
+        .as_ref()
+        .and_then(Registry::space_root)
+        .ok_or_else(|| {
+            Failure(
+                StatusCode::CONFLICT,
+                "this node has no workspace: run `igris space start` first".to_owned(),
+            )
+        })?;
+    let machine_state = state
+        .config
+        .registry_path
+        .parent()
+        .unwrap_or(std::path::Path::new("."))
+        .join("state");
+    Ok((root.to_path_buf(), machine_state))
+}
+
+async fn set(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    body: axum::body::Bytes,
+) -> Response {
+    // The body holds a value: a parse error names the problem, never the
+    // text it read.
+    let Ok(request) = serde_json::from_slice::<SetBody>(&body) else {
+        return Failure(
+            StatusCode::BAD_REQUEST,
+            "invalid request: give `value`, and for a new secret `env`, `scope`, `description`; nothing else".to_owned(),
+        )
+        .into_response();
+    };
+    let answer = blocking(move || {
+        let registry = load(&state)?;
+        let (root, machine_state) = places(&registry, &state)?;
+        let machine = registry
+            .as_ref()
+            .map(|registry| registry.machine.id.clone())
+            .unwrap_or_default();
+        let wanted = secrets::Description {
+            id: id.clone(),
+            scope: request.scope,
+            env: request.env,
+            description: request.description,
+        };
+        let kept = secrets::set(
+            &root,
+            &machine_state,
+            state.config.keystore.as_ref(),
+            &wanted,
+            &request.value,
+            &machine,
+        )
+        .map_err(|message| Failure(StatusCode::BAD_REQUEST, message))?;
+        Ok(Json(json!({
+            "id": id,
+            "store": kept.store,
+            "described": kept.described,
+            "commit": kept.commit,
+        })))
+    })
+    .await;
+    match answer {
+        Ok(body) => (StatusCode::CREATED, body).into_response(),
+        Err(failure) => failure.into_response(),
+    }
+}
+
+/// The secrets the workspace describes and whether this node holds each
+/// value; never a value.
+async fn list(State(state): State<AppState>) -> Answer {
+    blocking(move || {
+        let registry = load(&state)?;
+        let (root, machine_state) = places(&registry, &state)?;
+        let listed = secrets::list(&root, &machine_state, state.config.keystore.as_ref())?;
+        Ok(Json(json!({ "secrets": listed })))
+    })
+    .await
+}
+
+/// Deletes this node's value; `?description=true` also removes and commits
+/// its workspace file.
+async fn remove(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Query(params): Query<HashMap<String, String>>,
+) -> Answer {
+    let description = params
+        .get("description")
+        .is_some_and(|value| value == "true");
+    blocking(move || {
+        let registry = load(&state)?;
+        let (root, machine_state) = places(&registry, &state)?;
+        let machine = registry
+            .as_ref()
+            .map(|registry| registry.machine.id.clone())
+            .unwrap_or_default();
+        let commit = secrets::remove(
+            &root,
+            &machine_state,
+            state.config.keystore.as_ref(),
+            &id,
+            description,
+            &machine,
+        )
+        .map_err(|message| Failure(StatusCode::BAD_REQUEST, message))?;
+        Ok(Json(json!({ "id": id, "removed": true, "commit": commit })))
+    })
+    .await
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::api::fixture::Fixture;
+    use serde_json::json;
+    use std::fs;
+
+    const VALUE: &str = "c00l1fy-api-v4lue-n0t-real";
+
+    /// The fixture's registry with a workspace that describes `app` as a
+    /// project of the organization Gurren.
+    fn with_workspace(fixture: &Fixture) -> std::path::PathBuf {
+        let space = fixture.dir.join("space");
+        igris::application::space::init(
+            &space,
+            igris::domain::space::WorkspaceKind::Personal,
+            "Doni",
+        )
+        .expect("init");
+        fs::create_dir_all(space.join("organizations")).expect("orgs");
+        fs::write(
+            space.join("organizations/Gurren.toml"),
+            "type = \"organization\"\nschema = 1\nid = \"Gurren\"\n",
+        )
+        .expect("org");
+        fs::write(
+            space.join("organizations/app.toml"),
+            "type = \"project\"\nschema = 1\nid = \"app\"\nremote = \"r\"\norganization = \"Gurren\"\n",
+        )
+        .expect("project");
+        igris::application::space::check(&space).expect("check");
+        igris::application::space_sync::init_repo(&space).expect("git");
+        let registry = fixture.dir.join("registry.toml");
+        let mut text = fs::read_to_string(&registry).expect("registry");
+        text.push_str(&format!(
+            "[workspace]\npath = \"{}\"\n",
+            space.display().to_string().replace('\\', "/")
+        ));
+        fs::write(&registry, text).expect("registry");
+        space
+    }
+
+    #[test]
+    fn a_secret_set_through_the_api_is_listed_and_given_but_never_returned() {
+        let fixture = Fixture::start("secrets", None);
+        let space = with_workspace(&fixture);
+        let body = json!({"value": VALUE, "scope": "organization:Gurren", "env": "COOLIFY_TOKEN", "description": "Coolify"});
+        let mut answers = Vec::new();
+        let (status, created) = fixture.call(
+            "POST",
+            "/v1/secrets/gurren.coolify",
+            Some(&body.to_string()),
+        );
+        assert_eq!(status, 201, "{created}");
+        assert_eq!(created["id"], "gurren.coolify");
+        assert_eq!(created["store"], "os");
+        answers.push(created);
+        let (status, listed) = fixture.get("/v1/secrets");
+        assert_eq!(status, 200, "{listed}");
+        assert_eq!(listed["secrets"][0]["id"], "gurren.coolify");
+        assert_eq!(listed["secrets"][0]["state"], "present");
+        answers.push(listed);
+        // Replacing keeps the description and agrees to it again.
+        let (status, replaced) = fixture.call(
+            "POST",
+            "/v1/secrets/gurren.coolify",
+            Some(&json!({"value": VALUE}).to_string()),
+        );
+        assert_eq!(status, 201, "{replaced}");
+        answers.push(replaced);
+        // Refusals never echo the value.
+        let (status, refused) = fixture.call(
+            "POST",
+            "/v1/secrets/other.key",
+            Some(&json!({"value": VALUE, "env": "OTHER", "description": VALUE}).to_string()),
+        );
+        assert_eq!(status, 400, "{refused}");
+        answers.push(refused);
+        let (status, unknown) = fixture.call(
+            "POST",
+            "/v1/secrets/x.y",
+            Some(&json!({"value": VALUE, "env": "X", "extra": 1}).to_string()),
+        );
+        assert_eq!(status, 400, "{unknown}");
+        answers.push(unknown);
+        for answer in &answers {
+            assert!(!answer.to_string().contains(VALUE), "{answer}");
+        }
+
+        let registry =
+            igris::application::registry::load(&fixture.dir.join("registry.toml")).expect("load");
+        let project = registry.projects[0].clone();
+        let gift = igris::application::secrets::for_project(
+            &space,
+            &fixture.dir.join("state"),
+            fixture.keystore.as_ref(),
+            &project,
+        )
+        .expect("gift");
+        assert_eq!(gift.given.len(), 1);
+        assert_eq!(gift.given[0].value, VALUE);
+
+        let (status, removed) = fixture.call(
+            "DELETE",
+            "/v1/secrets/gurren.coolify?description=true",
+            None,
+        );
+        assert_eq!(status, 200, "{removed}");
+        assert_eq!(fixture.get("/v1/secrets").1["secrets"], json!([]));
+        assert!(fixture.keystore_is_empty());
+    }
+
+    #[test]
+    fn without_a_workspace_secrets_are_refused_plainly() {
+        let fixture = Fixture::start("secrets-none", None);
+        let (status, body) = fixture.call(
+            "POST",
+            "/v1/secrets/a.b",
+            Some(&json!({"value": VALUE, "env": "A"}).to_string()),
+        );
+        assert_eq!(status, 409, "{body}");
+        assert_eq!(fixture.get("/v1/secrets").0, 409);
+    }
+}
