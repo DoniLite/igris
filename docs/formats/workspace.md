@@ -1,0 +1,64 @@
+# Workspace file formats
+
+An Igris workspace is a folder (a Git repository once synchronization lands) whose root holds `igris.toml`. Igris reads every **typed file** below the root, wherever it is: a file is typed when it declares `type` and `schema`. Folders can be arranged and rearranged freely. Folders named `.git`, symbolic links, and paths ignored by `.gitignore` are skipped.
+
+## Declaring a type
+
+TOML files declare it at the top level:
+
+```toml
+type = "project"
+schema = 1
+```
+
+Markdown files declare it in front matter: `---` lines around flat `key: value` pairs.
+
+```markdown
+---
+type: rules
+schema: 1
+scope: context:gurren
+---
+# Rules for Gurren work
+```
+
+Files without a type are ignored: READMEs, notes, and assets can sit next to typed files. A file with a type this Igris does not know, a schema it does not read, or a missing required field is reported by `igris space check` with its path (and line, for TOML syntax errors); every other file keeps working.
+
+## Types, schema 1
+
+| Type | Format | Required | Optional |
+|---|---|---|---|
+| `workspace` | TOML, only `igris.toml` at the root | `kind` (`personal` or `organization`), `owner` | |
+| `profile` | TOML | `name` | `languages`, anything else for your own use |
+| `context` | TOML | `id` | `kind` (`employer`, `client`, `personal`, `community`, `other`), `name` |
+| `organization` | TOML | `id` | `name`, `[node]` (`id`, `address`, `fingerprint`) |
+| `project` | TOML | `id`, `remote`, `context` or `organization` | `branch` (default `main`), `assets` |
+| `rules` | Markdown | | `scope` (default `all`) |
+| `policy` | TOML | | `scope` (default `all`) |
+| `document` | Markdown | | `scope` (default `all`), `audience` |
+| `reference` | TOML | `id`, `kind`, `location` (never a secret value) | `sha256`, `size`, `note` |
+| `recipe` | TOML | `id`, `command` (a list) or `kit` | |
+| `share` | TOML | `id`, `audience` | |
+| `kit` | TOML | `id` (or `name`) | see spec 0009 |
+
+- Ids are plain names: letters, digits, `-`, `_`, `.`, at most 64 characters, not starting with a dot. An id is defined once per type.
+- A scope is `all`, `context:<id>`, `organization:<id>`, or `project:<id>`, and must name a file that exists.
+
+## Catalog
+
+`igris space check` writes `catalog.json` at the root: the valid typed files with their type, id, scope, and path, sorted, without timestamps. Machines read it to know what exists without scanning; Igris rebuilds it, nobody edits it.
+
+## Projects and checkouts
+
+A project is defined once, in the workspace. Each machine's registry says where it is checked out:
+
+```toml
+[workspace]
+path = "C:/Users/me/AppData/Roaming/igris/workspace"
+
+[[checkouts]]
+project = "app"
+path = "C:/Projects/Gurren/app"
+```
+
+The registry's own `[[projects]]` still work; `igris space migrate --apply` moves them into the workspace (a project file under the context named by its organization) and records their checkouts.

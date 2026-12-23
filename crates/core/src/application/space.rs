@@ -1,0 +1,588 @@
+//! The Igris workspace: creating it from a starting layout, scanning its
+//! typed files wherever they are, checking them, and writing the catalog
+//! that lets a machine know what exists without reading everything.
+
+use crate::domain::registry::Project;
+use crate::domain::space::{
+    self, CATALOG, Entry, FileType, MARKER, Problem, ProjectFile, Read, SCHEMA, WorkspaceKind,
+};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, HashSet};
+use std::fs;
+use std::io::Read as _;
+use std::path::{Path, PathBuf};
+
+/// Largest typed TOML file read; Markdown files are read up to this size
+/// for their front matter only.
+const FILE_LIMIT: u64 = 256 * 1024;
+
+/// What a scan found.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct Scan {
+    pub kind: Option<WorkspaceKind>,
+    pub owner: Option<String>,
+    pub entries: Vec<Entry>,
+    pub problems: Vec<Problem>,
+}
+
+/// The catalog file: the valid typed files, sorted, without timestamps so
+/// it changes only when the workspace does.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Catalog {
+    pub schema: u32,
+    pub kind: WorkspaceKind,
+    pub owner: String,
+    pub entries: Vec<Entry>,
+}
+
+#[derive(Deserialize)]
+struct Marker {
+    kind: WorkspaceKind,
+    owner: String,
+}
+
+/// Reads every typed file under `root`, wherever it is. Folders named
+/// `.git`, and symbolic links, are skipped.
+pub fn scan(root: &Path) -> Result<Scan, String> {
+    let marker_path = root.join(MARKER);
+    if !marker_path.is_file() {
+        return Err(format!(
+            "{} is not an Igris workspace: no {MARKER}; create one with `igris space init`",
+            root.display()
+        ));
+    }
+    let mut scan = Scan::default();
+    let walker = ignore::WalkBuilder::new(root)
+        .follow_links(false)
+        .hidden(false)
+        .git_ignore(true)
+        .git_exclude(false)
+        .git_global(false)
+        .require_git(false)
+        .sort_by_file_path(|a, b| a.cmp(b))
+        .filter_entry(|entry| entry.file_name() != ".git")
+        .build();
+    for item in walker {
+        let Ok(item) = item else { continue };
+        if !item.file_type().is_some_and(|kind| kind.is_file()) {
+            continue;
+        }
+        let path = item.path();
+        let Ok(relative) = path.strip_prefix(root) else {
+            continue;
+        };
+        let relative = relative.to_string_lossy().replace('\\', "/");
+        if relative == CATALOG {
+            continue;
+        }
+        let markdown = relative.ends_with(".md");
+        if !markdown && !relative.ends_with(".toml") {
+            continue;
+        }
+        let size = item.metadata().map(|metadata| metadata.len()).unwrap_or(0);
+        if !markdown && size > FILE_LIMIT {
+            scan.problems.push(Problem {
+                path: relative,
+                line: None,
+                message: format!("larger than {} KB", FILE_LIMIT / 1024),
+            });
+            continue;
+        }
+        let Some(text) = read_prefix(path) else {
+            continue;
+        };
+        match space::read(&relative, &text) {
+            Read::Untyped => {}
+            Read::Typed(entry) => scan.entries.push(entry),
+            Read::Invalid(problem) => scan.problems.push(problem),
+        }
+    }
+    let marker: Option<Marker> = fs::read_to_string(&marker_path)
+        .ok()
+        .and_then(|text| toml::from_str(&text).ok());
+    match marker {
+        Some(marker)
+            if scan
+                .entries
+                .iter()
+                .any(|entry| entry.file_type == FileType::Workspace && entry.path == MARKER) =>
+        {
+            scan.kind = Some(marker.kind);
+            scan.owner = Some(marker.owner);
+        }
+        _ if !scan.problems.iter().any(|problem| problem.path == MARKER) => {
+            scan.problems.push(Problem {
+                path: MARKER.to_owned(),
+                line: None,
+                message: "the workspace marker must be a `workspace` file".to_owned(),
+            });
+        }
+        _ => {}
+    }
+    cross_check(&mut scan);
+    Ok(scan)
+}
+
+fn read_prefix(path: &Path) -> Option<String> {
+    let mut bytes = Vec::new();
+    fs::File::open(path)
+        .ok()?
+        .take(FILE_LIMIT)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    Some(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+/// Problems that need more than one file: a repeated id, a scope or a
+/// project naming something that does not exist, a second marker.
+fn cross_check(scan: &mut Scan) {
+    let mut seen: BTreeMap<(FileType, String), String> = BTreeMap::new();
+    let mut keep = Vec::new();
+    for entry in std::mem::take(&mut scan.entries) {
+        if entry.file_type == FileType::Workspace && entry.path != MARKER {
+            scan.problems.push(Problem {
+                path: entry.path,
+                line: None,
+                message: format!("only the root {MARKER} may be a workspace file"),
+            });
+            continue;
+        }
+        if let Some(id) = &entry.id {
+            if let Some(first) = seen.get(&(entry.file_type, id.clone())) {
+                scan.problems.push(Problem {
+                    path: entry.path.clone(),
+                    line: None,
+                    message: format!(
+                        "{} `{id}` is already defined in {first}",
+                        entry.file_type.name()
+                    ),
+                });
+                continue;
+            }
+            seen.insert((entry.file_type, id.clone()), entry.path.clone());
+        }
+        keep.push(entry);
+    }
+    let known: HashSet<(FileType, &str)> = keep
+        .iter()
+        .filter_map(|entry| Some((entry.file_type, entry.id.as_deref()?)))
+        .collect();
+    let mut problems = Vec::new();
+    for entry in &keep {
+        if let Some((file_type, id)) = entry.scope.as_ref().and_then(|scope| scope.target())
+            && !known.contains(&(file_type, id))
+        {
+            problems.push(Problem {
+                path: entry.path.clone(),
+                line: None,
+                message: format!(
+                    "scope names {} `{id}`, which no file defines",
+                    file_type.name()
+                ),
+            });
+        }
+    }
+    scan.problems.extend(problems);
+    scan.entries = keep;
+}
+
+/// Scans `root` and writes its catalog; the scan, problems included.
+pub fn check(root: &Path) -> Result<Scan, String> {
+    let scan = scan(root)?;
+    if let (Some(kind), Some(owner)) = (scan.kind, &scan.owner) {
+        let catalog = Catalog {
+            schema: SCHEMA,
+            kind,
+            owner: owner.clone(),
+            entries: scan.entries.clone(),
+        };
+        let text = serde_json::to_string_pretty(&catalog).map_err(|error| error.to_string())?;
+        let path = root.join(CATALOG);
+        if fs::read_to_string(&path).ok().as_deref() != Some(text.as_str()) {
+            fs::write(&path, text)
+                .map_err(|error| format!("cannot write {}: {error}", path.display()))?;
+        }
+    }
+    Ok(scan)
+}
+
+/// The catalog of `root`, or a fresh scan's entries when it is missing or
+/// unreadable.
+pub fn entries(root: &Path) -> Result<Vec<Entry>, String> {
+    if let Ok(text) = fs::read_to_string(root.join(CATALOG))
+        && let Ok(catalog) = serde_json::from_str::<Catalog>(&text)
+    {
+        return Ok(catalog.entries);
+    }
+    Ok(scan(root)?.entries)
+}
+
+/// The workspace's projects that have a checkout on this machine, as the
+/// registry describes projects. `checkouts` maps project ids to paths.
+pub fn projects(root: &Path, checkouts: &BTreeMap<String, String>) -> Result<Vec<Project>, String> {
+    let mut projects = Vec::new();
+    for entry in entries(root)? {
+        if entry.file_type != FileType::Project {
+            continue;
+        }
+        let Some(path) = entry.id.as_ref().and_then(|id| checkouts.get(id)) else {
+            continue;
+        };
+        let file = root.join(&entry.path);
+        let Ok(text) = fs::read_to_string(&file) else {
+            continue;
+        };
+        let Ok(project) = toml::from_str::<ProjectFile>(&text) else {
+            continue;
+        };
+        projects.push(Project {
+            id: project.id.clone(),
+            organization: project.owner().to_owned(),
+            remote: project.remote.clone(),
+            revision: project.branch.clone(),
+            path: path.clone(),
+            active: true,
+        });
+    }
+    Ok(projects)
+}
+
+/// Creates a workspace at `root` from the starting layout of `kind`;
+/// returns the files written. `root` must be missing or empty.
+pub fn init(root: &Path, kind: WorkspaceKind, owner: &str) -> Result<Vec<PathBuf>, String> {
+    let owner = owner.trim();
+    if owner.is_empty() || owner.contains(['"', '\n', '\\']) {
+        return Err("give the owner's name, without quotes or line breaks".to_owned());
+    }
+    if root.exists()
+        && fs::read_dir(root)
+            .map_err(|error| format!("cannot read {}: {error}", root.display()))?
+            .next()
+            .is_some()
+    {
+        return Err(format!(
+            "{} is not empty: a workspace starts in a new or empty folder",
+            root.display()
+        ));
+    }
+    let files = match kind {
+        WorkspaceKind::Personal => personal_layout(owner),
+        WorkspaceKind::Organization => organization_layout(owner),
+    };
+    let mut written = Vec::new();
+    for (path, text) in files {
+        let path = root.join(path);
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)
+                .map_err(|error| format!("cannot create {}: {error}", parent.display()))?;
+        }
+        fs::write(&path, text)
+            .map_err(|error| format!("cannot write {}: {error}", path.display()))?;
+        written.push(path);
+    }
+    check(root)?;
+    Ok(written)
+}
+
+/// A plain id from a display name: lowercase letters, digits, `-`.
+pub fn slug(name: &str) -> String {
+    let mut slug = String::new();
+    for character in name.trim().chars() {
+        if character.is_ascii_alphanumeric() {
+            slug.push(character.to_ascii_lowercase());
+        } else if !slug.ends_with('-') && !slug.is_empty() {
+            slug.push('-');
+        }
+    }
+    let slug = slug.trim_end_matches('-').to_owned();
+    if slug.is_empty() {
+        "owner".to_owned()
+    } else {
+        slug
+    }
+}
+
+fn marker(kind: &str, owner: &str) -> String {
+    format!(
+        "# The root of an Igris workspace. Igris finds every typed file below it,\n# wherever you put it: move folders as you like.\ntype = \"workspace\"\nschema = {SCHEMA}\nkind = \"{kind}\"\nowner = \"{owner}\"\n"
+    )
+}
+
+fn rules(scope: &str, title: &str, hint: &str) -> String {
+    format!(
+        "---\ntype: rules\nschema: {SCHEMA}\nscope: {scope}\n---\n\n# {title}\n\n{hint}\n\nA project's own rules (its AGENTS.md, CLAUDE.md, .igris/) always come first: these add to them, they never replace them.\n"
+    )
+}
+
+fn personal_layout(owner: &str) -> Vec<(&'static str, String)> {
+    vec![
+        (MARKER, marker("personal", owner)),
+        (
+            "README.md",
+            format!(
+                "# {owner}'s Igris workspace\n\nEverything you shape with Igris lives here and follows you to every machine that points to this workspace.\n\n- `me/`: who you are (profile.toml), your rules for every agent (AGENTS.md), your references and notes.\n- `contexts/<context>/`: the ways you group your work (a company you work for, a client, a side project), each with its rules, documents, and projects.\n- `organizations/`: organizations you work with, and where their Igris node is.\n- `kits/`, `assets/`: scripts and files you share with your machines.\n\nEvery file Igris reads says what it is in its first lines (`type = ...`), so you can move folders freely. Check your changes with `igris space check`, or ask any harness: \"help me fill my Igris workspace\".\n"
+            ),
+        ),
+        (
+            "me/profile.toml",
+            format!(
+                "type = \"profile\"\nschema = {SCHEMA}\nname = \"{owner}\"\n# languages = [\"fr\", \"en\"]   # languages you work in\n"
+            ),
+        ),
+        (
+            "me/AGENTS.md",
+            rules(
+                "all",
+                "My rules for every agent",
+                "Write here how you want agents to work with you, in every context: language, tone, how much to ask before acting, what never to do.",
+            ),
+        ),
+        (
+            "contexts/personal/context.toml",
+            format!(
+                "type = \"context\"\nschema = {SCHEMA}\nid = \"personal\"\nkind = \"personal\"\nname = \"Personal\"\n# Add a folder per context: contexts/<id>/context.toml with kind = employer, client, community, or other.\n"
+            ),
+        ),
+        (
+            "contexts/personal/AGENTS.md",
+            rules(
+                "context:personal",
+                "Rules for personal work",
+                "Rules that apply only to your personal projects.",
+            ),
+        ),
+        (
+            "contexts/personal/projects/README.md",
+            "# Projects\n\nOne file per project: `<id>.toml` with `type = \"project\"`, `schema = 1`, `id`, `remote`, `context = \"personal\"`, and optionally `branch` and `assets`.\n".to_owned(),
+        ),
+        (
+            "organizations/README.md",
+            "# Organizations\n\nOne file per organization you work with: `<id>.toml` with `type = \"organization\"`, `schema = 1`, `id`, `name`, and its node when it runs one.\n".to_owned(),
+        ),
+        (
+            "kits/README.md",
+            "# Kits\n\nScripts with everything they need, callable by any harness (coming with spec 0009).\n".to_owned(),
+        ),
+        (
+            "assets/README.md",
+            "# Assets\n\nSmall files shared as they are. Larger files and secrets go in as references: never put a secret value here.\n".to_owned(),
+        ),
+    ]
+}
+
+fn organization_layout(owner: &str) -> Vec<(&'static str, String)> {
+    let id = slug(owner);
+    vec![
+        (MARKER, marker("organization", owner)),
+        (
+            "README.md",
+            format!(
+                "# {owner} Igris workspace\n\nThe rules, policies, context documents, projects, and shares of {owner}.\n\n- `organization.toml`: identity and node.\n- `AGENTS.md`, `policies/`: rules for everyone working on the organization's projects.\n- `documents/`: context material, each with an audience.\n- `projects/`: one file per project.\n- `shares/`: what the organization's node serves, and to whom.\n\nCheck changes with `igris space check`.\n"
+            ),
+        ),
+        (
+            "organization.toml",
+            format!(
+                "type = \"organization\"\nschema = {SCHEMA}\nid = \"{id}\"\nname = \"{owner}\"\n# [node]   # where the organization's Igris node serves its shares\n# id = \"{id}-hq\"\n# address = \"igris.example.com:7443\"\n"
+            ),
+        ),
+        (
+            "AGENTS.md",
+            rules(
+                &format!("organization:{id}"),
+                &format!("Rules for {owner}'s projects"),
+                "Write here how agents must work on this organization's projects.",
+            ),
+        ),
+        (
+            "documents/README.md",
+            "# Documents\n\nContext material: Markdown files starting with front matter (`type: document`, `schema: 1`, `scope`, `audience`).\n".to_owned(),
+        ),
+        (
+            "projects/README.md",
+            format!(
+                "# Projects\n\nOne file per project: `<id>.toml` with `type = \"project\"`, `schema = 1`, `id`, `remote`, `organization = \"{id}\"`.\n"
+            ),
+        ),
+        (
+            "shares/README.md",
+            "# Shares\n\nWhat the organization's node serves: `<id>.toml` with `type = \"share\"`, `schema = 1`, `id`, `audience`, and its content.\n".to_owned(),
+        ),
+        (
+            "policies/README.md",
+            "# Policies\n\nIgris deny and ask policies for the organization's projects.\n".to_owned(),
+        ),
+    ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Scratch(PathBuf);
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn scratch(name: &str) -> Scratch {
+        let dir = std::env::temp_dir().join(format!("igris-space-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        Scratch(dir)
+    }
+
+    fn types(scan: &Scan) -> Vec<(FileType, String)> {
+        scan.entries
+            .iter()
+            .map(|entry| (entry.file_type, entry.path.clone()))
+            .collect()
+    }
+
+    #[test]
+    fn a_new_personal_workspace_is_valid_and_catalogued() {
+        let scratch = scratch("personal");
+        let root = scratch.0.join("space");
+        init(&root, WorkspaceKind::Personal, "Doni Lite").expect("init");
+        let scan = check(&root).expect("check");
+        assert_eq!(scan.problems, [], "the starting layout has problems");
+        assert_eq!(scan.kind, Some(WorkspaceKind::Personal));
+        assert_eq!(scan.owner.as_deref(), Some("Doni Lite"));
+        let found = types(&scan);
+        for expected in [
+            (FileType::Workspace, "igris.toml"),
+            (FileType::Profile, "me/profile.toml"),
+            (FileType::Rules, "me/AGENTS.md"),
+            (FileType::Context, "contexts/personal/context.toml"),
+            (FileType::Rules, "contexts/personal/AGENTS.md"),
+        ] {
+            assert!(
+                found.contains(&(expected.0, expected.1.to_owned())),
+                "missing {expected:?} in {found:?}"
+            );
+        }
+        let catalog: Catalog =
+            serde_json::from_str(&fs::read_to_string(root.join(CATALOG)).expect("catalog"))
+                .expect("json");
+        assert_eq!(catalog.entries, scan.entries);
+        assert!(
+            init(&root, WorkspaceKind::Personal, "Again").is_err(),
+            "init over a workspace"
+        );
+    }
+
+    #[test]
+    fn a_new_organization_workspace_is_valid() {
+        let scratch = scratch("organization");
+        let root = scratch.0.join("acme");
+        init(&root, WorkspaceKind::Organization, "Acme Corp").expect("init");
+        let scan = check(&root).expect("check");
+        assert_eq!(scan.problems, []);
+        assert!(
+            scan.entries
+                .iter()
+                .any(|entry| entry.file_type == FileType::Organization
+                    && entry.id.as_deref() == Some("acme-corp"))
+        );
+        assert!(
+            !root.join("me").exists(),
+            "an organization has no personal corner"
+        );
+    }
+
+    #[test]
+    fn folders_move_freely_and_an_invalid_file_is_reported_alone() {
+        let scratch = scratch("move");
+        let root = scratch.0.join("space");
+        init(&root, WorkspaceKind::Personal, "Doni").expect("init");
+        fs::create_dir_all(root.join("work")).expect("dir");
+        fs::rename(root.join("contexts/personal"), root.join("work/personal")).expect("move");
+        fs::write(
+            root.join("work/personal/projects/app.toml"),
+            "type = \"project\"\nschema = 1\nid = \"app\"\nremote = \"https://x/app.git\"\ncontext = \"personal\"\n",
+        )
+        .expect("project");
+        fs::write(
+            root.join("me/broken.toml"),
+            "type = \"profile\"\nschema = 1\nname = \n",
+        )
+        .expect("broken");
+        let scan = check(&root).expect("check");
+        let found = types(&scan);
+        assert!(found.contains(&(FileType::Context, "work/personal/context.toml".to_owned())));
+        assert!(found.contains(&(
+            FileType::Project,
+            "work/personal/projects/app.toml".to_owned()
+        )));
+        assert_eq!(scan.problems.len(), 1, "{:?}", scan.problems);
+        assert_eq!(scan.problems[0].path, "me/broken.toml");
+        assert_eq!(scan.problems[0].line, Some(3));
+    }
+
+    #[test]
+    fn repeated_ids_and_unknown_scopes_are_problems() {
+        let scratch = scratch("cross");
+        let root = scratch.0.join("space");
+        init(&root, WorkspaceKind::Personal, "Doni").expect("init");
+        fs::write(
+            root.join("me/again.toml"),
+            "type = \"context\"\nschema = 1\nid = \"personal\"\n",
+        )
+        .expect("again");
+        fs::write(
+            root.join("me/gurren.md"),
+            "---\ntype: rules\nschema: 1\nscope: context:gurren\n---\n",
+        )
+        .expect("rules");
+        let scan = check(&root).expect("check");
+        let messages: Vec<&str> = scan.problems.iter().map(|p| p.message.as_str()).collect();
+        assert!(
+            messages.iter().any(|m| m.contains("already defined")),
+            "{messages:?}"
+        );
+        assert!(
+            messages.iter().any(|m| m.contains("context `gurren`")),
+            "{messages:?}"
+        );
+        assert!(
+            !scan
+                .entries
+                .iter()
+                .any(|entry| entry.path == "me/again.toml")
+        );
+    }
+
+    #[test]
+    fn projects_with_a_checkout_here_become_registry_projects() {
+        let scratch = scratch("projects");
+        let root = scratch.0.join("space");
+        init(&root, WorkspaceKind::Personal, "Doni").expect("init");
+        for id in ["app", "elsewhere"] {
+            fs::write(
+                root.join(format!("contexts/personal/projects/{id}.toml")),
+                format!("type = \"project\"\nschema = 1\nid = \"{id}\"\nremote = \"https://x/{id}.git\"\ncontext = \"personal\"\nbranch = \"dev\"\n"),
+            )
+            .expect("project");
+        }
+        check(&root).expect("check");
+        let checkouts = BTreeMap::from([("app".to_owned(), "C:/Projects/app".to_owned())]);
+        let projects = projects(&root, &checkouts).expect("projects");
+        assert_eq!(
+            projects.len(),
+            1,
+            "a project without a checkout here was listed"
+        );
+        assert_eq!(projects[0].id, "app");
+        assert_eq!(projects[0].organization, "personal");
+        assert_eq!(projects[0].revision, "dev");
+        assert_eq!(projects[0].path, "C:/Projects/app");
+    }
+
+    #[test]
+    fn names_become_plain_ids() {
+        assert_eq!(slug("Acme Corp."), "acme-corp");
+        assert_eq!(slug("  Ünï  "), "n");
+        assert_eq!(slug("!!!"), "owner");
+    }
+}

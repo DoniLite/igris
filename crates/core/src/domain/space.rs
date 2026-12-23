@@ -1,0 +1,493 @@
+//! The Igris workspace ("space" in code, to keep it apart from project
+//! checkouts): typed files and their validation. Every file Igris reads in
+//! a workspace declares its type and schema, in TOML (`type = "project"`,
+//! `schema = 1`) or in Markdown front matter (`type: rules`), so folders
+//! can be laid out freely.
+
+use crate::domain::peer::is_plain_name;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+/// The schema version of workspace files this build reads.
+pub const SCHEMA: u32 = 1;
+
+/// The root marker of a workspace.
+pub const MARKER: &str = "igris.toml";
+
+/// The catalog Igris generates at the workspace root.
+pub const CATALOG: &str = "catalog.json";
+
+/// The type a workspace file declares.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum FileType {
+    Workspace,
+    Profile,
+    Context,
+    Organization,
+    Project,
+    Rules,
+    Policy,
+    Document,
+    Reference,
+    Recipe,
+    Share,
+    Kit,
+}
+
+impl FileType {
+    pub fn parse(name: &str) -> Option<FileType> {
+        Some(match name {
+            "workspace" => FileType::Workspace,
+            "profile" => FileType::Profile,
+            "context" => FileType::Context,
+            "organization" => FileType::Organization,
+            "project" => FileType::Project,
+            "rules" => FileType::Rules,
+            "policy" => FileType::Policy,
+            "document" => FileType::Document,
+            "reference" => FileType::Reference,
+            "recipe" => FileType::Recipe,
+            "share" => FileType::Share,
+            "kit" => FileType::Kit,
+            _ => return None,
+        })
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            FileType::Workspace => "workspace",
+            FileType::Profile => "profile",
+            FileType::Context => "context",
+            FileType::Organization => "organization",
+            FileType::Project => "project",
+            FileType::Rules => "rules",
+            FileType::Policy => "policy",
+            FileType::Document => "document",
+            FileType::Reference => "reference",
+            FileType::Recipe => "recipe",
+            FileType::Share => "share",
+            FileType::Kit => "kit",
+        }
+    }
+
+    /// Whether files of this type carry an `id` other files refer to.
+    fn has_id(self) -> bool {
+        matches!(
+            self,
+            FileType::Context
+                | FileType::Organization
+                | FileType::Project
+                | FileType::Reference
+                | FileType::Recipe
+                | FileType::Share
+                | FileType::Kit
+        )
+    }
+
+    /// Whether files of this type apply to a scope.
+    fn scoped(self) -> bool {
+        matches!(
+            self,
+            FileType::Rules | FileType::Policy | FileType::Document
+        )
+    }
+}
+
+/// Who owns a workspace.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum WorkspaceKind {
+    Personal,
+    Organization,
+}
+
+/// Where a rules, policy, or document file applies.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(into = "String", try_from = "String")]
+pub enum Scope {
+    All,
+    Context(String),
+    Organization(String),
+    Project(String),
+}
+
+impl Scope {
+    pub fn parse(text: &str) -> Result<Scope, String> {
+        if text == "all" {
+            return Ok(Scope::All);
+        }
+        let (kind, id) = text.split_once(':').ok_or_else(|| {
+            format!("scope `{text}`: use all, context:ID, organization:ID, or project:ID")
+        })?;
+        if !is_plain_name(id) {
+            return Err(format!("scope `{text}`: `{id}` is not a plain id"));
+        }
+        match kind {
+            "context" => Ok(Scope::Context(id.to_owned())),
+            "organization" => Ok(Scope::Organization(id.to_owned())),
+            "project" => Ok(Scope::Project(id.to_owned())),
+            _ => Err(format!(
+                "scope `{text}`: use all, context:ID, organization:ID, or project:ID"
+            )),
+        }
+    }
+
+    /// The file type and id this scope refers to, if any.
+    pub fn target(&self) -> Option<(FileType, &str)> {
+        match self {
+            Scope::All => None,
+            Scope::Context(id) => Some((FileType::Context, id)),
+            Scope::Organization(id) => Some((FileType::Organization, id)),
+            Scope::Project(id) => Some((FileType::Project, id)),
+        }
+    }
+}
+
+impl From<Scope> for String {
+    fn from(scope: Scope) -> String {
+        match scope {
+            Scope::All => "all".to_owned(),
+            Scope::Context(id) => format!("context:{id}"),
+            Scope::Organization(id) => format!("organization:{id}"),
+            Scope::Project(id) => format!("project:{id}"),
+        }
+    }
+}
+
+impl TryFrom<String> for Scope {
+    type Error = String;
+    fn try_from(text: String) -> Result<Scope, String> {
+        Scope::parse(&text)
+    }
+}
+
+/// What the catalog records of one typed file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Entry {
+    #[serde(rename = "type")]
+    pub file_type: FileType,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<Scope>,
+    /// Relative to the workspace root, with `/`.
+    pub path: String,
+}
+
+/// A problem with one file: its path, the line when known, and what is
+/// wrong.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Problem {
+    pub path: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub line: Option<usize>,
+    pub message: String,
+}
+
+/// A project file.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct ProjectFile {
+    pub id: String,
+    pub remote: String,
+    #[serde(default = "default_branch")]
+    pub branch: String,
+    #[serde(default)]
+    pub context: Option<String>,
+    #[serde(default)]
+    pub organization: Option<String>,
+    /// What the project brings: names of references, recipes, or files.
+    #[serde(default)]
+    pub assets: Vec<String>,
+}
+
+fn default_branch() -> String {
+    "main".to_owned()
+}
+
+impl ProjectFile {
+    /// The context or organization the project belongs to; Igris scopes
+    /// its tasks, memory, and policies by it.
+    pub fn owner(&self) -> &str {
+        self.organization
+            .as_deref()
+            .or(self.context.as_deref())
+            .unwrap_or_default()
+    }
+}
+
+/// What reading one file gave: nothing (not a typed file), an entry, or a
+/// problem.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Read {
+    Untyped,
+    Typed(Entry),
+    Invalid(Problem),
+}
+
+/// Reads a typed file: `.toml` with top-level `type`, or `.md` with front
+/// matter. `path` is relative to the workspace root.
+pub fn read(path: &str, text: &str) -> Read {
+    let invalid = |line: Option<usize>, message: String| {
+        Read::Invalid(Problem {
+            path: path.to_owned(),
+            line,
+            message,
+        })
+    };
+    let fields: BTreeMap<String, toml::Value> = if path.ends_with(".toml") {
+        match toml::from_str::<toml::Table>(text) {
+            Ok(table) if !table.contains_key("type") => return Read::Untyped,
+            Ok(table) => table.into_iter().collect(),
+            Err(error) => {
+                if !text
+                    .lines()
+                    .any(|line| line.trim_start().starts_with("type"))
+                {
+                    return Read::Untyped;
+                }
+                let line = error
+                    .span()
+                    .map(|span| text[..span.start.min(text.len())].lines().count().max(1));
+                return invalid(line, format!("not valid TOML: {}", error.message()));
+            }
+        }
+    } else if path.ends_with(".md") {
+        match front_matter(text) {
+            Some(Ok(fields)) if fields.contains_key("type") => fields,
+            Some(Ok(_)) | None => return Read::Untyped,
+            Some(Err((line, message))) => return invalid(Some(line), message),
+        }
+    } else {
+        return Read::Untyped;
+    };
+    let text_of = |key: &str| {
+        fields
+            .get(key)
+            .and_then(toml::Value::as_str)
+            .map(str::to_owned)
+    };
+    let Some(type_name) = text_of("type") else {
+        return invalid(Some(1), "`type` must be a string".to_owned());
+    };
+    let Some(file_type) = FileType::parse(&type_name) else {
+        return invalid(None, format!("unknown type `{type_name}`"));
+    };
+    let schema = match fields.get("schema") {
+        Some(toml::Value::Integer(schema)) => *schema,
+        Some(toml::Value::String(schema)) => schema.parse().unwrap_or(-1),
+        _ => {
+            return invalid(
+                None,
+                format!("a {type_name} file needs `schema = {SCHEMA}`"),
+            );
+        }
+    };
+    if schema != i64::from(SCHEMA) {
+        return invalid(
+            None,
+            format!("schema {schema} is not one this Igris reads (it reads {SCHEMA})"),
+        );
+    }
+    let id = if file_type.has_id() {
+        match text_of("id").or_else(|| {
+            (file_type == FileType::Kit)
+                .then(|| text_of("name"))
+                .flatten()
+        }) {
+            Some(id) if is_plain_name(&id) => Some(id),
+            Some(id) => return invalid(None, format!("id `{id}` must be a plain name")),
+            None => return invalid(None, format!("a {type_name} file needs an `id`")),
+        }
+    } else {
+        None
+    };
+    let scope = if file_type.scoped() {
+        match text_of("scope").as_deref().map(Scope::parse) {
+            None => Some(Scope::All),
+            Some(Ok(scope)) => Some(scope),
+            Some(Err(message)) => return invalid(None, message),
+        }
+    } else {
+        None
+    };
+    if let Err(message) = check_fields(file_type, &fields, text) {
+        return invalid(None, message);
+    }
+    Read::Typed(Entry {
+        file_type,
+        id,
+        scope,
+        path: path.to_owned(),
+    })
+}
+
+/// What each type requires beyond its header.
+fn check_fields(
+    file_type: FileType,
+    fields: &BTreeMap<String, toml::Value>,
+    text: &str,
+) -> Result<(), String> {
+    let text_of = |key: &str| fields.get(key).and_then(toml::Value::as_str);
+    let required = |key: &str| {
+        text_of(key)
+            .filter(|value| !value.trim().is_empty())
+            .map(|_| ())
+            .ok_or_else(|| format!("a {} file needs `{key}`", file_type.name()))
+    };
+    match file_type {
+        FileType::Workspace => {
+            required("owner")?;
+            match text_of("kind") {
+                Some("personal" | "organization") => Ok(()),
+                _ => Err("`kind` must be personal or organization".to_owned()),
+            }
+        }
+        FileType::Profile => required("name"),
+        FileType::Context => match text_of("kind") {
+            None | Some("employer" | "client" | "personal" | "community" | "other") => Ok(()),
+            Some(kind) => Err(format!(
+                "context kind `{kind}`: use employer, client, personal, community, or other"
+            )),
+        },
+        FileType::Project => {
+            let project: ProjectFile =
+                toml::from_str(text).map_err(|error| format!("project: {}", error.message()))?;
+            required("remote")?;
+            match (&project.context, &project.organization) {
+                (None, None) => Err("a project names its `context` or `organization`".to_owned()),
+                (Some(context), _) if !is_plain_name(context) => {
+                    Err(format!("context `{context}` must be a plain id"))
+                }
+                (_, Some(organization)) if !is_plain_name(organization) => {
+                    Err(format!("organization `{organization}` must be a plain id"))
+                }
+                _ => Ok(()),
+            }
+        }
+        FileType::Reference => {
+            required("kind")?;
+            required("location")?;
+            if text_of("location").is_some_and(crate::domain::session::looks_like_secret) {
+                return Err("a reference holds a location, never a secret value".to_owned());
+            }
+            Ok(())
+        }
+        FileType::Recipe => match (fields.get("command"), text_of("kit")) {
+            (Some(toml::Value::Array(command)), _) if !command.is_empty() => Ok(()),
+            (_, Some(_)) => Ok(()),
+            _ => Err("a recipe names a `command` (a list) or a `kit`".to_owned()),
+        },
+        FileType::Share => required("audience"),
+        _ => Ok(()),
+    }
+}
+
+/// The front matter of a Markdown file: `---` lines around `key: value`
+/// pairs. `None` without front matter; an error with its line otherwise.
+#[allow(clippy::type_complexity)]
+fn front_matter(text: &str) -> Option<Result<BTreeMap<String, toml::Value>, (usize, String)>> {
+    let mut lines = text.lines();
+    if lines.next()?.trim_end() != "---" {
+        return None;
+    }
+    let mut fields = BTreeMap::new();
+    for (index, line) in lines.enumerate() {
+        let number = index + 2;
+        let line = line.trim_end();
+        if line == "---" {
+            return Some(Ok(fields));
+        }
+        if line.trim().is_empty() || line.trim_start().starts_with('#') {
+            continue;
+        }
+        let Some((key, value)) = line.split_once(':') else {
+            return Some(Err((
+                number,
+                format!("front matter line `{line}` is not `key: value`"),
+            )));
+        };
+        let value = value.trim().trim_matches('"');
+        let value = value
+            .parse::<i64>()
+            .map(toml::Value::Integer)
+            .unwrap_or_else(|_| toml::Value::String(value.to_owned()));
+        fields.insert(key.trim().to_owned(), value);
+    }
+    Some(Err((1, "front matter is not closed by `---`".to_owned())))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn typed(path: &str, text: &str) -> Entry {
+        match read(path, text) {
+            Read::Typed(entry) => entry,
+            other => panic!("{path}: {other:?}"),
+        }
+    }
+
+    fn problem(path: &str, text: &str) -> Problem {
+        match read(path, text) {
+            Read::Invalid(problem) => problem,
+            other => panic!("{path} was accepted: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn toml_and_markdown_files_declare_their_type() {
+        let project = typed(
+            "contexts/gurren/projects/app.toml",
+            "type = \"project\"\nschema = 1\nid = \"app\"\nremote = \"https://x/app.git\"\ncontext = \"gurren\"\n",
+        );
+        assert_eq!(project.file_type, FileType::Project);
+        assert_eq!(project.id.as_deref(), Some("app"));
+        let rules = typed(
+            "contexts/gurren/AGENTS.md",
+            "---\ntype: rules\nschema: 1\nscope: context:gurren\n---\n# Rules\n",
+        );
+        assert_eq!(rules.scope, Some(Scope::Context("gurren".to_owned())));
+        let note = typed("me/notes/x.md", "---\ntype: document\nschema: 1\n---\nbody");
+        assert_eq!(note.scope, Some(Scope::All));
+        assert_eq!(read("README.md", "# Hello"), Read::Untyped);
+        assert_eq!(read("data.toml", "a = 1"), Read::Untyped);
+        assert_eq!(read("photo.png", ""), Read::Untyped);
+    }
+
+    #[test]
+    fn invalid_files_are_problems_with_a_reason() {
+        let unknown = problem("x.toml", "type = \"thing\"\nschema = 1\n");
+        assert!(unknown.message.contains("unknown type"), "{unknown:?}");
+        let schema = problem("x.toml", "type = \"profile\"\nschema = 9\nname = \"A\"\n");
+        assert!(schema.message.contains("schema 9"), "{schema:?}");
+        let broken = problem("x.toml", "type = \"profile\"\nschema = 1\nname = \n");
+        assert_eq!(broken.line, Some(3), "{broken:?}");
+        let orphan = problem(
+            "p.toml",
+            "type = \"project\"\nschema = 1\nid = \"app\"\nremote = \"r\"\n",
+        );
+        assert!(orphan.message.contains("context"), "{orphan:?}");
+        let secret = problem(
+            "r.toml",
+            "type = \"reference\"\nschema = 1\nid = \"k\"\nkind = \"env\"\nlocation = \"sk-proj-abcdefghijklmnopqrstu\"\n",
+        );
+        assert!(secret.message.contains("secret"), "{secret:?}");
+        let scope = problem("a.md", "---\ntype: rules\nschema: 1\nscope: team:x\n---\n");
+        assert!(scope.message.contains("scope"), "{scope:?}");
+        let open = problem("a.md", "---\ntype: rules\nschema: 1\n");
+        assert!(open.message.contains("not closed"), "{open:?}");
+        let id = problem("c.toml", "type = \"context\"\nschema = 1\nid = \"../x\"\n");
+        assert!(id.message.contains("plain"), "{id:?}");
+    }
+
+    #[test]
+    fn a_project_belongs_to_its_organization_or_context() {
+        let project: ProjectFile = toml::from_str(
+            "type = \"project\"\nschema = 1\nid = \"app\"\nremote = \"r\"\ncontext = \"gurren\"\n",
+        )
+        .expect("project");
+        assert_eq!(project.owner(), "gurren");
+        assert_eq!(project.branch, "main");
+    }
+}

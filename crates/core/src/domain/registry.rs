@@ -32,6 +32,29 @@ pub struct Registry {
     pub executors: BTreeMap<String, ExecutorConfig>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub extensions: Option<ExtensionsConfig>,
+    /// The owner's workspace (spec 0008), checked out on this machine.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<WorkspaceConfig>,
+    /// Where the workspace's projects are checked out on this machine.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub checkouts: Vec<Checkout>,
+}
+
+/// Where this machine keeps the owner's workspace, and its remote.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorkspaceConfig {
+    pub path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote: Option<String>,
+}
+
+/// A workspace project checked out on this machine.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Checkout {
+    pub project: String,
+    pub path: String,
 }
 
 /// What the owner adds to a harness's task runs. These arguments may skip
@@ -330,6 +353,30 @@ impl Registry {
                         peer.id, grant.organization
                     ));
                 }
+            }
+        }
+
+        if let Some(workspace) = &self.workspace
+            && !looks_absolute(&workspace.path)
+        {
+            return Err(format!(
+                "workspace path `{}` must be an absolute path",
+                workspace.path
+            ));
+        }
+        let mut checkout_ids = HashSet::new();
+        for checkout in &self.checkouts {
+            if !is_plain_name(&checkout.project) || !checkout_ids.insert(&checkout.project) {
+                return Err(format!(
+                    "checkout `{}` must name a project once, by its plain id",
+                    checkout.project
+                ));
+            }
+            if !looks_absolute(&checkout.path) {
+                return Err(format!(
+                    "checkout of {} must be an absolute path",
+                    checkout.project
+                ));
             }
         }
 

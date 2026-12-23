@@ -5,4 +5,5 @@ pub mod peer;
 pub mod policy;
 pub mod registry;
 pub mod session;
+pub mod space;
 pub mod task;

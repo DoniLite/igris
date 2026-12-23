@@ -25,10 +25,170 @@ pub fn default_path() -> Result<std::path::PathBuf, String> {
 
 pub fn load(path: &Path) -> Result<Registry, String> {
     let contents = registry_file::read(path)?;
-    let registry: Registry = toml::from_str(&contents)
+    let mut registry: Registry = toml::from_str(&contents)
         .map_err(|error| format!("invalid registry {}: {error}", path.display()))?;
     registry.validate()?;
+    add_workspace_projects(&mut registry)?;
+    registry.validate()?;
     Ok(registry)
+}
+
+/// Adds the workspace's projects checked out on this machine, read from
+/// its catalog; projects the registry still lists itself come first.
+fn add_workspace_projects(registry: &mut Registry) -> Result<(), String> {
+    let Some(workspace) = &registry.workspace else {
+        return Ok(());
+    };
+    if registry.checkouts.is_empty() {
+        return Ok(());
+    }
+    let root = std::path::Path::new(&workspace.path);
+    if !root.join(crate::domain::space::MARKER).is_file() {
+        return Ok(());
+    }
+    let checkouts = registry
+        .checkouts
+        .iter()
+        .map(|checkout| (checkout.project.clone(), checkout.path.clone()))
+        .collect();
+    for project in crate::application::space::projects(root, &checkouts)? {
+        if !registry.projects.iter().any(|known| known.id == project.id) {
+            registry.projects.push(project);
+        }
+    }
+    Ok(())
+}
+
+/// Points the registry at the workspace checked out at `root`.
+pub fn attach_workspace(
+    registry_path: &Path,
+    root: &Path,
+    remote: Option<&str>,
+) -> Result<(), String> {
+    let root = std::path::absolute(root)
+        .map_err(|error| format!("cannot resolve {}: {error}", root.display()))?;
+    if !root.join(crate::domain::space::MARKER).is_file() {
+        return Err(format!("{} is not an Igris workspace", root.display()));
+    }
+    let path = root.display().to_string().replace('\\', "/");
+    registry_file::update(registry_path, |document| {
+        let mut table = toml_edit::Table::new();
+        table.insert("path", toml_edit::value(path));
+        if let Some(remote) = remote {
+            table.insert("remote", toml_edit::value(remote));
+        }
+        document.insert("workspace", toml_edit::Item::Table(table));
+        Ok(())
+    })
+}
+
+/// Moves the projects the registry lists itself into the workspace: a
+/// project file each (under the context named by its organization, created
+/// when missing) and a checkout entry for this machine. Returns what it
+/// does, or would do without `apply`.
+pub fn migrate_projects(registry_path: &Path, apply: bool) -> Result<Vec<String>, String> {
+    use crate::domain::space::{FileType, SCHEMA, WorkspaceKind};
+    let registry = load(registry_path)?;
+    let workspace = registry.workspace.as_ref().ok_or(
+        "no workspace in the registry: run `igris space init` or `igris space attach` first",
+    )?;
+    let root = Path::new(&workspace.path);
+    let scan = crate::application::space::scan(root)?;
+    let kind = scan
+        .kind
+        .ok_or("the workspace marker is invalid; run `igris space check`")?;
+    let known = |file_type: FileType, id: &str| {
+        scan.entries
+            .iter()
+            .any(|entry| entry.file_type == file_type && entry.id.as_deref() == Some(id))
+    };
+    let checked_out: std::collections::HashSet<&str> = registry
+        .checkouts
+        .iter()
+        .map(|checkout| checkout.project.as_str())
+        .collect();
+    let raw: Registry = toml::from_str(&registry_file::read(registry_path)?)
+        .map_err(|error| format!("invalid registry: {error}"))?;
+    let mut steps = Vec::new();
+    let mut files: Vec<(std::path::PathBuf, String)> = Vec::new();
+    for project in &raw.projects {
+        let owner = if crate::domain::peer::is_plain_name(&project.organization) {
+            project.organization.clone()
+        } else {
+            crate::application::space::slug(&project.organization)
+        };
+        if !known(FileType::Project, &project.id) {
+            let (relative, link) = match kind {
+                WorkspaceKind::Personal => (
+                    format!("contexts/{owner}/projects/{}.toml", project.id),
+                    format!("context = \"{owner}\""),
+                ),
+                WorkspaceKind::Organization => (
+                    format!("projects/{}.toml", project.id),
+                    format!("organization = \"{owner}\""),
+                ),
+            };
+            if kind == WorkspaceKind::Personal
+                && !known(FileType::Context, &owner)
+                && !files
+                    .iter()
+                    .any(|(path, _)| path.ends_with(format!("contexts/{owner}/context.toml")))
+            {
+                files.push((
+                    root.join(format!("contexts/{owner}/context.toml")),
+                    format!("type = \"context\"\nschema = {SCHEMA}\nid = \"{owner}\"\nkind = \"other\"\nname = \"{}\"\n", project.organization.replace('"', "")),
+                ));
+                steps.push(format!("create context `{owner}`"));
+            }
+            files.push((
+                root.join(&relative),
+                format!(
+                    "type = \"project\"\nschema = {SCHEMA}\nid = \"{}\"\nremote = \"{}\"\nbranch = \"{}\"\n{link}\n",
+                    project.id,
+                    project.remote.replace('"', ""),
+                    project.revision.replace('"', "")
+                ),
+            ));
+            steps.push(format!("write project `{}` to {relative}", project.id));
+        }
+        if !checked_out.contains(project.id.as_str()) {
+            steps.push(format!(
+                "record checkout of `{}` at {}",
+                project.id, project.path
+            ));
+        }
+    }
+    if !apply || raw.projects.is_empty() {
+        return Ok(steps);
+    }
+    for (path, text) in &files {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|error| format!("cannot create {}: {error}", parent.display()))?;
+        }
+        std::fs::write(path, text)
+            .map_err(|error| format!("cannot write {}: {error}", path.display()))?;
+    }
+    crate::application::space::check(root)?;
+    registry_file::update(registry_path, |document| {
+        let mut checkouts = match document.remove("checkouts") {
+            Some(toml_edit::Item::ArrayOfTables(tables)) => tables,
+            _ => toml_edit::ArrayOfTables::new(),
+        };
+        for project in &raw.projects {
+            if checked_out.contains(project.id.as_str()) {
+                continue;
+            }
+            let mut table = toml_edit::Table::new();
+            table.insert("project", toml_edit::value(project.id.clone()));
+            table.insert("path", toml_edit::value(project.path.clone()));
+            checkouts.push(table);
+        }
+        document.remove("projects");
+        document.insert("checkouts", toml_edit::Item::ArrayOfTables(checkouts));
+        Ok(())
+    })?;
+    Ok(steps)
 }
 
 /// Loads the registry, or returns `None` when the file does not exist.
@@ -100,6 +260,115 @@ pub fn create(path: &Path) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn projects_come_from_the_workspace_joined_with_this_machine_s_checkouts() {
+        use crate::domain::space::WorkspaceKind;
+        let dir = std::env::temp_dir().join(format!("igris-registry-space-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let space = dir.join("space");
+        crate::application::space::init(&space, WorkspaceKind::Personal, "Doni").expect("init");
+        std::fs::write(
+            space.join("contexts/personal/projects/app.toml"),
+            "type = \"project\"\nschema = 1\nid = \"app\"\nremote = \"https://x/app.git\"\ncontext = \"personal\"\n",
+        )
+        .expect("project");
+        crate::application::space::check(&space).expect("check");
+        let checkout = dir.join("app").display().to_string().replace('\\', "/");
+        let registry_path = dir.join("registry.toml");
+        std::fs::write(
+            &registry_path,
+            format!(
+                "schema_version = 1\n[machine]\nid = \"m\"\nos = \"windows\"\n[control_plane]\nremote = \"r\"\nrevision = \"main\"\n[[projects]]\nid = \"legacy\"\norganization = \"acme\"\nremote = \"r\"\nrevision = \"main\"\npath = \"C:/legacy\"\n[workspace]\npath = '{}'\n[[checkouts]]\nproject = \"app\"\npath = '{checkout}'\n",
+                space.display()
+            ),
+        )
+        .expect("registry");
+        let registry = load(&registry_path).expect("load");
+        let ids: Vec<&str> = registry.projects.iter().map(|p| p.id.as_str()).collect();
+        assert_eq!(ids, ["legacy", "app"]);
+        let app = &registry.projects[1];
+        assert_eq!(app.organization, "personal");
+        assert_eq!(app.path, checkout);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn legacy_projects_move_into_the_workspace_and_load_the_same() {
+        use crate::domain::space::WorkspaceKind;
+        let dir =
+            std::env::temp_dir().join(format!("igris-registry-migrate-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let space = dir.join("space");
+        crate::application::space::init(&space, WorkspaceKind::Personal, "Doni").expect("init");
+        let registry_path = dir.join("registry.toml");
+        std::fs::write(
+            &registry_path,
+            "# my machine\nschema_version = 1\n[machine]\nid = \"m\"\nos = \"windows\"\n[control_plane]\nremote = \"r\"\nrevision = \"main\"\n[[projects]]\nid = \"app\"\norganization = \"acme\"\nremote = \"https://x/app.git\"\nrevision = \"dev\"\npath = \"C:/Projects/app\"\n[[projects]]\nid = \"notes\"\norganization = \"personal\"\nremote = \"https://x/notes.git\"\nrevision = \"main\"\npath = \"C:/Projects/notes\"\n",
+        )
+        .expect("registry");
+        attach_workspace(&registry_path, &space, None).expect("attach");
+        let before: Vec<(String, String, String, String, String)> = load(&registry_path)
+            .expect("load")
+            .projects
+            .iter()
+            .map(|p| {
+                (
+                    p.id.clone(),
+                    p.organization.clone(),
+                    p.remote.clone(),
+                    p.revision.clone(),
+                    p.path.clone(),
+                )
+            })
+            .collect();
+        let preview = migrate_projects(&registry_path, false).expect("preview");
+        assert_eq!(preview.len(), 5, "{preview:?}");
+        assert!(preview[0].contains("context `acme`"), "{preview:?}");
+        assert!(
+            !space.join("contexts/acme").exists(),
+            "a preview wrote files"
+        );
+        migrate_projects(&registry_path, true).expect("apply");
+        let text = std::fs::read_to_string(&registry_path).expect("text");
+        assert!(text.starts_with("# my machine"), "comments were lost");
+        assert!(!text.contains("[[projects]]"), "{text}");
+        assert!(text.contains("[[checkouts]]"), "{text}");
+        assert!(space.join("contexts/acme/context.toml").is_file());
+        assert!(space.join("contexts/acme/projects/app.toml").is_file());
+        assert!(
+            space
+                .join("contexts/personal/projects/notes.toml")
+                .is_file()
+        );
+        let after: Vec<(String, String, String, String, String)> = load(&registry_path)
+            .expect("load")
+            .projects
+            .iter()
+            .map(|p| {
+                (
+                    p.id.clone(),
+                    p.organization.clone(),
+                    p.remote.clone(),
+                    p.revision.clone(),
+                    p.path.clone(),
+                )
+            })
+            .collect();
+        assert_eq!(after, before);
+        assert_eq!(
+            crate::application::space::check(&space)
+                .expect("check")
+                .problems,
+            []
+        );
+        assert!(
+            migrate_projects(&registry_path, true)
+                .expect("again")
+                .is_empty()
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn a_missing_registry_is_not_an_error() {

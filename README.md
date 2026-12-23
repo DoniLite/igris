@@ -72,6 +72,19 @@ The MCP tools are:
 
 Records live in the memory folder (`[memory] path` in the registry, `memory/` next to the registry by default), under `sessions/<organization>/<project>/<id>/`. They hold summaries only: never prompts, transcripts, tool output, or values that look like secrets.
 
+## Workspace
+
+Your workspace is where everything you shape with Igris lives: your rules for agents, the contexts you group your work in (a company, a client, personal projects), your projects, documents, and later your kits. It is a folder of plain files; every file Igris reads says what it is in its first lines, so you can arrange folders as you like.
+
+```powershell
+igris space init --owner "Your Name"        # or --kind organization for a company
+igris space show
+igris space check                           # validates every file, updates the catalog
+igris space migrate --apply                 # moves the registry's projects into the workspace
+```
+
+`igris space init` creates the folder next to the registry (or `--dir`), with a README, your profile and rules in `me/`, and a `personal` context. A file with a problem is reported with its path and line; the others keep working. Each machine's registry keeps only where projects are checked out there. See [docs/formats/workspace.md](docs/formats/workspace.md) for the file formats. Synchronization between machines comes next.
+
 ## Memory index
 
 Igris indexes session records and the document folders you declare, kept by the documentation convention (`README.md`, `CONTENT.md` or `DECISION.md`, `INDEX.md`):

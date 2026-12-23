@@ -25,6 +25,7 @@ const BUILT_IN: &[&str] = &[
     "policy",
     "registry",
     "setup",
+    "space",
     "task",
     "update",
     "version",
