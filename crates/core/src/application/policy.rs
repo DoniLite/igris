@@ -40,8 +40,11 @@ fn read(dir: &Path, context: &str) -> Result<Option<(PolicyRules, Policy)>, Stri
     Ok(Some((rules, policy)))
 }
 
-/// Decides on `action`, performed by a harness working in `cwd`. The policy
-/// is the one of the context `cwd` belongs to; relative action paths are
+/// Decides on `action`, performed by a harness working in `cwd`. A path
+/// is judged by the policy of the project containing it and by the policy
+/// of the project `cwd` belongs to, the strictest winning, so a harness
+/// started outside a project still meets that project's policy. A command
+/// is judged by the policy of `cwd`'s project. Relative action paths are
 /// resolved against `cwd`.
 pub fn decide(
     registry: &Registry,
@@ -49,18 +52,33 @@ pub fn decide(
     cwd: &str,
     action: Action<'_>,
 ) -> Result<Decision, String> {
-    let Some(project) = registry.project_containing(cwd) else {
-        return Ok(Decision::NoObjection);
+    let working = registry.project_containing(cwd);
+    let (path, target) = match action {
+        Action::Read(path) | Action::Write(path) => {
+            let path = absolute(cwd, path);
+            let target = registry.project_containing(&path);
+            (Some(path), target)
+        }
+        Action::Command(_) => (None, None),
     };
-    let Some(policy) = load(dir, &project.organization)? else {
-        return Ok(Decision::NoObjection);
-    };
-    let decision = match action {
-        Action::Read(path) => policy.evaluate(Action::Read(&absolute(cwd, path))),
-        Action::Write(path) => policy.evaluate(Action::Write(&absolute(cwd, path))),
-        Action::Command(command) => policy.evaluate(Action::Command(command)),
-    };
-    Ok(decision)
+    let mut organizations: Vec<&str> = Vec::new();
+    for project in [working, target].into_iter().flatten() {
+        if !organizations.contains(&project.organization.as_str()) {
+            organizations.push(&project.organization);
+        }
+    }
+    let mut decisions = Vec::new();
+    for organization in organizations {
+        let Some(policy) = load(dir, organization)? else {
+            continue;
+        };
+        decisions.push(match (action, path.as_deref()) {
+            (Action::Read(_), Some(path)) => policy.evaluate(Action::Read(path)),
+            (Action::Write(_), Some(path)) => policy.evaluate(Action::Write(path)),
+            _ => policy.evaluate(action),
+        });
+    }
+    Ok(Decision::strictest(decisions))
 }
 
 /// Decides on every action of one tool call; the strictest decision wins.
@@ -134,6 +152,12 @@ organization = "Gurren"
 remote = "r"
 revision = "main"
 path = "C:/Projects/Gurren/app"
+[[projects]]
+id = "api"
+organization = "OBAAS"
+remote = "r"
+revision = "main"
+path = "C:/Projects/OBAAS/api"
 "#,
         )
         .expect("test registry parses")
@@ -159,6 +183,64 @@ ask = ["git push*"]
         )
         .expect("decision");
         assert!(matches!(decision, Decision::Deny(_)), "{decision:?}");
+    }
+
+    #[test]
+    fn a_path_is_judged_by_its_project_even_from_outside_every_project() {
+        let dir = TempDir::new("outside");
+        dir.write("Gurren.toml", GURREN);
+        let decision = decide(
+            &registry(),
+            &dir.0,
+            "C:/Users/me",
+            Action::Write("C:/Projects/Gurren/app/.env"),
+        )
+        .expect("decision");
+        assert!(matches!(decision, Decision::Deny(_)), "{decision:?}");
+        let relative = decide(
+            &registry(),
+            &dir.0,
+            "C:/Users/me",
+            Action::Read("../../Projects/Gurren/app/.env.local"),
+        )
+        .expect("decision");
+        assert!(matches!(relative, Decision::Deny(_)), "{relative:?}");
+    }
+
+    #[test]
+    fn a_path_in_another_project_gets_that_project_s_policy_too() {
+        let dir = TempDir::new("other-project");
+        dir.write("Gurren.toml", GURREN);
+        let decision = decide(
+            &registry(),
+            &dir.0,
+            "C:/Projects/OBAAS/api",
+            Action::Read("C:/Projects/Gurren/app/.env"),
+        )
+        .expect("decision");
+        assert!(matches!(decision, Decision::Deny(_)), "{decision:?}");
+        let escaping = decide(
+            &registry(),
+            &dir.0,
+            "C:/Users/me",
+            Action::Read("C:/Projects/OBAAS/api/../../Gurren/app/.env"),
+        )
+        .expect("decision");
+        assert!(matches!(escaping, Decision::Deny(_)), "{escaping:?}");
+    }
+
+    #[test]
+    fn commands_outside_every_project_get_no_objection() {
+        let dir = TempDir::new("command-outside");
+        dir.write("Gurren.toml", GURREN);
+        let decision = decide(
+            &registry(),
+            &dir.0,
+            "C:/Users/me",
+            Action::Command("git push origin main"),
+        )
+        .expect("decision");
+        assert_eq!(decision, Decision::NoObjection);
     }
 
     #[test]

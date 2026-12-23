@@ -156,11 +156,11 @@ It then checks the user setup of each harness found, or set up before: an entry 
 
 ### Pre-tool hook
 
-`igris hook pre-tool-use --harness <claude-code|codex|hermes>` reads a hook payload on stdin, resolves the context from its `cwd` through the registry, and prints the harness's hook response. It adds a dynamic decision on top of the static rules; the static rules remain the guarantee.
+`igris hook pre-tool-use --harness <claude-code|codex|hermes>` reads a hook payload on stdin and prints the harness's hook response. A path is judged by the policy of the project that contains it and by the policy of the project the harness works in (its `cwd`); the strictest wins. So a harness started outside every project still meets the policy of the project whose files it touches. A command is judged by the policy of the project the harness works in. It adds a dynamic decision on top of the static rules; the static rules remain the guarantee.
 
 - Deny becomes a block in every harness. Ask becomes a confirmation prompt in Claude Code; Codex and Hermes hooks cannot ask, so Igris blocks the call and says why.
 - No objection prints nothing (Claude Code, Codex) or `{}` (Hermes): the harness follows its own permissions. Unknown tools get no objection.
-- Without a registry, or outside registered projects, Igris has no objection. An invalid payload or policy exits with status 1, so the harness's own failure setting decides.
+- Without a registry, or for a path and a working folder both outside registered projects, Igris has no objection. An invalid payload or policy exits with status 1, so the harness's own failure setting decides.
 - Before any policy, the hook reads the stop signal of the session or subagent (`signals/<task id>.json` next to the registry). A stopped session gets the harness's deny with `stopped by <who>: <reason>`; Claude Code also gets `continue: false`, which ends the turn, or only the subagent when the call comes from one. Codex gets the deny alone and attributes no call to a subagent, so stopping a Codex subagent stops its whole session. The signal is a local file: a stop holds while the daemon is down.
 - The hook reports a session or subagent the daemon has not recorded yet, within 1.5 s and without failing when the daemon is down. `igris hook session-start` reports each start, and `igris hook observe --harness <claude-code|codex>` reports `SubagentStart`, `SubagentStop`, and `SessionEnd`.
 

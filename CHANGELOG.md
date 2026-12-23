@@ -14,6 +14,7 @@ First release. Igris observes coding harnesses, adds per-context restrictions th
 ### Control
 
 - Per-context policies (`policies/<context>.toml`): denied paths, asked and denied commands. Decisions are deny, ask, or no objection, never allow.
+- Policy decisions follow the files: a read or write is judged by the policy of the project containing the path and of the project the harness works in, the strictest winning, so a harness started outside every project still meets the policy of the files it touches.
 - `igris policy apply` generates additive rules for Claude Code, OpenCode, and Codex; `igris hook pre-tool-use` serves decisions to Claude Code, Codex, and Hermes Agent.
 
 ### Daemon and HTTP API
