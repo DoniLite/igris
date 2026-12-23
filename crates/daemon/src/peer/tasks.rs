@@ -87,7 +87,7 @@ async fn spawn(
         let mut random = [0u8; 2];
         getrandom::fill(&mut random)
             .map_err(|problem| error(StatusCode::INTERNAL_SERVER_ERROR, &problem.to_string()))?;
-        let launch = prepare(
+        let mut launch = prepare(
             &registry,
             tasks.dir(),
             &state.executors,
@@ -99,6 +99,8 @@ async fn spawn(
             Refusal::NotFound(message) => error(StatusCode::NOT_FOUND, &message),
             Refusal::Failed(message) => error(StatusCode::INTERNAL_SERVER_ERROR, &message),
         })?;
+        // This node's own secrets, for its own task: never the requester's.
+        crate::tasks::give_secrets(&mut launch, &registry, &state.registry_path);
         let entry = tasks
             .start(launch)
             .map_err(|message| error(StatusCode::INTERNAL_SERVER_ERROR, &message))?;

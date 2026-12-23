@@ -147,7 +147,15 @@ igris secret list              # ids, scopes, variables, and present / missing o
 igris secret remove acme.coolify [--description]
 ```
 
-A value is never typed as an argument, never written to the workspace, synced, sent to a peer or a model, or printed. No MCP tool creates or reads one. Giving secrets to the tasks Igris launches comes next (spec 0012).
+Igris gives a secret only to processes it launches for a project in the secret's scope (the project, its context or organization, or `all`): the tasks it runs, and commands you or a harness run through it:
+
+```powershell
+igris secret run --project billing -- curl -H "Authorization: Bearer $env:COOLIFY_TOKEN" https://coolify.acme.example/api/v1/deploy
+```
+
+Without `--project`, `secret run` uses the project of the Igris task it runs in, or the one containing the current folder; inside a task, another project is refused. A project's context or organization is the one its workspace file names. A secret is given under the scope and variable its description had when you set the value: if a change in the workspace widens the scope or renames the variable, the secret is no longer given, and a note says to run `igris secret set ID` again to agree to it. A variable Igris or a program loader relies on (`IGRIS_*`, `PATH`, `LD_*`, `DYLD_*`, `*_PROXY`, `NODE_OPTIONS`...) is refused, and so is a value under 4 bytes, too short to hide. Whatever comes back (a task's log and result, the harness's result file on disk, `secret run` output) has every value replaced by `[secret ID]` before it reaches a model or a record, in its base64, percent-encoded (either case, `+` for spaces), and JSON-escaped forms too, and so does any value overlapping it. Igris is no sandbox: a program running as you can still read your credential store. A harness calling `secret run` from its own shell goes through its own approval. Igris injects nothing into a harness's own process.
+
+A value is never typed as an argument, never written to the workspace, synced, sent to a peer or a model, or printed. No MCP tool creates or reads one.
 
 ## Memory index
 

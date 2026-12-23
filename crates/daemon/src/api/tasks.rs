@@ -173,7 +173,7 @@ async fn create_task(
         let mut random = [0u8; 2];
         getrandom::fill(&mut random)
             .map_err(|problem| Failure::from(format!("cannot draw a task id: {problem}")))?;
-        let launch = prepare(
+        let mut launch = prepare(
             &registry,
             state.tasks.dir(),
             &state.config.executors,
@@ -185,6 +185,8 @@ async fn create_task(
             Refusal::NotFound(message) => Failure(StatusCode::NOT_FOUND, message),
             Refusal::Failed(message) => Failure(StatusCode::INTERNAL_SERVER_ERROR, message),
         })?;
+        // This node's own secrets, for its own task: never the requester's.
+        crate::tasks::give_secrets(&mut launch, &registry, &state.config.registry_path);
         let entry = state.tasks.start(launch)?;
         Ok::<_, Failure>(entry.describe(false))
     })

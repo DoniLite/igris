@@ -14,7 +14,7 @@ pub mod tree;
 pub(crate) mod testing;
 
 pub use control::{Cancelled, Messaged, Observation, Refused};
-pub use launch::{Launch, Refusal, Request, prepare};
+pub use launch::{Launch, Refusal, Request, give_secrets, prepare};
 use supervise::supervise;
 
 use igris::adapters::clock;

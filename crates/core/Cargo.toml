@@ -18,6 +18,7 @@ grep-regex = "0.1"
 grep-searcher = "0.1"
 rusqlite = { version = "0.37", features = ["bundled"] }
 keyring-core = "1.1"
+base64 = "0.22"
 
 [target.'cfg(windows)'.dependencies]
 windows-native-keyring-store = { version = "1.1", default-features = false }

@@ -92,6 +92,12 @@ struct Index {
 struct Indexed {
     id: String,
     store: Kept,
+    /// The scope and variable the description gave when the person set the
+    /// value: a secret is given only while its description still says so.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    scope: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    env: Option<String>,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -172,6 +178,12 @@ pub fn set(
     if value.is_empty() || value.contains('\0') {
         return Err("the value is empty".to_owned());
     }
+    let shortest = crate::domain::redact::MIN_VALUE_LEN;
+    if value.len() < shortest {
+        return Err(format!(
+            "the value is shorter than {shortest} bytes: Igris could not hide it from a task's output"
+        ));
+    }
     if value.len() > VALUE_LIMIT {
         return Err(format!(
             "the value is longer than {VALUE_LIMIT} bytes: keep a file of that size outside Igris and give its path in a secret instead"
@@ -227,7 +239,8 @@ pub fn set(
             space::check(root)?;
             return Err(format!("{path}: {}", problem.message));
         }
-        set.store = keep(state, os, id, value)?;
+        let agreed = read_description(root, &path).unwrap_or_default();
+        set.store = keep(state, os, id, value, agreed)?;
         set.commit = space_sync::commit_paths(
             root,
             machine,
@@ -236,7 +249,10 @@ pub fn set(
         )?;
         set.described = Some(path);
     } else {
-        set.store = keep(state, os, id, value)?;
+        let path = existing.map(|entry| entry.path.clone()).unwrap_or_default();
+        let agreed = read_description(root, &path)
+            .ok_or_else(|| format!("cannot read the description of `{id}` at {path}"))?;
+        set.store = keep(state, os, id, value, agreed)?;
     }
     Ok(set)
 }
@@ -266,21 +282,7 @@ pub fn value(state: &Path, os: &dyn Keystore, id: &str) -> Result<Option<String>
 pub fn list(root: &Path, state: &Path, os: &dyn Keystore) -> Result<Vec<Listed>, String> {
     let index = load_index(state)?;
     let mut listed = Vec::new();
-    for entry in space::entries(root)? {
-        if entry.file_type != FileType::Secret || !inside(&entry.path) {
-            continue;
-        }
-        let Some(id) = entry.id.clone() else { continue };
-        let table: toml::Table = fs::read_to_string(root.join(&entry.path))
-            .ok()
-            .and_then(|text| toml::from_str(&text).ok())
-            .unwrap_or_default();
-        let text_of = |key: &str| {
-            table
-                .get(key)
-                .and_then(toml::Value::as_str)
-                .map(str::to_owned)
-        };
+    for (path, id, read) in described(root)? {
         let state = match index.secrets.iter().find(|known| known.id == id) {
             Some(Indexed {
                 store: Kept::Os, ..
@@ -297,20 +299,173 @@ pub fn list(root: &Path, state: &Path, os: &dyn Keystore) -> Result<Vec<Listed>,
             None => State::Missing,
         };
         listed.push(Listed {
-            scope: entry
-                .scope
-                .clone()
-                .map(String::from)
-                .unwrap_or_else(|| "all".to_owned()),
-            env: text_of("env"),
-            description: text_of("description"),
-            path: entry.path.clone(),
+            scope: read.scope.unwrap_or_else(|| "all".to_owned()),
+            env: read.env,
+            description: read.description,
+            path,
             id,
             state,
         });
     }
     listed.sort_by(|a, b| a.id.cmp(&b.id));
     Ok(listed)
+}
+
+/// What a description file says, read without following a link.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct Read {
+    scope: Option<String>,
+    env: Option<String>,
+    description: Option<String>,
+}
+
+/// The secret descriptions of the workspace: path, id, and what each says.
+fn described(root: &Path) -> Result<Vec<(String, String, Read)>, String> {
+    let mut found = Vec::new();
+    for entry in space::entries(root)? {
+        if entry.file_type != FileType::Secret || !inside(&entry.path) {
+            continue;
+        }
+        let Some(id) = entry.id.clone() else { continue };
+        let read = read_description(root, &entry.path).unwrap_or_default();
+        found.push((entry.path, id, read));
+    }
+    found.sort_by(|a, b| a.1.cmp(&b.1));
+    Ok(found)
+}
+
+fn read_description(root: &Path, path: &str) -> Option<Read> {
+    let table: toml::Table = toml::from_str(&read_unlinked(root, path)?).ok()?;
+    let text_of = |key: &str| {
+        table
+            .get(key)
+            .and_then(toml::Value::as_str)
+            .map(str::to_owned)
+    };
+    Some(Read {
+        scope: text_of("scope"),
+        env: text_of("env"),
+        description: text_of("description"),
+    })
+}
+
+/// The text of the workspace file at `path`, unless the path is not plain
+/// or any part of it is a link.
+fn read_unlinked(root: &Path, path: &str) -> Option<String> {
+    if !inside(path) {
+        return None;
+    }
+    let mut current = root.to_path_buf();
+    for part in Path::new(path).components() {
+        current.push(part);
+        if fs::symlink_metadata(&current)
+            .ok()?
+            .file_type()
+            .is_symlink()
+        {
+            return None;
+        }
+    }
+    fs::read_to_string(current).ok()
+}
+
+/// A secret given to a process Igris launches: its variable and value.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Given {
+    pub id: String,
+    pub env: String,
+    pub value: String,
+}
+
+impl std::fmt::Debug for Given {
+    /// Never the value, even in a debug print.
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("Given")
+            .field("id", &self.id)
+            .field("env", &self.env)
+            .finish_non_exhaustive()
+    }
+}
+
+/// What a launch receives: the secrets given, and why any in scope was not.
+#[derive(Debug, Default)]
+pub struct Gift {
+    pub given: Vec<Given>,
+    pub notes: Vec<String>,
+}
+
+/// The secrets present on this machine whose scope covers `project`: the
+/// project itself, the context or organization its workspace file names,
+/// or `all`. A secret scoped elsewhere is never read; one whose description
+/// changed scope or variable since its value was set is not given.
+pub fn for_project(
+    root: &Path,
+    state: &Path,
+    os: &dyn Keystore,
+    project: &crate::domain::registry::Project,
+) -> Result<Gift, String> {
+    let index = load_index(state)?;
+    let owner = owner_of(root, &project.id)?;
+    let mut gift = Gift::default();
+    for (_, id, read) in described(root)? {
+        let Some(scope) = read.scope.clone() else {
+            continue;
+        };
+        let covers = match Scope::parse(&scope) {
+            Ok(Scope::All) => true,
+            Ok(Scope::Project(target)) => target == project.id,
+            Ok(other) => owner.as_ref() == Some(&other),
+            Err(_) => false,
+        };
+        if !covers {
+            continue;
+        }
+        let Some(indexed) = index.secrets.iter().find(|known| known.id == id) else {
+            continue;
+        };
+        let Some(env) = read.env.clone() else {
+            continue;
+        };
+        if indexed.scope.as_deref() != Some(scope.as_str())
+            || indexed.env.as_deref() != Some(env.as_str())
+        {
+            gift.notes.push(format!(
+                "{id}: its description changed since its value was set; run `igris secret set {id}` to agree to it"
+            ));
+            continue;
+        }
+        let found = match indexed.store {
+            Kept::Os => os.get(&id),
+            Kept::File => FileStore::new(state).get(&id),
+        };
+        match found {
+            Ok(Some(value)) => gift.given.push(Given { id, env, value }),
+            Ok(None) | Err(StoreError::Unavailable(_)) => {}
+            Err(StoreError::Failed(message)) => gift.notes.push(format!("{id}: {message}")),
+        }
+    }
+    Ok(gift)
+}
+
+/// The context or organization the workspace file of project `id` names.
+fn owner_of(root: &Path, id: &str) -> Result<Option<Scope>, String> {
+    for entry in space::entries(root)? {
+        if entry.file_type != FileType::Project || entry.id.as_deref() != Some(id) {
+            continue;
+        }
+        let Some(file) = read_unlinked(root, &entry.path)
+            .and_then(|text| toml::from_str::<crate::domain::space::ProjectFile>(&text).ok())
+        else {
+            continue;
+        };
+        return Ok(match (file.organization, file.context) {
+            (Some(organization), _) => Some(Scope::Organization(organization)),
+            (None, Some(context)) => Some(Scope::Context(context)),
+            (None, None) => None,
+        });
+    }
+    Ok(None)
 }
 
 /// Deletes the value of `id` on this machine; with `description`, also
@@ -383,7 +538,13 @@ pub fn remove(
 
 /// Stores the value, in the OS store unless this machine has none, and
 /// records where, without the value.
-fn keep(state: &Path, os: &dyn Keystore, id: &str, value: &str) -> Result<Kept, String> {
+fn keep(
+    state: &Path,
+    os: &dyn Keystore,
+    id: &str,
+    value: &str,
+    agreed: Read,
+) -> Result<Kept, String> {
     let file = FileStore::new(state);
     let store = match os.set(id, value) {
         Ok(()) => {
@@ -403,6 +564,8 @@ fn keep(state: &Path, os: &dyn Keystore, id: &str, value: &str) -> Result<Kept, 
     index.secrets.push(Indexed {
         id: id.to_owned(),
         store,
+        scope: agreed.scope,
+        env: agreed.env,
     });
     index.secrets.sort_by(|a, b| a.id.cmp(&b.id));
     save_index(state, &index)?;
@@ -583,6 +746,7 @@ mod tests {
     struct Memory {
         values: RefCell<BTreeMap<String, String>>,
         available: bool,
+        reads: RefCell<Vec<String>>,
     }
 
     impl Keystore for Memory {
@@ -599,6 +763,7 @@ mod tests {
             if !self.available {
                 return Err(StoreError::Unavailable("no session bus".to_owned()));
             }
+            self.reads.borrow_mut().push(id.to_owned());
             Ok(self.values.borrow().get(id).cloned())
         }
         fn remove(&self, id: &str) -> Result<(), StoreError> {
@@ -614,6 +779,7 @@ mod tests {
         Memory {
             values: RefCell::new(BTreeMap::new()),
             available,
+            reads: RefCell::new(Vec::new()),
         }
     }
 
@@ -640,6 +806,18 @@ mod tests {
             "type = \"organization\"\nschema = 1\nid = \"acme\"\n",
         )
         .expect("org");
+        for (id, owner) in [
+            ("billing", "organization = \"acme\""),
+            ("notes", "context = \"personal\""),
+        ] {
+            std::fs::write(
+                space.join(format!("organizations/{id}.toml")),
+                format!(
+                    "type = \"project\"\nschema = 1\nid = \"{id}\"\nremote = \"https://example.com/{id}.git\"\n{owner}\n"
+                ),
+            )
+            .expect("project");
+        }
         crate::application::space::check(&space).expect("check");
         crate::application::space_sync::init_repo(&space).expect("git");
         Machine {
@@ -854,6 +1032,7 @@ mod tests {
         let stuck = Memory {
             values: RefCell::new(os.values.borrow().clone()),
             available: false,
+            reads: RefCell::new(Vec::new()),
         };
         assert!(remove(&m.space, &m.state, &stuck, "acme.coolify", false, "laptop").is_err());
         assert_eq!(
@@ -863,6 +1042,194 @@ mod tests {
             Some(VALUE),
             "the index lost a value still in the store"
         );
+    }
+
+    fn project(id: &str, organization: &str) -> crate::domain::registry::Project {
+        crate::domain::registry::Project {
+            id: id.into(),
+            organization: organization.into(),
+            remote: "r".into(),
+            revision: "main".into(),
+            path: "C:/work/app".into(),
+            active: true,
+        }
+    }
+
+    #[test]
+    fn a_project_receives_only_the_secrets_of_its_scopes() {
+        let m = machine("scopes");
+        let os = memory(true);
+        set(&m.space, &m.state, &os, &coolify(), VALUE, "laptop").expect("acme");
+        let everywhere = Description {
+            id: "me.github".to_owned(),
+            scope: None,
+            env: Some("GITHUB_TOKEN".to_owned()),
+            description: None,
+        };
+        set(
+            &m.space,
+            &m.state,
+            &os,
+            &everywhere,
+            "gh-v4lue-xyz",
+            "laptop",
+        )
+        .expect("all");
+        let personal = Description {
+            id: "personal.key".to_owned(),
+            scope: Some("context:personal".to_owned()),
+            env: Some("PERSONAL_KEY".to_owned()),
+            description: None,
+        };
+        set(
+            &m.space,
+            &m.state,
+            &os,
+            &personal,
+            "p3rs0nal-v4lue",
+            "laptop",
+        )
+        .expect("personal");
+        let missing = Description {
+            id: "acme.absent".to_owned(),
+            scope: Some("organization:acme".to_owned()),
+            env: Some("ABSENT".to_owned()),
+            description: None,
+        };
+        set(&m.space, &m.state, &os, &missing, "gone-v4lue", "laptop").expect("absent");
+        os.values.borrow_mut().remove("acme.absent");
+
+        let names = |given: Vec<Given>| -> Vec<(String, String)> {
+            given
+                .into_iter()
+                .map(|secret| (secret.id, secret.env))
+                .collect()
+        };
+        let acme = for_project(&m.space, &m.state, &os, &project("billing", "acme"))
+            .expect("acme")
+            .given;
+        assert_eq!(
+            names(acme),
+            [
+                ("acme.coolify".to_owned(), "COOLIFY_TOKEN".to_owned()),
+                ("me.github".to_owned(), "GITHUB_TOKEN".to_owned())
+            ]
+        );
+        let gurren = for_project(&m.space, &m.state, &os, &project("site", "gurren"))
+            .expect("gurren")
+            .given;
+        assert_eq!(
+            names(gurren),
+            [("me.github".to_owned(), "GITHUB_TOKEN".to_owned())]
+        );
+        let mine = for_project(&m.space, &m.state, &os, &project("notes", "personal"))
+            .expect("mine")
+            .given;
+        assert_eq!(mine.len(), 2);
+        assert!(mine.iter().any(|secret| secret.value == "p3rs0nal-v4lue"));
+    }
+
+    fn ids(gift: Gift) -> Vec<String> {
+        gift.given.into_iter().map(|secret| secret.id).collect()
+    }
+
+    #[test]
+    fn a_context_and_an_organization_with_one_id_stay_apart() {
+        let m = machine("owners");
+        std::fs::create_dir_all(m.space.join("contexts/acme")).expect("dir");
+        std::fs::write(
+            m.space.join("contexts/acme/context.toml"),
+            "type = \"context\"\nschema = 1\nid = \"acme\"\nkind = \"other\"\n",
+        )
+        .expect("context");
+        std::fs::write(
+            m.space.join("contexts/acme/side.toml"),
+            "type = \"project\"\nschema = 1\nid = \"side\"\nremote = \"https://example.com/side.git\"\ncontext = \"acme\"\n",
+        )
+        .expect("project");
+        crate::application::space::check(&m.space).expect("check");
+        let os = memory(true);
+        set(&m.space, &m.state, &os, &coolify(), VALUE, "laptop").expect("acme");
+        let billing = for_project(&m.space, &m.state, &os, &project("billing", "acme")).expect("b");
+        assert_eq!(ids(billing), ["acme.coolify"]);
+        let side = for_project(&m.space, &m.state, &os, &project("side", "acme")).expect("side");
+        assert!(
+            side.given.is_empty(),
+            "the context acme is not the organization acme"
+        );
+        let unknown = for_project(&m.space, &m.state, &os, &project("ghost", "acme")).expect("g");
+        assert!(
+            unknown.given.is_empty(),
+            "an undescribed project has no owner"
+        );
+    }
+
+    #[test]
+    fn a_secret_is_given_only_under_the_scope_and_variable_it_was_set_with() {
+        let m = machine("consent");
+        let os = memory(true);
+        set(&m.space, &m.state, &os, &coolify(), VALUE, "laptop").expect("acme");
+        let file = m.space.join("organizations/secrets/acme.coolify.toml");
+        let original = std::fs::read_to_string(&file).expect("read");
+        std::fs::write(&file, original.replace("organization:acme", "all")).expect("widen");
+        crate::application::space::check(&m.space).expect("check");
+        let site = for_project(&m.space, &m.state, &os, &project("site", "gurren")).expect("site");
+        assert!(site.given.is_empty(), "a widened scope gives nothing");
+        assert!(
+            site.notes.iter().any(|note| note.contains("acme.coolify")),
+            "{:?}",
+            site.notes
+        );
+        std::fs::write(&file, original.replace("COOLIFY_TOKEN", "OTHER_NAME")).expect("rename");
+        crate::application::space::check(&m.space).expect("check");
+        let billing = for_project(&m.space, &m.state, &os, &project("billing", "acme")).expect("b");
+        assert!(billing.given.is_empty(), "a renamed variable gives nothing");
+        // Setting it again agrees to what the description says now.
+        set(&m.space, &m.state, &os, &coolify(), VALUE, "laptop").expect("again");
+        let billing = for_project(&m.space, &m.state, &os, &project("billing", "acme")).expect("b");
+        assert_eq!(billing.given[0].env, "OTHER_NAME");
+    }
+
+    #[test]
+    fn a_variable_igris_or_the_loader_relies_on_is_refused() {
+        let m = machine("reserved");
+        let os = memory(true);
+        for name in [
+            "IGRIS_PROJECT",
+            "PATH",
+            "LD_PRELOAD",
+            "DYLD_INSERT_LIBRARIES",
+            "https_proxy",
+            "NODE_OPTIONS",
+        ] {
+            let mut wanted = coolify();
+            wanted.env = Some(name.to_owned());
+            assert!(
+                set(&m.space, &m.state, &os, &wanted, VALUE, "laptop").is_err(),
+                "{name}"
+            );
+        }
+        assert!(os.values.borrow().is_empty());
+    }
+
+    #[test]
+    fn a_value_too_short_to_hide_is_refused() {
+        let m = machine("short");
+        let os = memory(true);
+        let refused = set(&m.space, &m.state, &os, &coolify(), "abc", "laptop");
+        assert!(refused.is_err_and(|error| error.contains("4 bytes")));
+    }
+
+    #[test]
+    fn a_task_reads_only_the_values_of_its_scopes_once() {
+        let m = machine("reads");
+        let os = memory(true);
+        set(&m.space, &m.state, &os, &coolify(), VALUE, "laptop").expect("acme");
+        os.reads.borrow_mut().clear();
+        for_project(&m.space, &m.state, &os, &project("site", "gurren")).expect("site");
+        assert!(os.reads.borrow().is_empty(), "{:?}", os.reads.borrow());
+        for_project(&m.space, &m.state, &os, &project("billing", "acme")).expect("b");
+        assert_eq!(*os.reads.borrow(), ["acme.coolify"]);
     }
 
     fn walk(dir: &Path) -> Vec<PathBuf> {

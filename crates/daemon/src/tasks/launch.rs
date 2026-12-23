@@ -46,6 +46,42 @@ pub struct Launch {
     pub workdir: PathBuf,
     pub instruction: String,
     pub time_limit: Duration,
+    /// The local secrets of the project's scopes, given as variables and
+    /// replaced by `[secret ID]` in everything the task returns. Never
+    /// saved.
+    pub secrets: Vec<igris::application::secrets::Given>,
+    /// Why no secret could be given, for the task's log.
+    pub secrets_note: Option<String>,
+}
+
+/// Gives the task the secrets of its project's scopes held on this node
+/// (spec 0012): those of the project, its context or organization, or
+/// `all`; never another context's.
+pub fn give_secrets(launch: &mut Launch, registry: &Registry, registry_path: &Path) {
+    let Some(root) = registry.space_root() else {
+        return;
+    };
+    let Some(project) = registry
+        .projects
+        .iter()
+        .find(|project| project.id == launch.task.project)
+    else {
+        return;
+    };
+    let state = registry_path
+        .parent()
+        .unwrap_or(Path::new("."))
+        .join("state");
+    let os = igris::adapters::keystore::Os::for_registry(registry_path);
+    match igris::application::secrets::for_project(root, &state, &os, project) {
+        Ok(gift) => {
+            launch.secrets = gift.given;
+            if !gift.notes.is_empty() {
+                launch.secrets_note = Some(gift.notes.join("; "));
+            }
+        }
+        Err(message) => launch.secrets_note = Some(message),
+    }
 }
 
 /// Checks a request against the registry and creates the task's worktree.
@@ -161,6 +197,8 @@ pub fn prepare(
                 .and_then(|settings| settings.time_limit)
                 .unwrap_or(DEFAULT_TIME_LIMIT),
         ),
+        secrets: Vec::new(),
+        secrets_note: None,
     })
 }
 

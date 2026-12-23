@@ -526,6 +526,11 @@ fn check_fields(
             if !valid_env_name(env) {
                 return Err("`env` must be a valid environment variable name".to_owned());
             }
+            if reserved_env(env) {
+                return Err(format!(
+                    "`env = \"{env}\"`: Igris, the system, or a program loader relies on this variable; choose another name"
+                ));
+            }
             for key in ["value", "secret", "token", "password", "key"] {
                 if fields.contains_key(key) {
                     return Err(format!(
@@ -546,6 +551,37 @@ fn check_fields(
         }
         _ => Ok(()),
     }
+}
+
+/// A variable that Igris sets itself, or that changes which program runs,
+/// what it loads, or where its network goes: never a secret's variable.
+pub fn reserved_env(name: &str) -> bool {
+    let upper = name.to_ascii_uppercase();
+    upper.starts_with("IGRIS_")
+        || upper.starts_with("LD_")
+        || upper.starts_with("DYLD_")
+        || upper.ends_with("_PROXY")
+        || matches!(
+            upper.as_str(),
+            "PATH"
+                | "PATHEXT"
+                | "HOME"
+                | "USERPROFILE"
+                | "SHELL"
+                | "COMSPEC"
+                | "SYSTEMROOT"
+                | "TEMP"
+                | "TMP"
+                | "TMPDIR"
+                | "NODE_OPTIONS"
+                | "PYTHONPATH"
+                | "PYTHONSTARTUP"
+                | "PERL5OPT"
+                | "RUBYOPT"
+                | "BASH_ENV"
+                | "ENV"
+                | "GIT_SSH_COMMAND"
+        )
 }
 
 fn valid_env_name(name: &str) -> bool {

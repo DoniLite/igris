@@ -76,29 +76,27 @@ fn failed(error: Error) -> StoreError {
 }
 
 /// The system store, opened once per process; `Unavailable` when this
-/// machine has none or it does not open in time.
+/// machine has none or it does not open in time. Only a store that opened
+/// is kept: a failure is tried again at the next call.
 fn store() -> Result<Arc<CredentialStore>, StoreError> {
-    static STORE: OnceLock<Result<Arc<CredentialStore>, String>> = OnceLock::new();
-    STORE
-        .get_or_init(|| {
-            let (send, receive) = std::sync::mpsc::channel();
-            std::thread::spawn(move || {
-                let _ = send.send(open());
-            });
-            receive
-                .recv_timeout(OPEN_TIMEOUT)
-                .unwrap_or_else(|_| Err("the system's credential store did not answer".to_owned()))
-        })
-        .clone()
-        .map_err(|message| {
-            // Windows and macOS always have a store: one that does not open
-            // is a failure to report, never a reason to write a file.
-            if cfg!(any(windows, target_os = "macos")) {
-                StoreError::Failed(message)
-            } else {
-                StoreError::Unavailable(message)
-            }
-        })
+    static STORE: OnceLock<Arc<CredentialStore>> = OnceLock::new();
+    if let Some(store) = STORE.get() {
+        return Ok(store.clone());
+    }
+    let (send, receive) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = send.send(open());
+    });
+    let opened = receive
+        .recv_timeout(OPEN_TIMEOUT)
+        .unwrap_or_else(|_| Err("the system's credential store did not answer".to_owned()));
+    match opened {
+        Ok(store) => Ok(STORE.get_or_init(|| store).clone()),
+        // Windows and macOS always have a store: one that does not open is
+        // a failure to report, never a reason to write a file.
+        Err(message) if cfg!(any(windows, target_os = "macos")) => Err(StoreError::Failed(message)),
+        Err(message) => Err(StoreError::Unavailable(message)),
+    }
 }
 
 #[cfg(windows)]

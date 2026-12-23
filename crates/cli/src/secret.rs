@@ -8,9 +8,15 @@ use std::io::{IsTerminal, Read};
 
 use super::{option_value, parse_path};
 
-const USAGE: &str = "usage: igris secret set ID [--scope SCOPE] [--env NAME] [--description TEXT] [--stdin] | secret list [--json] | secret remove ID [--description]";
+const USAGE: &str = "usage: igris secret set ID [--scope SCOPE] [--env NAME] [--description TEXT] [--stdin] | secret list [--json] | secret remove ID [--description] | secret run [--project ID] -- COMMAND ARGS...";
 
 pub(super) fn run(command: &str, args: &[String]) -> Result<(), String> {
+    // What follows `--` is the command `secret run` launches.
+    let split = args.iter().position(|arg| arg == "--");
+    let (args, launched) = match split {
+        Some(at) => (&args[..at], &args[at + 1..]),
+        None => (args, &args[args.len()..]),
+    };
     let registry_path = parse_path(args)?;
     let root = super::space::root(&registry_path, args)?;
     let state = super::locations(args)?.state;
@@ -81,8 +87,146 @@ pub(super) fn run(command: &str, args: &[String]) -> Result<(), String> {
             }
             Ok(())
         }
+        "run" => {
+            let program = launched.first().ok_or(USAGE)?;
+            let project = project(&registry_path, args)?;
+            let gift = secrets::for_project(&root, &state, &os, &project)?;
+            for note in &gift.notes {
+                eprintln!("igris: not given: {note}");
+            }
+            let code = launch(program, &launched[1..], &gift.given)?;
+            if code != 0 {
+                std::process::exit(code);
+            }
+            Ok(())
+        }
         _ => Err(USAGE.to_owned()),
     }
+}
+
+/// The project `secret run` works for: `--project`, the project of the
+/// Igris task this runs in (`IGRIS_PROJECT`), or the one containing the
+/// current folder. Never a guess.
+fn project(
+    registry_path: &std::path::Path,
+    args: &[String],
+) -> Result<igris::domain::registry::Project, String> {
+    let registry = registry::load(registry_path)?;
+    let named = chosen(
+        option_value(args, "--project"),
+        std::env::var("IGRIS_TASK_ID")
+            .ok()
+            .filter(|id| !id.is_empty()),
+        std::env::var("IGRIS_PROJECT")
+            .ok()
+            .filter(|id| !id.is_empty()),
+    )?;
+    let found = match &named {
+        Some(id) => registry.projects.iter().find(|project| &project.id == id),
+        None => {
+            let cwd = std::env::current_dir().map_err(|error| error.to_string())?;
+            registry.project_containing(&cwd.display().to_string())
+        }
+    };
+    match (found, named) {
+        (Some(project), _) => Ok(project.clone()),
+        (None, Some(id)) => Err(format!("no project `{id}` in the registry")),
+        (None, None) => {
+            Err("this folder is in no registered project: name it with --project ID".to_owned())
+        }
+    }
+}
+
+/// The project named for `secret run`. Inside an Igris task it is the
+/// task's own project: another one is refused, so a task's agent does not
+/// reach the secrets of a scope it was not launched for by mistake. (Igris
+/// is no sandbox: a process of the same user can still read the store.)
+fn chosen(
+    flag: Option<String>,
+    task: Option<String>,
+    task_project: Option<String>,
+) -> Result<Option<String>, String> {
+    match (task, task_project, flag) {
+        (Some(task), Some(own), Some(other)) if other != own => Err(format!(
+            "task {task} works for project `{own}`: it receives only that project's secrets, not `{other}`'s"
+        )),
+        (Some(_), Some(own), _) => Ok(Some(own)),
+        (_, own, flag) => Ok(flag.or(own)),
+    }
+}
+
+/// Runs `program` with the secrets' variables, passing its output on with
+/// every value replaced by `[secret ID]`; answers its exit code.
+fn launch(program: &str, args: &[String], given: &[secrets::Given]) -> Result<i32, String> {
+    use std::process::{Command, Stdio};
+    let mut command = Command::new(program);
+    command
+        .args(args)
+        .stdin(Stdio::inherit())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    for secret in given {
+        command.env(&secret.env, &secret.value);
+    }
+    let mut child = command
+        .spawn()
+        .map_err(|error| format!("cannot start `{program}`: {error}"))?;
+    let pairs: Vec<(String, String)> = given
+        .iter()
+        .map(|secret| (secret.id.clone(), secret.value.clone()))
+        .collect();
+    let redactor = std::sync::Arc::new(igris::domain::redact::Redactor::new(&pairs));
+    let out = child.stdout.take().map(|pipe| {
+        let redactor = redactor.clone();
+        std::thread::spawn(move || relay(pipe, std::io::stdout(), &redactor))
+    });
+    let err = child.stderr.take().map(|pipe| {
+        let redactor = redactor.clone();
+        std::thread::spawn(move || relay(pipe, std::io::stderr(), &redactor))
+    });
+    for handle in [out, err].into_iter().flatten() {
+        let _ = handle.join();
+    }
+    let status = child
+        .wait()
+        .map_err(|error| format!("`{program}` did not finish: {error}"))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt;
+        if let Some(signal) = status.signal() {
+            return Ok(128 + signal);
+        }
+    }
+    Ok(status.code().unwrap_or(1))
+}
+
+/// Copies `from` to `to` through the redactor, chunk by chunk, keeping
+/// UTF-8 characters whole; bytes that are not UTF-8 are shown replaced.
+fn relay(
+    mut from: impl Read,
+    mut to: impl std::io::Write,
+    redactor: &igris::domain::redact::Redactor,
+) {
+    let mut stream = redactor.stream();
+    let mut pending: Vec<u8> = Vec::new();
+    let mut buffer = [0u8; 8192];
+    loop {
+        let read = match from.read(&mut buffer) {
+            Ok(0) => break,
+            Ok(read) => read,
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => break,
+        };
+        pending.extend_from_slice(&buffer[..read]);
+        let text = igris::domain::redact::take_utf8(&mut pending);
+        let _ = to.write_all(stream.push(&text).as_bytes());
+        let _ = to.flush();
+    }
+    let rest = String::from_utf8_lossy(&pending).into_owned();
+    let mut tail = stream.push(&rest);
+    tail.push_str(&stream.finish());
+    let _ = to.write_all(tail.as_bytes());
+    let _ = to.flush();
 }
 
 /// The value, typed without being shown or read from standard input; never
@@ -141,7 +285,26 @@ fn positional(args: &[String]) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::positional;
+    use super::{chosen, positional};
+
+    #[test]
+    fn inside_a_task_only_its_own_project_is_served() {
+        let some = |text: &str| Some(text.to_owned());
+        assert!(chosen(some("acme-site"), some("t1"), some("billing")).is_err());
+        assert_eq!(
+            chosen(None, some("t1"), some("billing")),
+            Ok(some("billing"))
+        );
+        assert_eq!(
+            chosen(some("billing"), some("t1"), some("billing")),
+            Ok(some("billing"))
+        );
+        assert_eq!(
+            chosen(some("site"), None, some("billing")),
+            Ok(some("site"))
+        );
+        assert_eq!(chosen(None, None, None), Ok(None));
+    }
 
     #[test]
     fn the_id_is_never_an_option_s_value() {

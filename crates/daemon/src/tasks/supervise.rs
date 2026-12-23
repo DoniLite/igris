@@ -7,7 +7,7 @@ use igris::domain::task::{self, Input, Output, TaskStatus};
 use serde_json::Value;
 use std::collections::VecDeque;
 use std::fs;
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{Read, Write};
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::atomic::Ordering;
@@ -34,6 +34,14 @@ pub(super) fn supervise(entry: Arc<Entry>, launch: Launch, record: &Path) {
                 Output::ResultEvent => result_line.into_iter().collect(),
                 _ => tail.into_iter().collect(),
             };
+            // A harness writes its result file itself: redacted like its
+            // output, whole and on disk, before any part of it is read.
+            if !launch.secrets.is_empty()
+                && let Err(error) = redact_file(&result_file, &redactor(&launch))
+            {
+                let _ = fs::remove_file(&result_file);
+                entry.log(&format!("igris: removed the result file: {error}"));
+            }
             let file = read_bounded(&result_file);
             task.result = task::final_message(launch.executor.output, &printed, file.as_deref());
             match stopped {
@@ -91,7 +99,6 @@ fn run(entry: &Arc<Entry>, launch: &Launch, result_file: &Path) -> Result<Ended,
     command
         .args(&args)
         .current_dir(&launch.workdir)
-        .env("IGRIS_TASK_ID", &launch.task.id)
         .stdin(if launch.executor.input == Input::Stdin {
             Stdio::piped()
         } else {
@@ -99,6 +106,13 @@ fn run(entry: &Arc<Entry>, launch: &Launch, result_file: &Path) -> Result<Ended,
         })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    for secret in &launch.secrets {
+        command.env(&secret.env, &secret.value);
+    }
+    // Last, so no secret's variable can stand in for them.
+    command
+        .env("IGRIS_TASK_ID", &launch.task.id)
+        .env("IGRIS_PROJECT", &launch.task.project);
     tree::prepare(&mut command);
     let mut child = command
         .spawn()
@@ -110,6 +124,18 @@ fn run(entry: &Arc<Entry>, launch: &Launch, result_file: &Path) -> Result<Ended,
         task.started = Some(clock::now());
     }
     entry.log(&format!("igris: started {}", launch.program.display()));
+    if !launch.secrets.is_empty() {
+        let given: Vec<String> = launch
+            .secrets
+            .iter()
+            .map(|secret| format!("{} as {}", secret.id, secret.env))
+            .collect();
+        entry.log(&format!("igris: gave the secrets {}", given.join(", ")));
+    }
+    if let Some(note) = &launch.secrets_note {
+        entry.log(&format!("igris: no secret given: {note}"));
+    }
+    let redactor = Arc::new(redactor(launch));
     if let Some(mut stdin) = child.stdin.take() {
         let instruction = launch.instruction.clone();
         std::thread::spawn(move || {
@@ -121,8 +147,11 @@ fn run(entry: &Arc<Entry>, launch: &Launch, result_file: &Path) -> Result<Ended,
         child
             .stdout
             .take()
-            .map(|out| reader(entry, out, Some(shared.clone()))),
-        child.stderr.take().map(|err| reader(entry, err, None)),
+            .map(|out| reader(entry, out, Some(shared.clone()), redactor.clone())),
+        child
+            .stderr
+            .take()
+            .map(|err| reader(entry, err, None, redactor.clone())),
     ];
     let deadline = Instant::now() + launch.time_limit;
     let mut stopped = None;
@@ -168,43 +197,120 @@ fn run(entry: &Arc<Entry>, launch: &Launch, result_file: &Path) -> Result<Ended,
 
 type Seen = Arc<Mutex<(Option<String>, VecDeque<String>)>>;
 
-/// Copies one output stream into the log; for standard output, also keeps
-/// the last `result` event and the last lines.
+/// The redactor of the values given to the task.
+fn redactor(launch: &Launch) -> igris::domain::redact::Redactor {
+    let pairs: Vec<(String, String)> = launch
+        .secrets
+        .iter()
+        .map(|secret| (secret.id.clone(), secret.value.clone()))
+        .collect();
+    igris::domain::redact::Redactor::new(&pairs)
+}
+
+/// Copies one output stream into the log, every given value replaced
+/// before anything is kept, even when it is split across reads; for
+/// standard output, also keeps the last `result` event and the last lines.
 fn reader(
     entry: &Arc<Entry>,
-    stream: impl Read + Send + 'static,
+    mut stream: impl Read + Send + 'static,
     seen: Option<Seen>,
+    redactor: Arc<igris::domain::redact::Redactor>,
 ) -> std::thread::JoinHandle<()> {
     let entry = entry.clone();
     std::thread::spawn(move || {
-        let mut lines = BufReader::new(stream);
-        let mut buffer = Vec::new();
+        let mut redacting = redactor.stream();
+        let mut pending: Vec<u8> = Vec::new();
+        let mut text = String::new();
+        let mut buffer = [0u8; 8192];
         loop {
-            buffer.clear();
-            match lines.read_until(b'\n', &mut buffer) {
-                Ok(0) | Err(_) => break,
-                Ok(_) => {}
+            let read = match stream.read(&mut buffer) {
+                Ok(0) => break,
+                Ok(read) => read,
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(_) => break,
+            };
+            pending.extend_from_slice(&buffer[..read]);
+            let chunk = igris::domain::redact::take_utf8(&mut pending);
+            text.push_str(&redacting.push(&chunk));
+            while let Some(end) = text.find('\n') {
+                let line: String = text.drain(..=end).collect();
+                keep(&entry, seen.as_ref(), line.trim_end_matches(['\r', '\n']));
             }
-            let line = String::from_utf8_lossy(&buffer);
-            let line = line.trim_end_matches(['\r', '\n']);
-            entry.log(line);
-            if let Some(seen) = &seen {
-                let mut seen = lock(seen);
-                if line.starts_with('{')
-                    && serde_json::from_str::<Value>(line)
-                        .is_ok_and(|value| value["type"] == "result")
-                {
-                    seen.0 = Some(line.to_owned());
-                }
-                if !line.trim().is_empty() {
-                    if seen.1.len() == TAIL_LIMIT {
-                        seen.1.pop_front();
-                    }
-                    seen.1.push_back(clip(line, LINE_LIMIT));
-                }
+            // A line without an end is kept in parts, never held whole.
+            if text.len() > LONG_LINE {
+                let cut = (0..=LONG_LINE)
+                    .rev()
+                    .find(|&at| text.is_char_boundary(at))
+                    .unwrap_or(0);
+                let part: String = text.drain(..cut).collect();
+                keep(&entry, seen.as_ref(), &part);
             }
         }
+        let rest = String::from_utf8_lossy(&pending).into_owned();
+        text.push_str(&redacting.push(&rest));
+        text.push_str(&redacting.finish());
+        for line in text.lines() {
+            keep(&entry, seen.as_ref(), line.trim_end_matches('\r'));
+        }
     })
+}
+
+/// Logs one redacted line; for standard output, also notes a `result`
+/// event and keeps the last lines.
+fn keep(entry: &Entry, seen: Option<&Seen>, line: &str) {
+    entry.log(line);
+    if let Some(seen) = seen {
+        let mut seen = lock(seen);
+        if line.starts_with('{')
+            && serde_json::from_str::<Value>(line).is_ok_and(|value| value["type"] == "result")
+        {
+            seen.0 = Some(line.to_owned());
+        }
+        if !line.trim().is_empty() {
+            if seen.1.len() == TAIL_LIMIT {
+                seen.1.pop_front();
+            }
+            seen.1.push_back(clip(line, LINE_LIMIT));
+        }
+    }
+}
+
+/// The longest part of a line kept before its end arrives.
+const LONG_LINE: usize = 64 * 1024;
+
+/// Rewrites the file at `path` with every given value replaced, reading it
+/// in chunks; a file that is not there is left so.
+fn redact_file(path: &Path, redactor: &igris::domain::redact::Redactor) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut input = match fs::File::open(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error),
+    };
+    let redacted = path.with_extension("redacting");
+    let mut output = std::io::BufWriter::new(fs::File::create(&redacted)?);
+    let mut stream = redactor.stream();
+    let mut pending = Vec::new();
+    let mut buffer = [0u8; 8192];
+    loop {
+        let read = match input.read(&mut buffer) {
+            Ok(0) => break,
+            Ok(read) => read,
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error),
+        };
+        pending.extend_from_slice(&buffer[..read]);
+        let chunk = igris::domain::redact::take_utf8(&mut pending);
+        output.write_all(stream.push(&chunk).as_bytes())?;
+    }
+    output.write_all(stream.push(&String::from_utf8_lossy(&pending)).as_bytes())?;
+    output.write_all(stream.finish().as_bytes())?;
+    output
+        .into_inner()
+        .map_err(|error| error.into_error())?
+        .sync_all()?;
+    drop(input);
+    fs::rename(&redacted, path)
 }
 
 fn read_bounded(path: &Path) -> Option<String> {
@@ -262,6 +368,73 @@ mod tests {
                 .unwrap()
                 .contains("say hello")
         );
+    }
+
+    #[test]
+    fn a_task_receives_its_secrets_and_never_returns_their_values() {
+        let (scratch, registry) = scratch("secrets", "");
+        let mut executor = fake(
+            &scratch.dir,
+            "echo token=%COOLIFY_TOKEN%\n>\"%~1\" echo %COOLIFY_TOKEN%\necho {\"type\":\"result\",\"result\":\"used %COOLIFY_TOKEN%\"}",
+            "echo \"token=$COOLIFY_TOKEN\"\necho \"$COOLIFY_TOKEN\" > \"$1\"\necho \"{\\\"type\\\":\\\"result\\\",\\\"result\\\":\\\"used $COOLIFY_TOKEN\\\"}\"",
+            Output::ResultEvent,
+        );
+        executor.args = vec!["{result_file}".to_owned()];
+        let tasks =
+            Tasks::open(scratch.dir.join("tasks"), scratch.dir.join("signals")).expect("open");
+        let mut launch =
+            prepare(&registry, tasks.dir(), &[executor], request(None), 9).expect("prepare");
+        let value = "c00l1fy-t4sk-v4lue";
+        launch.secrets = vec![igris::application::secrets::Given {
+            id: "acme.coolify".to_owned(),
+            env: "COOLIFY_TOKEN".to_owned(),
+            value: value.to_owned(),
+        }];
+        let entry = tasks.start(launch).expect("start");
+        let task = wait(&entry, |task| task.status.finished(), 30);
+        let described = entry.describe(true).to_string();
+        assert!(!described.contains(value), "{described}");
+        assert!(
+            described.contains("token=[secret acme.coolify]"),
+            "{described}"
+        );
+        assert_eq!(task.result.as_deref(), Some("used [secret acme.coolify]"));
+        let dir = tasks.dir().join(&task.id);
+        for file in ["task.json", "log.txt"] {
+            let text = fs::read_to_string(dir.join(file)).unwrap_or_default();
+            assert!(!text.contains(value), "{file}: {text}");
+        }
+    }
+
+    #[test]
+    fn a_result_file_is_redacted_too() {
+        let (scratch, registry) = scratch("secret-file", "");
+        let mut executor = fake(
+            &scratch.dir,
+            ">\"%~1\" echo deployed with %COOLIFY_TOKEN%",
+            "echo \"deployed with $COOLIFY_TOKEN\" > \"$1\"",
+            Output::ResultFile,
+        );
+        executor.args = vec!["{result_file}".to_owned()];
+        let tasks =
+            Tasks::open(scratch.dir.join("tasks"), scratch.dir.join("signals")).expect("open");
+        let mut launch =
+            prepare(&registry, tasks.dir(), &[executor], request(None), 11).expect("prepare");
+        launch.secrets = vec![igris::application::secrets::Given {
+            id: "acme.coolify".to_owned(),
+            env: "COOLIFY_TOKEN".to_owned(),
+            value: "c00l1fy-f1le-v4lue".to_owned(),
+        }];
+        let entry = tasks.start(launch).expect("start");
+        let task = wait(&entry, |task| task.status.finished(), 30);
+        assert_eq!(
+            task.result.as_deref().map(str::trim),
+            Some("deployed with [secret acme.coolify]")
+        );
+        let on_disk =
+            fs::read_to_string(tasks.dir().join(&task.id).join("result.txt")).expect("result file");
+        assert!(!on_disk.contains("c00l1fy-f1le-v4lue"), "{on_disk}");
+        assert!(on_disk.contains("[secret acme.coolify]"), "{on_disk}");
     }
 
     fn ticking(dir: &Path) -> (Executor, PathBuf) {
