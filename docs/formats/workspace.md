@@ -36,8 +36,8 @@ Files without a type are ignored: READMEs, notes, and assets can sit next to typ
 | `rules` | Markdown | | `scope` (default `all`) |
 | `policy` | TOML | | `scope` (default `all`) |
 | `document` | Markdown | | `scope` (default `all`), `audience` |
-| `reference` | TOML | `id`, `kind`, `location` (never a secret value) | `sha256`, `size`, `note` |
-| `recipe` | TOML | `id`, `command` (a list) or `kit` | |
+| `reference` | TOML | `id`, `kind`, `location` (never a secret value) | `name`, `sha256`, `size`, `note` |
+| `recipe` | TOML | `id`, `command` (a list) or `kit` | `output`, `sha256`, `size`, `note` |
 | `share` | TOML | `id`, `audience` | |
 | `kit` | TOML | `id` (or `name`) | see spec 0009 |
 | `idea` | Markdown | `id`, `status` (`review`, `ripe`, `promoted`, `dropped`) | `scope` (default `all`), `captured`, `from`, `promoted_to`, `reason` |
@@ -59,6 +59,18 @@ A file scoped to another context, organization, or project never reaches the pac
 ## Catalog
 
 `igris space check` writes `catalog.json` at the root: the valid typed files with their type, id, scope, and path, sorted, without timestamps. Machines read it to know what exists without scanning; Igris rebuilds it, nobody edits it.
+
+## Sharing classes
+
+`igris space add FILE` stores a file under `assets/` in one of three classes and says why:
+
+- **as is**: the file itself, when it is under 1 MB and neither its name nor its content looks like a secret;
+- **reference** (`--location WHERE`): `assets/<id>.reference.toml` records where the asset lives and how to check it. The location carries its kind (`https://` becomes `url`, `s3://`, `env:NAME`, `keychain:NAME`, any other scheme); a machine path (`C:\…`, `/…`, `~/…`, `file:`) is refused, since the workspace travels. `sha256` and `size` are recorded, except for a secret, whose hash would let anyone check a guess;
+- **recipe** (`--recipe -- COMMAND ARGS...`): `assets/<id>.recipe.toml` records the command that produces the file, its `output` name, `sha256`, and `size`.
+
+A secret-like file is refused unless you give a reference to where it lives (`env:NAME` or `keychain:NAME`); it is never stored or produced by a recipe. Transcripts and logs are refused in every class. The id defaults to the file name without its extension (`--id` to choose).
+
+`igris space resolve ID` resolves a recipe into this machine's cache (`cache/<id>/` beside the registry, never the workspace): it runs the command there, with no shell and a program found on `PATH` outside the workspace and the cache, unless the output is already there with the recorded hash, and reports a hash that does not match. A reference copies nothing: Igris says where the asset lives and, for `env:NAME`, whether it is set on this machine. Recipes that use a kit wait for spec 0009.
 
 ## Imported files
 

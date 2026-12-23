@@ -1,7 +1,7 @@
-//! `igris space start|import|init|attach|show|check|migrate|sync|clone|fetch|remote`:
+//! `igris space start|import|add|resolve|init|attach|show|check|migrate|sync|clone|fetch|remote`:
 //! the owner's workspace (spec 0008).
 
-use igris::application::{imports, registry, space, space_sync};
+use igris::application::{assets, imports, registry, space, space_sync};
 use igris::domain::space::{FileType, WorkspaceKind};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -9,6 +9,9 @@ use std::path::{Path, PathBuf};
 use super::{option_value, parse_path};
 
 pub(crate) fn run(command: &str, args: &[String]) -> Result<(), String> {
+    // What follows `--` is a recipe's command, never Igris's own options.
+    let (args, after) = split_command(args);
+    let args = args.as_slice();
     let registry_path = parse_path(args)?;
     let as_json = args.iter().any(|arg| arg == "--json");
     match command {
@@ -168,6 +171,33 @@ pub(crate) fn run(command: &str, args: &[String]) -> Result<(), String> {
             }
         }
         "import" => import(&registry_path, args),
+        "add" => add(&registry_path, args, after),
+        "resolve" => {
+            let root = root(&registry_path, args)?;
+            let id =
+                positional(args).ok_or("space resolve needs the id of a reference or a recipe")?;
+            match assets::resolve(&root, &cache_dir(&registry_path)?, &id)? {
+                assets::Resolved::Cached { path, ran: true } => {
+                    println!("made by its recipe: {}", path.display())
+                }
+                assets::Resolved::Cached { path, ran: false } => {
+                    println!("already in this machine's cache: {}", path.display())
+                }
+                assets::Resolved::Pointer {
+                    kind,
+                    location,
+                    here,
+                } => {
+                    println!("{id} lives at {location} ({kind}); Igris copies nothing");
+                    match here {
+                        Some(true) => println!("it is available on this machine"),
+                        Some(false) => println!("it is not set on this machine"),
+                        None => {}
+                    }
+                }
+            }
+            Ok(())
+        }
         "migrate" => {
             let apply = args.iter().any(|arg| arg == "--apply");
             let steps = registry::migrate_projects(&registry_path, apply)?;
@@ -183,7 +213,7 @@ pub(crate) fn run(command: &str, args: &[String]) -> Result<(), String> {
             Ok(())
         }
         _ => Err(format!(
-            "unknown space command `{command}`; use start, init, attach, show, check, import, migrate, sync, clone, fetch, or remote"
+            "unknown space command `{command}`; use start, init, attach, show, check, import, add, resolve, migrate, sync, clone, fetch, or remote"
         )),
     }
 }
@@ -305,6 +335,59 @@ fn import(registry_path: &Path, args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+/// `igris space add FILE [--id ID] [--note TEXT] [--location WHERE | --recipe -- COMMAND ARGS...]`.
+fn add(registry_path: &Path, args: &[String], after: &[String]) -> Result<(), String> {
+    let root = root(registry_path, args)?;
+    let file = positional(args).ok_or("space add needs the file to store")?;
+    let recipe = args.iter().any(|arg| arg == "--recipe");
+    if recipe && after.is_empty() {
+        return Err(
+            "--recipe needs its command after `--`, such as `--recipe -- curl -L -o model.bin URL`"
+                .to_owned(),
+        );
+    }
+    let request = assets::Request {
+        id: option_value(args, "--id"),
+        location: option_value(args, "--location"),
+        recipe: recipe.then(|| after.to_vec()),
+        note: option_value(args, "--note"),
+    };
+    let added = assets::add(&root, Path::new(&file), &request, &machine(registry_path))?;
+    println!(
+        "stored as {}: {} ({})",
+        added.class, added.path, added.reason
+    );
+    if added.class == "recipe" {
+        let id = added
+            .path
+            .rsplit('/')
+            .next()
+            .and_then(|name| name.strip_suffix(".recipe.toml"))
+            .unwrap_or_default();
+        println!("`igris space resolve {id}` makes it on a machine, in its cache");
+    }
+    if added.commit.is_none() {
+        println!("it was already there; nothing changed");
+    }
+    Ok(())
+}
+
+/// The arguments before the first `--`, and the ones after it.
+fn split_command(args: &[String]) -> (Vec<String>, &[String]) {
+    match args.iter().position(|arg| arg == "--") {
+        Some(index) => (args[..index].to_vec(), &args[index + 1..]),
+        None => (args.to_vec(), &[]),
+    }
+}
+
+/// Where references and recipes resolve: machine state, never the workspace.
+fn cache_dir(registry_path: &Path) -> Result<PathBuf, String> {
+    Ok(registry_path
+        .parent()
+        .ok_or("the registry path has no folder")?
+        .join("cache"))
+}
+
 pub(super) fn imports_dir(registry_path: &Path) -> Result<PathBuf, String> {
     Ok(registry_path
         .parent()
@@ -330,10 +413,9 @@ fn positional(args: &[String]) -> Option<String> {
             continue;
         }
         match arg.as_str() {
-            "--dir" | "--path" | "--remote" | "--owner" | "--kind" | "--label" | "--undo" => {
-                skip = true
-            }
-            "--json" | "--apply" => {}
+            "--dir" | "--path" | "--remote" | "--owner" | "--kind" | "--label" | "--undo"
+            | "--id" | "--location" | "--note" => skip = true,
+            "--json" | "--apply" | "--recipe" => {}
             _ => return Some(arg.clone()),
         }
     }
@@ -357,4 +439,42 @@ fn print_json(value: &space::Scan) -> Result<(), String> {
         serde_json::to_string_pretty(value).map_err(|error| error.to_string())?
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn strings(args: &[&str]) -> Vec<String> {
+        args.iter().map(|arg| (*arg).to_owned()).collect()
+    }
+
+    #[test]
+    fn a_recipe_command_keeps_its_own_options() {
+        let args = strings(&[
+            "model.bin",
+            "--id",
+            "model",
+            "--recipe",
+            "--",
+            "curl",
+            "--dir",
+            "x",
+            "-o",
+            "model.bin",
+        ]);
+        let (own, command) = split_command(&args);
+        assert_eq!(positional(&own).as_deref(), Some("model.bin"));
+        assert_eq!(option_value(&own, "--dir"), None);
+        assert_eq!(option_value(&own, "--id").as_deref(), Some("model"));
+        assert_eq!(
+            command,
+            strings(&["curl", "--dir", "x", "-o", "model.bin"]).as_slice()
+        );
+        let plain = strings(&["--location", "env:TOKEN", ".env"]);
+        assert_eq!(
+            positional(&split_command(&plain).0).as_deref(),
+            Some(".env")
+        );
+    }
 }

@@ -98,6 +98,15 @@ igris space import --undo notes                     # reverts that commit
 
 The plan classifies each file: typed files keep their type, `AGENTS.md`, `CLAUDE.md`, and `GEMINI.md` become rules, files in an `ideas/` folder become ideas waiting for review, other Markdown becomes documents, with a scope guessed from a folder named like a context, an organization, or a project. A nested Git repository becomes a project and this machine's checkout, never copied. Secret-like files, transcripts, logs, files over 1 MB, hidden folders, dependencies, and builds are never stored; the plan says why, and `--apply` refuses a plan edited to copy one. Each imported file records `imported_from: <label>:<path in the source>`. Importing the same folder again shows only what changed; a file changed on both sides is a conflict with four choices: `keep` the workspace's version, `take` the imported one, `both` (the imported copy beside it, the default for content), or `merge` (both versions in one file with conflict markers, which `igris space check` reports until you resolve them). The source folder is never changed. `igris space start --import DIR` writes the same plan during the first run.
 
+Keep anything else with `igris space add`: a small file is stored as is; a large one becomes a reference to where it lives, or a recipe that produces it on each machine; a secret is refused and only where it lives is kept:
+
+```powershell
+igris space add notes/glossary.md                                # as is, under assets/
+igris space add .env --id coolify --location env:COOLIFY_TOKEN   # a reference: never the value
+igris space add model.bin --recipe -- curl -L -o model.bin https://example.com/model.bin
+igris space resolve model                                        # runs the recipe into this machine's cache
+```
+
 The same steps one by one:
 
 ```powershell

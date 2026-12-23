@@ -1,3 +1,4 @@
+pub mod assets;
 pub mod context;
 pub mod ideas;
 pub mod imports;
