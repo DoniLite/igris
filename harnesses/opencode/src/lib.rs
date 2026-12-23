@@ -129,7 +129,7 @@ pub fn setup(exe: &str, home: &Path) -> Setup {
             lists: Vec::new(),
             keys: vec![ManagedKey {
                 path: vec!["mcp", "servers", "igris"],
-                value: json!({"type": "local", "command": [exe, "mcp", "serve"]}),
+                value: json!({"type": "local", "command": [exe, "mcp", "serve"], "codemode": false}),
             }],
         }],
         registrations: Vec::new(),
@@ -298,7 +298,8 @@ mod setup_tests {
         assert_eq!(file.keys[0].path, ["mcp", "servers", "igris"]);
         assert_eq!(
             file.keys[0].value,
-            serde_json::json!({"type": "local", "command": ["C:/bin/igris.exe", "mcp", "serve"]})
+            // Igris's tools are called directly, not through Code Mode.
+            serde_json::json!({"type": "local", "command": ["C:/bin/igris.exe", "mcp", "serve"], "codemode": false})
         );
         assert!(file.lists.is_empty());
     }

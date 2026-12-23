@@ -137,7 +137,7 @@ The command writes into the project's `.opencode/opencode.json` (V2 format). Den
 
 OpenCode patterns support `*` (which crosses `/`) and `?`. Igris converts `**` to `*`, which can only deny more paths, and a leading `**/` also covers the project root. Patterns using `[...]` or `{...}` are refused.
 
-The command prints what OpenCode cannot enforce: `grep` and `glob` match their pattern rather than the searched path, shell commands are not path-checked, and an `ask` permission can be lifted by a later matching permission rule. As with Claude Code, writing is refused when Git would track the file; the file must be ignored even if the repository commits other `.opencode/` content. The file must be plain JSON: Igris refuses to rewrite a file it cannot parse.
+The command prints what OpenCode cannot enforce: `grep` and `glob` match their pattern rather than the searched path, shell commands are not path-checked, and an `ask` permission can be lifted by a later matching permission rule. Igris writes no `list` or `external_directory` rules: listing a denied folder and OpenCode's own check of paths outside the project are left to OpenCode's settings. As with Claude Code, writing is refused when Git would track the file; the file must be ignored even if the repository commits other `.opencode/` content. The file must be plain JSON: Igris refuses to rewrite a file it cannot parse.
 
 ### Codex
 

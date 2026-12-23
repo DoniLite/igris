@@ -174,6 +174,8 @@ args = ["--sandbox", "workspace-write"]
 time_limit = 3600      # seconds
 ```
 
+Without a person at the keyboard, a harness cannot ask: OpenCode's `run` approves nothing that its settings leave to a question unless you add `args = ["--auto"]` under `[executors.opencode]` (it then approves everything not explicitly denied), and Hermes denies the commands it flags as dangerous in one-shot runs (its `approvals.single_query_mode` setting). Igris leaves both choices to you.
+
 Any other harness or script becomes an executor without rebuilding Igris: define it in the registry, which the daemon reads at each request. A `command` on a built-in name replaces that harness's command, for instance to follow a CLI change:
 
 ```toml
