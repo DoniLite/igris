@@ -505,10 +505,7 @@ mod tests {
             &dir.0.join("code/app"),
             Some("https://github.com/doni/app.git"),
         );
-        repo(
-            &dir.0.join("code/app/libs/inner"),
-            Some("https://x/inner"),
-        );
+        repo(&dir.0.join("code/app/libs/inner"), Some("https://x/inner"));
         repo(
             &dir.0.join("code/clients/acme/site"),
             Some("git@github.com:acme/site.git"),
