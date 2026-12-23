@@ -40,6 +40,7 @@ pub fn init_repo(root: &Path) -> Result<(), String> {
     if !root.join(".git").exists() {
         git(root, &["init", "-q", "-b", "main"])?;
     }
+    keep_line_endings(root)?;
     let ignore = root.join(".gitignore");
     if !ignore.exists() {
         fs::write(&ignore, "*.partial\n")
@@ -75,11 +76,20 @@ pub fn clone(url: &str, dir: &Path) -> Result<(), String> {
         .map_err(|error| format!("cannot create {}: {error}", parent.display()))?;
     run(
         parent,
-        &["clone", "-q", "--filter=blob:none", "--sparse", url],
+        &[
+            "clone",
+            "-q",
+            "--config",
+            "core.autocrlf=false",
+            "--filter=blob:none",
+            "--sparse",
+            url,
+        ],
         Some(dir),
         None,
         false,
     )?;
+    keep_line_endings(dir)?;
     let base: Vec<String> = ALWAYS.iter().map(|name| format!("/{name}")).collect();
     git_input(
         dir,
@@ -281,11 +291,14 @@ fn integrate(
         .is_empty()
     {
         git(root, &["add", "--", CATALOG])?;
-        git_as(
-            root,
-            machine,
-            &["commit", "-q", "-m", "igris: refresh the catalog"],
-        )?;
+        // Line-ending normalization can leave nothing to commit.
+        if run(root, &["diff", "--cached", "--quiet"], None, None, false).is_err() {
+            git_as(
+                root,
+                machine,
+                &["commit", "-q", "-m", "igris: refresh the catalog"],
+            )?;
+        }
     }
     Ok(())
 }
@@ -414,6 +427,12 @@ fn refresh_sparse(root: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// Igris writes `\n` line endings and reads files as written: Git must not
+/// convert them in this repository, whatever the machine's `core.autocrlf`.
+fn keep_line_endings(root: &Path) -> Result<(), String> {
+    git(root, &["config", "core.autocrlf", "false"]).map(|_| ())
+}
+
 fn is_sparse(root: &Path) -> bool {
     git(root, &["config", "--bool", "core.sparseCheckout"])
         .is_ok_and(|value| value.trim() == "true")
@@ -532,11 +551,18 @@ fn run(
     if output.status.success() {
         Ok(String::from_utf8_lossy(&output.stdout).into_owned())
     } else {
-        Err(format!(
-            "git {} failed: {}",
-            args.first().unwrap_or(&""),
-            String::from_utf8_lossy(&output.stderr).trim()
-        ))
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let detail = if stderr.trim().is_empty() {
+            stdout.trim()
+        } else {
+            stderr.trim()
+        };
+        let command = args
+            .iter()
+            .find(|arg| !arg.starts_with('-') && !arg.contains('='))
+            .unwrap_or(&"");
+        Err(format!("git {command} failed: {detail}"))
     }
 }
 
