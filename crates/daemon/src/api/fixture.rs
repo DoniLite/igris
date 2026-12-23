@@ -1,0 +1,102 @@
+//! A running daemon over a scratch registry, for the endpoint tests.
+
+use crate::client::request;
+use crate::server::{Config, Doctor, bind, serve};
+use igris::domain::registry::Project;
+use serde_json::Value;
+use std::fs;
+use std::path::PathBuf;
+use std::thread;
+
+pub(crate) const TOKEN: &str = "api-token";
+
+pub(crate) struct Fixture {
+    pub(crate) dir: PathBuf,
+    port: u16,
+    handle: Option<thread::JoinHandle<Result<(), String>>>,
+}
+
+impl Fixture {
+    /// A registry with project `app` of organization `Gurren`, one
+    /// policy, and a running server.
+    pub(crate) fn start(name: &str, doctor: Option<Doctor>) -> Self {
+        let dir =
+            std::env::temp_dir().join(format!("igris-daemon-api-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let checkout = dir.join("app");
+        fs::create_dir_all(&checkout).expect("checkout");
+        fs::create_dir_all(dir.join("policies")).expect("policies");
+        let checkout_text = checkout.display().to_string().replace('\\', "/");
+        let docs = dir.join("docs/0002-index");
+        fs::create_dir_all(&docs).expect("docs");
+        fs::write(
+            docs.join("DECISION.md"),
+            "# Derived index\n\nThe memory index is rebuilt from its sources.\n",
+        )
+        .expect("decision");
+        let docs_text = dir.join("docs").display().to_string().replace('\\', "/");
+        fs::write(
+            dir.join("registry.toml"),
+            format!(
+                "schema_version = 1\n[machine]\nid = \"m\"\nos = \"windows\"\n[control_plane]\nremote = \"r\"\nrevision = \"main\"\n[[projects]]\nid = \"app\"\norganization = \"Gurren\"\nremote = \"r\"\nrevision = \"main\"\npath = \"{checkout_text}\"\n[[memory.docs]]\npath = \"{docs_text}\"\nscope = \"shared\"\n"
+            ),
+        )
+        .expect("registry");
+        fs::write(
+            dir.join("policies/Gurren.toml"),
+            "schema_version = 1\n[paths]\ndeny = [\"**/.env*\"]\n[commands]\nask = [\"git push*\"]\n",
+        )
+        .expect("policy");
+        let (listener, address) = bind(0).expect("bind");
+        let config = Config {
+            registry_path: dir.join("registry.toml"),
+            policies_dir: dir.join("policies"),
+            token: TOKEN.to_owned(),
+            doctor,
+            reindex_on_start: false,
+            peers: None,
+            executors: vec![],
+        };
+        let handle = thread::spawn(move || serve(listener, config));
+        Fixture {
+            dir,
+            port: address.port(),
+            handle: Some(handle),
+        }
+    }
+
+    pub(crate) fn project(&self) -> Project {
+        Project {
+            id: "app".to_owned(),
+            organization: "Gurren".to_owned(),
+            remote: "r".to_owned(),
+            revision: "main".to_owned(),
+            path: self
+                .dir
+                .join("app")
+                .display()
+                .to_string()
+                .replace('\\', "/"),
+            active: false,
+        }
+    }
+
+    pub(crate) fn get(&self, path: &str) -> (u16, Value) {
+        self.call("GET", path, None)
+    }
+
+    pub(crate) fn call(&self, method: &str, path: &str, body: Option<&str>) -> (u16, Value) {
+        let (status, body) = request(self.port, method, path, Some(TOKEN), body).expect("request");
+        (status, serde_json::from_str(&body).expect("json body"))
+    }
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        let _ = request(self.port, "POST", "/v1/shutdown", Some(TOKEN), None);
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+        let _ = fs::remove_dir_all(&self.dir);
+    }
+}

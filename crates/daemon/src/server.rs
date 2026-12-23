@@ -106,8 +106,7 @@ pub fn serve(listener: TcpListener, config: Config) -> Result<(), String> {
             let app = crate::peer::router(crate::peer::PeerState {
                 registry_path: state.config.registry_path.clone(),
                 node: peers.node.clone(),
-                audit: crate::identity::Identity::dir(&state.config.registry_path)?
-                    .join("audit.log"),
+                audit: crate::peer::Identity::dir(&state.config.registry_path)?.join("audit.log"),
             });
             tokio::spawn(crate::peer::serve(
                 listener,

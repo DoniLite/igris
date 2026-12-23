@@ -1,6 +1,6 @@
 //! Running, finding, and stopping a registry's daemon.
 
-use crate::identity::Identity;
+use crate::peer::Identity;
 use crate::runtime::{self, Info, Paths};
 use crate::{client, server};
 use std::path::Path;

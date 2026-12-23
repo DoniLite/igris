@@ -1,7 +1,7 @@
 //! `igris node`: this node's identity, its peers, and their grants.
 
-use ::daemon::identity::Identity;
 use ::daemon::peer;
+use ::daemon::peer::Identity;
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use igris::application::{node, registry};

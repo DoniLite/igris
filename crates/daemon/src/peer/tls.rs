@@ -1,0 +1,200 @@
+//! TLS 1.3 with mutual authentication: each side pins the other's
+//! certificate fingerprint; a client is admitted only when the registry
+//! lists its fingerprint.
+
+use super::identity::{Identity, fingerprint};
+use igris::application::registry;
+use igris::domain::peer::Peer;
+use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
+use rustls::crypto::{CryptoProvider, WebPkiSupportedAlgorithms, verify_tls13_signature};
+use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
+use rustls::server::danger::{ClientCertVerified, ClientCertVerifier};
+use rustls::{DigitallySignedStruct, DistinguishedName, SignatureScheme};
+use std::net::TcpStream;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+
+/// ring, not aws-lc-rs: it builds on every release target without NASM or
+/// CMake. It lacks post-quantum key exchange, hence the deprecation.
+#[allow(deprecated)]
+fn provider() -> Arc<CryptoProvider> {
+    Arc::new(rustls::crypto::ring::default_provider())
+}
+
+fn algorithms(provider: &CryptoProvider) -> WebPkiSupportedAlgorithms {
+    provider.signature_verification_algorithms
+}
+
+/// Admits clients whose certificate belongs to a peer of the registry,
+/// read at each handshake so pairing and unpairing apply at once.
+#[derive(Debug)]
+struct PinnedPeers {
+    registry_path: PathBuf,
+    algorithms: WebPkiSupportedAlgorithms,
+}
+
+impl ClientCertVerifier for PinnedPeers {
+    fn root_hint_subjects(&self) -> &[DistinguishedName] {
+        &[]
+    }
+
+    fn verify_client_cert(
+        &self,
+        end_entity: &CertificateDer<'_>,
+        _intermediates: &[CertificateDer<'_>],
+        _now: UnixTime,
+    ) -> Result<ClientCertVerified, rustls::Error> {
+        let known = registry::load_if_exists(&self.registry_path)
+            .ok()
+            .flatten()
+            .is_some_and(|registry| {
+                registry
+                    .peer_with_fingerprint(&fingerprint(end_entity))
+                    .is_some()
+            });
+        if known {
+            Ok(ClientCertVerified::assertion())
+        } else {
+            Err(rustls::Error::General("not a paired peer".to_owned()))
+        }
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        _message: &[u8],
+        _cert: &CertificateDer<'_>,
+        _dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        Err(rustls::Error::General("TLS 1.2 is not accepted".to_owned()))
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        verify_tls13_signature(message, cert, dss, &self.algorithms)
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+        self.algorithms.supported_schemes()
+    }
+}
+
+/// Accepts exactly one server certificate: the pinned one.
+#[derive(Debug)]
+struct PinnedServer {
+    fingerprint: String,
+    algorithms: WebPkiSupportedAlgorithms,
+}
+
+impl ServerCertVerifier for PinnedServer {
+    fn verify_server_cert(
+        &self,
+        end_entity: &CertificateDer<'_>,
+        _intermediates: &[CertificateDer<'_>],
+        _server_name: &ServerName<'_>,
+        _ocsp_response: &[u8],
+        _now: UnixTime,
+    ) -> Result<ServerCertVerified, rustls::Error> {
+        if fingerprint(end_entity) == self.fingerprint {
+            Ok(ServerCertVerified::assertion())
+        } else {
+            Err(rustls::Error::General(
+                "the peer's certificate does not match its pinned fingerprint".to_owned(),
+            ))
+        }
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        _message: &[u8],
+        _cert: &CertificateDer<'_>,
+        _dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        Err(rustls::Error::General("TLS 1.2 is not accepted".to_owned()))
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        verify_tls13_signature(message, cert, dss, &self.algorithms)
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+        self.algorithms.supported_schemes()
+    }
+}
+
+/// The server side of the peer listener.
+pub fn server_config(
+    identity: &Identity,
+    registry_path: &Path,
+) -> Result<Arc<rustls::ServerConfig>, String> {
+    let provider = provider();
+    let verifier = PinnedPeers {
+        registry_path: registry_path.to_path_buf(),
+        algorithms: algorithms(&provider),
+    };
+    let config = rustls::ServerConfig::builder_with_provider(provider)
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .map_err(|error| format!("TLS setup failed: {error}"))?
+        .with_client_cert_verifier(Arc::new(verifier))
+        .with_single_cert(vec![identity.certificate.clone()], identity.key.clone_key())
+        .map_err(|error| format!("TLS setup failed: {error}"))?;
+    Ok(Arc::new(config))
+}
+
+fn client_config(identity: &Identity, pinned: &str) -> Result<Arc<rustls::ClientConfig>, String> {
+    let provider = provider();
+    let verifier = PinnedServer {
+        fingerprint: pinned.to_owned(),
+        algorithms: algorithms(&provider),
+    };
+    let config = rustls::ClientConfig::builder_with_provider(provider)
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .map_err(|error| format!("TLS setup failed: {error}"))?
+        .dangerous()
+        .with_custom_certificate_verifier(Arc::new(verifier))
+        .with_client_auth_cert(vec![identity.certificate.clone()], identity.key.clone_key())
+        .map_err(|error| format!("TLS setup failed: {error}"))?;
+    Ok(Arc::new(config))
+}
+
+/// Sends one request to `peer`, authenticating with `identity` and pinning
+/// the peer's fingerprint. Returns status and body.
+pub fn request(
+    identity: &Identity,
+    peer: &Peer,
+    method: &str,
+    path: &str,
+    body: Option<&str>,
+) -> Result<(u16, String), String> {
+    let config = client_config(identity, &peer.fingerprint)?;
+    let name = ServerName::try_from("peer.igris")
+        .map_err(|error| error.to_string())?
+        .to_owned();
+    let connection = rustls::ClientConnection::new(config, name)
+        .map_err(|error| format!("TLS setup failed: {error}"))?;
+    let address = peer.address.parse::<std::net::SocketAddr>().map_err(|_| {
+        format!(
+            "peer {} address `{}` is not host:port",
+            peer.id, peer.address
+        )
+    })?;
+    let tcp = TcpStream::connect_timeout(&address, Duration::from_secs(5))
+        .map_err(|error| format!("cannot reach peer {} at {}: {error}", peer.id, peer.address))?;
+    let timeout = Some(Duration::from_secs(30));
+    tcp.set_read_timeout(timeout)
+        .map_err(|error| error.to_string())?;
+    tcp.set_write_timeout(timeout)
+        .map_err(|error| error.to_string())?;
+    let mut stream = rustls::StreamOwned::new(connection, tcp);
+    crate::client::exchange(&mut stream, &peer.address, method, path, None, body)
+        .map_err(|error| format!("peer {}: {error}", peer.id))
+}

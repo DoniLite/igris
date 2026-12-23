@@ -3,7 +3,7 @@
 //! stop, request, confirmation, and resume is appended to
 //! `tasks/audit.log`.
 
-use crate::tasks::{Entry, Tasks, lock, save};
+use super::{Entry, Tasks, lock, save};
 use igris::adapters::{clock, signals};
 use igris::domain::registry::Registry;
 use igris::domain::task::{
