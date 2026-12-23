@@ -1,4 +1,5 @@
 pub mod clock;
+pub mod focus;
 pub mod git;
 pub mod inbox;
 pub mod memory_index;

@@ -16,6 +16,7 @@ const BUILT_IN: &[&str] = &[
     "doctor",
     "evolve",
     "extensions",
+    "focus",
     "help",
     "hook",
     "mcp",

@@ -263,6 +263,8 @@ fn project_section(project: &Project, checkout: &Checkout) -> Section {
         "Project `{}` of organization `{}`",
         project.id, project.organization
     )];
+    // A harness started elsewhere works on the files through this path.
+    lines.push(format!("Checkout: `{}`", project.path.replace('\\', "/")));
     match (&checkout.branch, &checkout.head) {
         (Some(branch), Some(head)) => lines.push(format!("Branch `{branch}` at `{head}`")),
         (Some(branch), None) => lines.push(format!("Branch `{branch}`")),
@@ -270,7 +272,7 @@ fn project_section(project: &Project, checkout: &Checkout) -> Section {
         (None, None) => {}
     }
     lines.push(format!("{} uncommitted files", checkout.uncommitted.len()));
-    section("Project", lines, 5, 300)
+    section("Project", lines, 5, 500)
 }
 
 fn policy_section(policy: Option<&PolicyRules>) -> Section {

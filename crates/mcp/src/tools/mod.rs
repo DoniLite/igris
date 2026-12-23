@@ -1,6 +1,7 @@
 //! The MCP tools, one module per group: each holds its handlers, its
 //! `tools/list` descriptions, and its tests.
 
+pub(crate) mod focus;
 pub(crate) mod memory;
 pub(crate) mod messages;
 pub(crate) mod sessions;
@@ -12,6 +13,7 @@ use serde_json::Value;
 /// Every tool description, in the order `tools/list` gives them.
 pub(crate) fn all() -> Vec<Value> {
     let mut tools = sessions::tools();
+    tools.extend(focus::tools());
     tools.extend(memory::tools());
     tools.extend(tasks::tools());
     tools.extend(messages::tools());

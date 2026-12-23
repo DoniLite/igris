@@ -12,7 +12,7 @@ use serde_json::{Map, Value, json};
 pub(crate) fn tools() -> Vec<Value> {
     let list = json!({"type":"array","items":{"type":"string"}});
     vec![
-        json!({"name":"igris_context","description":"Read where this project stands: branch, context policy, instruction files, the latest session handoff with the Git changes since, and earlier sessions. Call it at the start of a session. Bounded to about 8 KB.","inputSchema":{"type":"object","additionalProperties":false,"properties":{}}}),
+        json!({"name":"igris_context","description":"Read where this project stands: branch, context policy, instruction files, the latest session handoff with the Git changes since, and earlier sessions. Call it at the start of a session. Outside a project, it lists the projects to focus on. Bounded to 16 KB by default.","inputSchema":{"type":"object","additionalProperties":false,"properties":{}}}),
         json!({"name":"igris_session_save","description":"Update this session's living record in Igris memory so another harness can resume the work. Call it as work evolves, not only at the end: after a decision, when the plan or next steps change, and when something is done. Every field is optional; send only what changed. done and decisions are appended; the other fields replace their current value. Never include secrets, prompts, or tool output.","inputSchema":{"type":"object","additionalProperties":false,"properties":{
             "title":{"type":"string","description":"Short name of the work (at most 80 characters)."},
             "goal":{"type":"string","description":"What the session is trying to achieve."},
@@ -69,6 +69,12 @@ fn texts(key: &str, value: &Value) -> Result<Vec<String>, String> {
 impl Server {
     pub(crate) fn context(&self) -> Result<String, String> {
         let Some(project) = &self.context else {
+            if self.home.is_some() {
+                return Ok(format!(
+                    "This session has no project yet: the harness started outside every project of the Igris registry.\n\n{}",
+                    self.project_list()?
+                ));
+            }
             return Ok(context::OUTSIDE_PROJECT.to_owned());
         };
         let mut package = context::resolve(&context::Inputs {

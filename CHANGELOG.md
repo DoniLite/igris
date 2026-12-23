@@ -10,6 +10,7 @@ First release. Igris observes coding harnesses, adds per-context restrictions th
 - Living session records in the memory folder, updated in parts as work evolves, with Git facts (branch, commits, changed files) computed by Igris. Size limits and secret detection on every save.
 - Bounded context package (16 KB by default, `[context] package_kb` from 4 to 64 for smaller or larger models): project, the project's instruction files first and verbatim, the workspace rules of the project's context and the user's, labeled with their source and never another context's, the workspace documents in scope, context policy, the latest handoff with the changes since, earlier sessions. Also `igris context resolve` and `igris hook session-start` for Claude Code and Codex.
 - The MCP server and the context package tell the agent how to keep its record current.
+- Work on any project from anywhere: `igris_project_list` and `igris_focus` give a session started outside a project the context, records, memory, and tasks of the project it chooses, one at a time, with one record per project; the focus is kept per harness session and shown or changed with `igris focus`. The package gives the checkout path.
 
 ### Control
 

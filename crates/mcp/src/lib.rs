@@ -4,9 +4,11 @@
 use igris::application::session::ActiveSession;
 use igris::domain::context::SESSION_GUIDANCE;
 use igris::domain::registry::Project;
+use igris::domain::registry::Registry;
 use serde_json::{Value, json};
+use std::collections::HashMap;
 use std::io::{self, BufRead, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 #[cfg(test)]
 mod testing;
@@ -21,6 +23,8 @@ const TOOLS: &[&str] = &[
     "igris_context",
     "igris_session_save",
     "igris_session_read",
+    "igris_project_list",
+    "igris_focus",
     "igris_memory_search",
     "igris_task_spawn",
     "igris_task_list",
@@ -54,11 +58,43 @@ pub struct ProjectContext {
     pub start_commit: Option<String>,
 }
 
+impl ProjectContext {
+    /// The context of `project`, worked on in its checkout.
+    pub fn for_project(
+        registry_path: &Path,
+        policies_dir: &Path,
+        registry: &Registry,
+        project: Project,
+    ) -> Self {
+        ProjectContext {
+            registry_path: registry_path.to_path_buf(),
+            memory_root: igris::application::session::memory_root(registry, registry_path),
+            policies_dir: policies_dir.to_path_buf(),
+            space: registry.space_root().map(Path::to_path_buf),
+            package_limit: registry.package_limit(),
+            start_commit: igris::application::session::current_commit(Path::new(&project.path)),
+            root: PathBuf::from(&project.path),
+            project,
+        }
+    }
+}
+
+/// Where the server finds the registry, to list projects and change focus,
+/// and the session id its focus is kept under.
+struct Home {
+    registry_path: PathBuf,
+    policies_dir: PathBuf,
+    session: Option<String>,
+}
+
 /// One server instance serves one harness session.
 pub struct Server {
     context: Option<ProjectContext>,
     harness: Option<String>,
     session: Option<ActiveSession>,
+    /// Records of the projects this session focused on before, by project.
+    parked: HashMap<String, ActiveSession>,
+    home: Option<Home>,
     daemon: Option<Daemon>,
     /// The task this harness runs as, from `IGRIS_TASK_ID`.
     task: Option<String>,
@@ -74,6 +110,8 @@ impl Server {
             context,
             harness,
             session: None,
+            parked: HashMap::new(),
+            home: None,
             daemon: None,
             task: None,
             inbox: None,
@@ -86,6 +124,38 @@ impl Server {
         self.daemon = Some(daemon);
         self.task = task;
         self
+    }
+
+    /// Lets the session list projects and change focus through the registry
+    /// at `registry_path`, keeping its focus under `session` (spec 0011).
+    /// A focus the session chose before, in an earlier process, wins over
+    /// the folder the harness started in.
+    pub fn with_focus(
+        mut self,
+        registry_path: &Path,
+        policies_dir: &Path,
+        session: Option<String>,
+    ) -> Self {
+        self.home = Some(Home {
+            registry_path: registry_path.to_path_buf(),
+            policies_dir: policies_dir.to_path_buf(),
+            session,
+        });
+        if let Some((dir, session)) = self.focus_file()
+            && let Some(project) = igris::adapters::focus::get(&dir, &session)
+            && self.context.as_ref().map(|context| &context.project.id) != Some(&project)
+        {
+            // A project removed since is ignored: the folder decides.
+            let _ = self.switch(&project);
+        }
+        self
+    }
+
+    /// The focus folder and the session id the focus is kept under.
+    pub(crate) fn focus_file(&self) -> Option<(PathBuf, String)> {
+        let home = self.home.as_ref()?;
+        let session = home.session.clone()?;
+        Some((igris::adapters::focus::dir(&home.registry_path), session))
     }
 
     /// Delivers the messages queued in `dir` for `ids`, the tasks this
@@ -171,6 +241,8 @@ impl Server {
             "igris_context" => self.context()?,
             "igris_session_save" => self.save(&args)?,
             "igris_session_read" => self.read(&args)?,
+            "igris_project_list" => self.project_list()?,
+            "igris_focus" => self.focus(&args)?,
             "igris_memory_search" => self.search(&args)?,
             "igris_task_spawn" => self.task_spawn(&args)?,
             "igris_task_list" => self.task_list(&args)?,
@@ -309,6 +381,8 @@ mod tests {
             "igris_context",
             "igris_session_save",
             "igris_session_read",
+            "igris_project_list",
+            "igris_focus",
             "igris_memory_search",
         ];
         assert_eq!(tool_names(&mut server), session_tools);
