@@ -20,6 +20,7 @@ pub const HARNESS: Harness = Harness {
     name: "claude-code",
     config_var: Some("CLAUDE_CONFIG_DIR"),
     config_home: &[".claude"],
+    windows_local_data: None,
     setup,
     executor: Some(executor),
     adapter: Some(ADAPTER),

@@ -20,6 +20,7 @@ pub const HARNESS: Harness = Harness {
     name: "opencode",
     config_var: None,
     config_home: &[".config", "opencode"],
+    windows_local_data: None,
     setup,
     executor: Some(executor),
     adapter: Some(ADAPTER),

@@ -14,6 +14,8 @@ First release. Igris observes coding harnesses, adds per-context restrictions th
 
 ### Control
 
+- Hermes Agent, checked against its 1.0.8 source: Igris finds its home in `%LOCALAPPDATA%\hermes` on Windows, the printed hook fails closed with a 10-second timeout, session start and end hooks are part of the snippet and `on_session_end` ends a session's focus, task runs read Hermes's answer from its `text` field, and the docs say that Hermes must approve each hook once in an interactive session.
+
 - Per-context policies (`policies/<context>.toml`): denied paths, asked and denied commands. Decisions are deny, ask, or no objection, never allow.
 - Policy decisions follow the files: a read or write is judged by the policy of the project containing the path and of the project the harness works in, the strictest winning, so a harness started outside every project still meets the policy of the files it touches.
 - `igris policy apply` generates additive rules for Claude Code, OpenCode, and Codex; `igris hook pre-tool-use` serves decisions to Claude Code, Codex, and Hermes Agent.

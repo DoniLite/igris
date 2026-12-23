@@ -24,6 +24,9 @@ pub struct Harness {
     pub config_var: Option<&'static str>,
     /// The configuration directory, as folders under the home directory.
     pub config_home: &'static [&'static str],
+    /// On Windows, the folder under the local application data that holds
+    /// the configuration instead, for harnesses that keep it there.
+    pub windows_local_data: Option<&'static str>,
     pub setup: fn(exe: &str, config_dir: &Path) -> setup::Setup,
     /// How policies are rendered into project configuration, when the
     /// harness has such a file.
@@ -42,10 +45,27 @@ impl Harness {
         home: Option<&Path>,
         var: &dyn Fn(&str) -> Option<String>,
     ) -> Result<PathBuf, String> {
+        self.config_dir_on(cfg!(windows), home, var)
+    }
+
+    /// [`Harness::config_dir`] for Windows or another system.
+    pub fn config_dir_on(
+        &self,
+        windows: bool,
+        home: Option<&Path>,
+        var: &dyn Fn(&str) -> Option<String>,
+    ) -> Result<PathBuf, String> {
         if home.is_none()
             && let Some(dir) = self.config_var.and_then(var).filter(|dir| !dir.is_empty())
         {
             return Ok(PathBuf::from(dir));
+        }
+        if windows
+            && let Some(folder) = self.windows_local_data
+            && home.is_none()
+            && let Some(local) = var("LOCALAPPDATA").filter(|dir| !dir.trim().is_empty())
+        {
+            return Ok(PathBuf::from(local).join(folder));
         }
         let home = match home {
             Some(home) => home.to_path_buf(),
@@ -54,6 +74,9 @@ impl Harness {
                 .map(PathBuf::from)
                 .ok_or("cannot find the home directory; pass --home DIR")?,
         };
+        if windows && let Some(folder) = self.windows_local_data {
+            return Ok(home.join("AppData").join("Local").join(folder));
+        }
         Ok(self
             .config_home
             .iter()

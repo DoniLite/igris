@@ -12,7 +12,7 @@
 | Hermes | nothing | the `mcp_servers` and `pre_tool_call` entries of `config.yaml`, printed as a snippet |
 | Daemon (target `daemon`) | start at logon: the `Igris` value of `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` through `reg` (Windows), `~/.config/systemd/user/igris.service` enabled with `systemctl --user enable` (Linux), `~/Library/LaunchAgents/dev.igris.daemon.plist` (macOS) | starting it now with `igris daemon start` |
 
-Harness directories follow `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, and `HERMES_HOME`, then the user's home. Harnesses whose directory does not exist are skipped unless named with `--harness`; the daemon target is always set up, alone with `--harness daemon`. Igris owns a unit or agent file whole: it replaces or removes the file only while it still holds what Igris wrote, and leaves an edited file alone. Igris registers the Claude Code MCP server only when `claude mcp get igris` finds none, records that it did, and removes it on `--remove` only if it is still its own; a server you registered yourself is reported and left alone. `--home DIR` replaces the home directory and ignores those variables, to try setup in a throwaway directory; with `--home`, Igris never runs a harness CLI, because that CLI would change your real configuration, and only shows the command; `--exe PATH` sets the executable the entries call (default: the running `igris`).
+Harness directories follow `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, and `HERMES_HOME`, then the user's home; on Windows, Hermes's default home is `%LOCALAPPDATA%\hermes`. Harnesses whose directory does not exist are skipped unless named with `--harness`; the daemon target is always set up, alone with `--harness daemon`. Igris owns a unit or agent file whole: it replaces or removes the file only while it still holds what Igris wrote, and leaves an edited file alone. Igris registers the Claude Code MCP server only when `claude mcp get igris` finds none, records that it did, and removes it on `--remove` only if it is still its own; a server you registered yourself is reported and left alone. `--home DIR` replaces the home directory and ignores those variables, to try setup in a throwaway directory; with `--home`, Igris never runs a harness CLI, because that CLI would change your real configuration, and only shows the command; `--exe PATH` sets the executable the entries call (default: the running `igris`).
 
 The MVP exposes Igris through a local MCP stdio process. Configure the executable path for each machine. The process resolves the registered project that contains the harness's active directory, or `--root` when supplied, and keeps that session's record in Igris memory. Each harness session starts its own server process.
 
@@ -182,7 +182,7 @@ Claude Code, in `~/.claude/settings.json` (global, since the context comes from 
 }
 ```
 
-Hermes Agent, in `~/.hermes/config.yaml`. `fail_closed: true` makes an Igris failure block the call; Hermes has no path read denial, so this hook is its main control:
+Hermes Agent, in `config.yaml` under its home: `%LOCALAPPDATA%\hermes` on Windows, `~/.hermes` elsewhere, or `HERMES_HOME`. `fail_closed: true` makes an Igris failure block the call; Hermes has no path read denial, so this hook is its main control. The session hooks report sessions to the daemon and end a session's focus (Hermes's `on_session_end` counts as `SessionEnd`):
 
 ```yaml
 hooks:
@@ -191,7 +191,13 @@ hooks:
       command: "C:/path/to/igris.exe hook pre-tool-use --harness hermes"
       timeout: 10
       fail_closed: true
+  on_session_start:
+    - command: "C:/path/to/igris.exe hook observe --harness hermes"
+  on_session_end:
+    - command: "C:/path/to/igris.exe hook observe --harness hermes"
 ```
+
+Hermes runs a hook command only after the person approves it once in an interactive session (or with its own `hooks_auto_accept` setting); a run without a terminal, such as an Igris task, skips a hook not yet approved, and `fail_closed` does not apply to a hook that never ran. Start `hermes` once by hand after adding the entries. Hermes's `execute_code` tool runs Python that Igris cannot judge: Igris gives it no objection. Checked against Hermes Agent 1.0.8's source.
 
 Codex reads `PreToolUse` hooks from `hooks.json` or `[hooks]` in `config.toml`; its errors fail open. Check the handler fields against the current Codex hooks documentation before registering, since the field details above were not verified verbatim.
 
@@ -205,7 +211,7 @@ What each harness can enforce through its documented configuration, verified aga
 | Deny writing a path | Yes: `Edit(...)` covers all file-editing tools | Yes: `edit` rule or policy | Not documented for arbitrary workspace paths | Write denylist and `HERMES_WRITE_SAFE_ROOT` only |
 | Command deny / ask | `Bash(...)` deny and ask, per subcommand | `shell` rules per extracted subcommand; policies deny only | `.rules` files, `prefix_rule` with `forbidden` / `prompt`; strictest match wins (experimental) | `approvals.deny` globs, applied before YOLO and `approvals.mode: off`; no ask |
 | Rules that only tighten | Yes: permission lists merge, no allow lifts a deny | `policies` only tighten and outrank permissions; plain `permissions` use last match wins | Rules: strictest match wins | `approvals.deny` is unconditional |
-| Project-local, uncommitted file | `.claude/settings.local.json` | Not documented; `.opencode/` must be ignored by Git | `.codex/` layer, loaded only for trusted projects; must be ignored by Git | None: configuration is global (`~/.hermes/config.yaml`) |
+| Project-local, uncommitted file | `.claude/settings.local.json` | Not documented; `.opencode/` must be ignored by Git | `.codex/` layer, loaded only for trusted projects; must be ignored by Git | None: configuration is global (`config.yaml` in the Hermes home) |
 | Pre-tool hook | `PreToolUse`: deny, ask; fail open unless `onFailure: block` | Permission `evaluate` plugin hook can tighten; an explicit configured deny is final | `PreToolUse`: deny; `ask` not supported; errors fail open | `pre_tool_call` shell hook: block; `fail_closed: true` blocks on error and timeout |
 | Hook input carries `cwd` | Yes | Not documented | Yes | Yes |
 

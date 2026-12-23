@@ -265,7 +265,8 @@ pub enum Input {
 pub enum Output {
     /// The `{result_file}` the harness writes.
     ResultFile,
-    /// The `result` field of the last JSON line with `"type": "result"`.
+    /// The `result` field (`text` for Hermes) of the last JSON line with
+    /// `"type": "result"`.
     ResultEvent,
     /// The last non-empty lines of plain output.
     Text,
@@ -304,7 +305,12 @@ pub fn final_message(
         Output::ResultEvent => printed.iter().rev().find_map(|line| {
             let value: serde_json::Value = serde_json::from_str(line).ok()?;
             (value["type"] == "result")
-                .then(|| value["result"].as_str().map(str::to_owned))
+                .then(|| {
+                    value["result"]
+                        .as_str()
+                        .or_else(|| value["text"].as_str())
+                        .map(str::to_owned)
+                })
                 .flatten()
         }),
         Output::Text => {
@@ -464,6 +470,14 @@ mod tests {
         assert_eq!(
             final_message(Output::ResultEvent, &printed, None).as_deref(),
             Some("All done.")
+        );
+        // Hermes names the answer `text`.
+        let hermes = vec![
+            r#"{"type":"result","session_id":"h","exit_code":0,"text":"Hermes done."}"#.to_owned(),
+        ];
+        assert_eq!(
+            final_message(Output::ResultEvent, &hermes, None).as_deref(),
+            Some("Hermes done.")
         );
         assert_eq!(
             final_message(Output::ResultFile, &[], Some(" Done \n")).as_deref(),

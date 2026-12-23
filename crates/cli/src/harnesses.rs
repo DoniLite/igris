@@ -57,7 +57,34 @@ mod tests {
             dir("opencode", None, &env),
             Path::new("C:/u/.config/opencode")
         );
-        assert_eq!(dir("hermes", None, &env), Path::new("C:/u/.hermes"));
+        let hermes = find("hermes").expect("hermes");
+        assert_eq!(
+            hermes.config_dir_on(false, None, &env).expect("dir"),
+            Path::new("C:/u/.hermes")
+        );
+        // On Windows Hermes keeps its home in the local application data.
+        assert_eq!(
+            hermes.config_dir_on(true, None, &env).expect("dir"),
+            Path::new("C:/u/AppData/Local/hermes")
+        );
+        let local = vars(&[("USERPROFILE", "C:/u"), ("LOCALAPPDATA", "E:/local")]);
+        assert_eq!(
+            hermes.config_dir_on(true, None, &local).expect("dir"),
+            Path::new("E:/local/hermes")
+        );
+        assert_eq!(
+            hermes
+                .config_dir_on(true, Some(Path::new("T:/tmp")), &local)
+                .expect("dir"),
+            Path::new("T:/tmp/AppData/Local/hermes")
+        );
+        assert_eq!(
+            find("codex")
+                .expect("codex")
+                .config_dir_on(true, None, &local)
+                .expect("dir"),
+            Path::new("C:/u/.codex")
+        );
     }
 
     #[test]

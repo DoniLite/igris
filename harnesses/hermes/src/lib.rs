@@ -14,6 +14,7 @@ pub const HARNESS: Harness = Harness {
     name: "hermes",
     config_var: Some("HERMES_HOME"),
     config_home: &[".hermes"],
+    windows_local_data: Some("hermes"),
     setup,
     executor: Some(executor),
     adapter: None,
@@ -22,16 +23,18 @@ pub const HARNESS: Harness = Harness {
 /// User-level setup: the snippet to add to `config.yaml`.
 pub fn setup(exe: &str, home: &Path) -> Setup {
     let hook = command_line(exe, &["hook", "pre-tool-use", "--harness", "hermes"]);
+    let observe = command_line(exe, &["hook", "observe", "--harness", "hermes"]);
     Setup {
         harness: "hermes",
         files: Vec::new(),
         registrations: Vec::new(),
         manual: vec![format!(
-            "Add to {}:\nmcp_servers:\n  igris:\n    command: \"{exe}\"\n    args: [\"mcp\", \"serve\"]\nhooks:\n  pre_tool_call:\n    - matcher: \"terminal|write_file|patch|read_file|search_files\"\n      command: '{hook}'",
+            "Add to {}:\nmcp_servers:\n  igris:\n    command: \"{exe}\"\n    args: [\"mcp\", \"serve\"]\nhooks:\n  pre_tool_call:\n    - matcher: \"terminal|write_file|patch|read_file|search_files\"\n      command: '{hook}'\n      timeout: 10\n      fail_closed: true\n  on_session_start:\n    - command: '{observe}'\n  on_session_end:\n    - command: '{observe}'",
             home.join("config.yaml").display()
         )],
         notes: vec![
-            "Hermes asks for consent the first time it runs the hook command.".to_owned(),
+            "Hermes asks for consent the first time it runs each hook command: start one interactive `hermes` session to approve them, or a task run without a terminal skips them.".to_owned(),
+            "Hermes's execute_code tool runs Python that Igris cannot judge; Igris gives it no objection.".to_owned(),
             "Hermes cannot add context at session start; keep the igris_context instruction line in its instructions.".to_owned(),
         ],
     }
@@ -77,6 +80,17 @@ mod tests {
         );
         assert!(
             snippet.contains("C:/bin/igris.exe hook pre-tool-use --harness hermes"),
+            "{snippet}"
+        );
+        // An Igris failure blocks the call, as the docs promise.
+        assert!(
+            snippet.contains("fail_closed: true") && snippet.contains("timeout: 10"),
+            "{snippet}"
+        );
+        assert!(
+            snippet.contains("on_session_start:")
+                && snippet.contains("on_session_end:")
+                && snippet.contains("C:/bin/igris.exe hook observe --harness hermes"),
             "{snippet}"
         );
     }

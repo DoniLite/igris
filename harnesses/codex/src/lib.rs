@@ -21,6 +21,7 @@ pub const HARNESS: Harness = Harness {
     name: "codex",
     config_var: Some("CODEX_HOME"),
     config_home: &[".codex"],
+    windows_local_data: None,
     setup,
     executor: Some(executor),
     adapter: Some(ADAPTER),

@@ -256,9 +256,20 @@ pub fn identity(input: &str) -> Option<Identity> {
         session: text("session_id")?,
         agent: text("agent_id"),
         agent_type: text("agent_type"),
-        event: text("hook_event_name").unwrap_or_default(),
+        event: common_event(&text("hook_event_name").unwrap_or_default()).to_owned(),
         cwd: text("cwd"),
     })
+}
+
+/// Hermes names its hook events after its plugin hooks; Igris uses the
+/// names Claude Code and Codex share.
+fn common_event(event: &str) -> &str {
+    match event {
+        "on_session_start" => "SessionStart",
+        "on_session_end" => "SessionEnd",
+        "pre_tool_call" => "PreToolUse",
+        other => other,
+    }
 }
 
 /// The pre-tool answer that stops a session or subagent. Claude Code also
@@ -571,5 +582,16 @@ mod tests {
         assert_eq!(json_of(&asked)["decision"], "block");
         let allowed = render(Harness::Hermes, &Decision::NoObjection);
         assert_eq!(allowed, "{}");
+    }
+
+    #[test]
+    fn hermes_events_take_the_common_names() {
+        let end =
+            json!({"session_id":"h1","hook_event_name":"on_session_end","cwd":"C:/w"}).to_string();
+        assert_eq!(identity(&end).expect("identity").event, "SessionEnd");
+        let start = json!({"session_id":"h1","hook_event_name":"on_session_start"}).to_string();
+        assert_eq!(identity(&start).expect("identity").event, "SessionStart");
+        let tool = json!({"session_id":"h1","hook_event_name":"pre_tool_call"}).to_string();
+        assert_eq!(identity(&tool).expect("identity").event, "PreToolUse");
     }
 }
