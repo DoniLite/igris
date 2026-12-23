@@ -145,6 +145,15 @@ pub(super) fn session_start(args: &[String]) -> Result<(), String> {
                 project: &project,
                 cwd: &cwd,
                 current_session: None,
+                space: registry.space_root(),
+                // The harness drops what goes past its cap; the messages
+                // below share it.
+                limit: registry.package_limit().min(
+                    harness
+                        .session_context_limit()
+                        .saturating_sub(messages.len())
+                        .max(igris::domain::context::MIN_LIMIT),
+                ),
             })?
             .render()
         }

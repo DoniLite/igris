@@ -21,6 +21,8 @@ pub(super) fn serve(args: &[String]) -> Result<(), String> {
                 registry_path: registry_path.clone(),
                 memory_root: session::memory_root(&registry, &registry_path),
                 policies_dir: policies_dir.clone(),
+                space: registry.space_root().map(Path::to_path_buf),
+                package_limit: registry.package_limit(),
                 start_commit: session::current_commit(Path::new(&project.path)),
                 project,
                 root,

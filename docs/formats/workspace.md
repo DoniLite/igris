@@ -44,6 +44,15 @@ Files without a type are ignored: READMEs, notes, and assets can sit next to typ
 - Ids are plain names: letters, digits, `-`, `_`, `.`, at most 64 characters, not starting with a dot. An id is defined once per type.
 - A scope is `all`, `context:<id>`, `organization:<id>`, or `project:<id>`, and must name a file that exists.
 
+## Rules and documents in the context package
+
+The context package of a project carries, after the project's own instruction files:
+
+- the `rules` files whose scope is the project, its context or organization, or `all`, in that order, verbatim without front matter and labeled with their path;
+- the `document` files of the same scopes, listed with their path and first `# ` heading, not copied.
+
+A file scoped to another context, organization, or project never reaches the package. A file without `scope` is `all`: it reaches every project, so give company material its scope. The package tells the agent to follow the project's own instructions where a workspace rule disagrees, and to say so.
+
 ## Catalog
 
 `igris space check` writes `catalog.json` at the root: the valid typed files with their type, id, scope, and path, sorted, without timestamps. Machines read it to know what exists without scanning; Igris rebuilds it, nobody edits it.

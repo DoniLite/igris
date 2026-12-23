@@ -40,6 +40,8 @@ async fn project_context(State(state): State<AppState>, Path(id): Path<String>) 
             project: &project,
             cwd: std::path::Path::new(&project.path),
             current_session: None,
+            space: registry.space_root(),
+            limit: registry.package_limit(),
         })?;
         let (shared, silent) = peers::shared_sessions(&state, &project.id);
         package.add_peers(&shared, &silent);

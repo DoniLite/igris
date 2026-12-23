@@ -77,6 +77,8 @@ impl Server {
             project: &project.project,
             cwd: &project.root,
             current_session: self.session.as_ref().map(|session| session.id.as_str()),
+            space: project.space.as_deref(),
+            limit: project.package_limit,
         })?;
         let (shared, silent) = self.peer_sessions(&project.project.id);
         package.add_peers(&shared, &silent);

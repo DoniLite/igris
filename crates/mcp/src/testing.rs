@@ -21,6 +21,8 @@ pub(crate) fn context(dir: &Path, project: &str) -> ProjectContext {
         registry_path: dir.join("registry.toml"),
         memory_root: dir.join("memory"),
         policies_dir: dir.join("policies"),
+        space: None,
+        package_limit: igris::domain::context::PACKAGE_LIMIT,
         root: dir.join("checkout"),
         project: Project {
             id: project.into(),

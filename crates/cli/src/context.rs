@@ -33,6 +33,8 @@ pub(super) fn resolve(args: &[String]) -> Result<(), String> {
         project: &project,
         cwd: &cwd,
         current_session: None,
+        space: registry.space_root(),
+        limit: registry.package_limit(),
     })?;
     if as_json {
         println!(

@@ -4,17 +4,24 @@
 //! read.
 
 use crate::adapters::git;
-use crate::application::{policy, session};
-use crate::domain::context::{self, Checkout, ContextPackage, Sources};
+use crate::application::{policy, session, space};
+use crate::domain::context::{self, Checkout, ContextPackage, Instruction, Sources};
 use crate::domain::path::is_within;
 use crate::domain::registry::Project;
-use std::path::Path;
+use crate::domain::space::{Entry, FileType, Scope};
+use std::io::Read;
+use std::path::{Component, Path};
+
+/// Bytes read from one instruction or workspace file; the package carries
+/// far less, so a larger file is cut, never loaded whole.
+const READ_LIMIT: u64 = 64 * 1024;
 
 /// The one line a harness gets outside a registered project.
 pub const OUTSIDE_PROJECT: &str =
     "This directory is not inside a project of the Igris registry; Igris has no context for it.";
 
-/// Instruction files harnesses load; listed by path, never copied.
+/// Instruction files harnesses load; the package copies them verbatim
+/// within its budget.
 pub const INSTRUCTION_FILES: &[&str] = &[
     "AGENTS.md",
     "AGENTS.override.md",
@@ -35,6 +42,10 @@ pub struct Inputs<'a> {
     pub cwd: &'a Path,
     /// The asking session's own record, left out of the handoff.
     pub current_session: Option<&'a str>,
+    /// The registry's workspace root, for its rules and documents.
+    pub space: Option<&'a Path>,
+    /// The package size, in bytes: `Registry::package_limit`.
+    pub limit: usize,
 }
 
 pub fn resolve(inputs: &Inputs<'_>) -> Result<ContextPackage, String> {
@@ -56,14 +67,121 @@ pub fn resolve(inputs: &Inputs<'_>) -> Result<ContextPackage, String> {
         commits_since,
     };
     let rules = policy::load_rules(inputs.policies_dir, &project.organization)?;
-    let files = instruction_files(root, inputs.cwd);
+    let instructions: Vec<Instruction> = instruction_files(root, inputs.cwd)
+        .into_iter()
+        .map(|path| Instruction {
+            text: read_bounded(&root.join(&path)).unwrap_or_default(),
+            label: "project".to_owned(),
+            path,
+        })
+        .collect();
+    let (workspace_rules, documents) = match inputs.space {
+        Some(space_root) => workspace_layers(space_root, project)?,
+        None => (Vec::new(), Vec::new()),
+    };
     Ok(context::package(&Sources {
         project,
         checkout: &checkout,
         policy: rules.as_ref(),
-        context_files: &files,
+        instructions: &instructions,
+        workspace_rules: &workspace_rules,
+        documents: &documents,
         records: &records,
+        limit: inputs.limit,
     }))
+}
+
+/// How narrow a scope is for `project`, or `None` when it does not apply:
+/// another project's or another context's files never reach the package.
+fn rank(scope: &Scope, project: &Project) -> Option<(u8, String)> {
+    match scope {
+        Scope::Project(id) if *id == project.id => Some((0, format!("project {id}"))),
+        Scope::Context(id) if *id == project.organization => Some((1, format!("context {id}"))),
+        Scope::Organization(id) if *id == project.organization => {
+            Some((1, format!("organization {id}")))
+        }
+        Scope::All => Some((2, "you".to_owned())),
+        _ => None,
+    }
+}
+
+/// The workspace rules (verbatim, narrowest scope first) and documents
+/// (listed with their title) that apply to `project`.
+fn workspace_layers(
+    root: &Path,
+    project: &Project,
+) -> Result<(Vec<Instruction>, Vec<String>), String> {
+    let mut rules = Vec::new();
+    let mut documents = Vec::new();
+    for entry in space::entries(root)? {
+        let Entry {
+            file_type,
+            scope: Some(scope),
+            path,
+            ..
+        } = entry
+        else {
+            continue;
+        };
+        let Some((order, label)) = rank(&scope, project) else {
+            continue;
+        };
+        let Some(file) = inside(root, &path) else {
+            continue;
+        };
+        match file_type {
+            FileType::Rules => {
+                let text = read_bounded(&file).unwrap_or_default();
+                let text = crate::domain::space::body(&text).trim().to_owned();
+                if !text.is_empty() {
+                    rules.push((order, Instruction { path, label, text }));
+                }
+            }
+            FileType::Document => {
+                let text = read_bounded(&file).unwrap_or_default();
+                let title = crate::domain::space::body(&text)
+                    .lines()
+                    .find_map(|line| line.strip_prefix("# "))
+                    .map(|title| format!(": {}", title.trim()))
+                    .unwrap_or_default();
+                documents.push((order, format!("- `{path}`{title}")));
+            }
+            _ => {}
+        }
+    }
+    rules.sort_by_key(|(order, _)| *order);
+    documents.sort_by_key(|(order, _)| *order);
+    Ok((
+        rules.into_iter().map(|(_, rule)| rule).collect(),
+        documents.into_iter().map(|(_, line)| line).collect(),
+    ))
+}
+
+/// `relative` under `root` when it stays inside it and names a regular
+/// file; a symbolic link is not followed.
+fn inside(root: &Path, relative: &str) -> Option<std::path::PathBuf> {
+    let path = Path::new(relative);
+    if !path
+        .components()
+        .all(|part| matches!(part, Component::Normal(_)))
+    {
+        return None;
+    }
+    let file = root.join(path);
+    std::fs::symlink_metadata(&file)
+        .is_ok_and(|metadata| metadata.file_type().is_file())
+        .then_some(file)
+}
+
+/// The start of a text file, at most `READ_LIMIT` bytes.
+fn read_bounded(path: &Path) -> Option<String> {
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)
+        .ok()?
+        .take(READ_LIMIT)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    Some(String::from_utf8_lossy(&bytes).into_owned())
 }
 
 /// Instruction files present between the project root and `cwd`, root
@@ -185,6 +303,7 @@ mod tests {
         dir: TempDir,
         checkout: PathBuf,
         project: Project,
+        space: Option<PathBuf>,
     }
 
     fn fixture(name: &str) -> Fixture {
@@ -197,6 +316,7 @@ mod tests {
             dir,
             checkout,
             project,
+            space: None,
         }
     }
 
@@ -212,6 +332,8 @@ mod tests {
                 project: &self.project,
                 cwd,
                 current_session: current,
+                space: self.space.as_deref(),
+                limit: crate::domain::context::PACKAGE_LIMIT,
             })
             .expect("resolve")
             .render()
@@ -337,6 +459,63 @@ mod tests {
     }
 
     #[test]
+    fn workspace_rules_follow_the_project_s_own_and_stay_in_their_context() {
+        use crate::domain::space::WorkspaceKind;
+        let mut fx = fixture("layers");
+        fs::write(
+            fx.checkout.join("AGENTS.md"),
+            "Run `cargo fmt` before every commit.\n",
+        )
+        .expect("project rules");
+        let space = fx.dir.0.join("space");
+        crate::application::space::init(&space, WorkspaceKind::Personal, "Doni").expect("init");
+        fs::write(
+            space.join("me/AGENTS.md"),
+            "---\ntype: rules\nschema: 1\n---\nAnswer in French.\n",
+        )
+        .expect("person");
+        for context in ["Gurren", "Acme"] {
+            let folder = space.join(format!("contexts/{context}"));
+            fs::create_dir_all(folder.join("documents")).expect("folder");
+            fs::write(
+                folder.join("context.toml"),
+                format!(
+                    "type = \"context\"\nschema = 1\nid = \"{context}\"\nkind = \"employer\"\n"
+                ),
+            )
+            .expect("context");
+            fs::write(
+                folder.join("AGENTS.md"),
+                format!("---\ntype: rules\nschema: 1\nscope: context:{context}\n---\n{context} secret sauce rules.\n"),
+            )
+            .expect("rules");
+            fs::write(
+                folder.join("documents/notes.md"),
+                format!("---\ntype: document\nschema: 1\nscope: context:{context}\n---\n# {context} internal notes\n"),
+            )
+            .expect("notes");
+        }
+        crate::application::space::check(&space).expect("check");
+        fx.space = Some(space);
+        let text = fx.resolve(&fx.checkout, None);
+        let project_at = text
+            .find("Run `cargo fmt`")
+            .expect("project rules verbatim");
+        let context_at = text.find("Gurren secret sauce").expect("context rules");
+        let person_at = text.find("Answer in French.").expect("person rules");
+        assert!(project_at < context_at && context_at < person_at, "{text}");
+        assert!(text.contains("Gurren internal notes"), "{text}");
+        assert!(
+            !text.contains("Acme"),
+            "another context's rules or notes reached this package: {text}"
+        );
+        assert!(
+            !text.contains("type: rules"),
+            "front matter was copied: {text}"
+        );
+    }
+
+    #[test]
     fn a_project_without_git_or_records_still_resolves() {
         let dir = TempDir::new("bare");
         let project = project("app", "Gurren", &dir.0);
@@ -346,6 +525,8 @@ mod tests {
             project: &project,
             cwd: &dir.0,
             current_session: None,
+            space: None,
+            limit: crate::domain::context::PACKAGE_LIMIT,
         })
         .expect("resolve")
         .render();

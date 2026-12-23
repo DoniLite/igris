@@ -44,6 +44,10 @@ pub struct ProjectContext {
     pub registry_path: PathBuf,
     pub memory_root: PathBuf,
     pub policies_dir: PathBuf,
+    /// The workspace root, for its rules and documents.
+    pub space: Option<PathBuf>,
+    /// The context package size, in bytes.
+    pub package_limit: usize,
     pub project: Project,
     /// The directory the harness works in.
     pub root: PathBuf,

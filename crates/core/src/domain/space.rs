@@ -386,6 +386,21 @@ fn check_fields(
 /// The front matter of a Markdown file: `---` lines around `key: value`
 /// pairs. `None` without front matter; an error with its line otherwise.
 #[allow(clippy::type_complexity)]
+/// The text of a Markdown file without its front matter.
+pub fn body(text: &str) -> &str {
+    let Some(rest) = text.strip_prefix("---") else {
+        return text;
+    };
+    let mut offset = 0;
+    for line in rest.split_inclusive('\n') {
+        offset += line.len();
+        if offset > line.len() && line.trim_end() == "---" {
+            return &rest[offset..];
+        }
+    }
+    text
+}
+
 fn front_matter(text: &str) -> Option<Result<BTreeMap<String, toml::Value>, (usize, String)>> {
     let mut lines = text.lines();
     if lines.next()?.trim_end() != "---" {
@@ -450,6 +465,8 @@ mod tests {
         assert_eq!(rules.scope, Some(Scope::Context("gurren".to_owned())));
         let note = typed("me/notes/x.md", "---\ntype: document\nschema: 1\n---\nbody");
         assert_eq!(note.scope, Some(Scope::All));
+        assert_eq!(body("---\ntype: rules\n---\n# Rules\n"), "# Rules\n");
+        assert_eq!(body("# Plain\n---\n"), "# Plain\n---\n");
         assert_eq!(read("README.md", "# Hello"), Read::Untyped);
         assert_eq!(read("data.toml", "a = 1"), Read::Untyped);
         assert_eq!(read("photo.png", ""), Read::Untyped);

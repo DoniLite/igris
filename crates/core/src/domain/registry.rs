@@ -32,6 +32,9 @@ pub struct Registry {
     pub executors: BTreeMap<String, ExecutorConfig>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub extensions: Option<ExtensionsConfig>,
+    /// How the context package is built.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context: Option<ContextConfig>,
     /// The owner's workspace (spec 0008), checked out on this machine.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspace: Option<WorkspaceConfig>,
@@ -132,6 +135,16 @@ pub struct ExtensionsConfig {
     /// Seconds before an extension is ended; the default is two hours.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub time_limit: Option<u64>,
+}
+
+/// The context package's settings.
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ContextConfig {
+    /// The package size in kilobytes, 4 to 64; smaller for models with a
+    /// small context window. The default is 16.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub package_kb: Option<usize>,
 }
 
 /// Whether `path` is absolute on any system the registry may serve: `/x`,
@@ -266,6 +279,21 @@ impl Registry {
             .max_by_key(|project| crate::domain::path::normalize(&project.path).len())
     }
 
+    /// The workspace root, when one is attached.
+    pub fn space_root(&self) -> Option<&std::path::Path> {
+        self.workspace
+            .as_ref()
+            .map(|workspace| std::path::Path::new(&workspace.path))
+    }
+
+    /// The context package size, in bytes.
+    pub fn package_limit(&self) -> usize {
+        self.context
+            .as_ref()
+            .and_then(|context| context.package_kb)
+            .map_or(crate::domain::context::PACKAGE_LIMIT, |size| size * 1024)
+    }
+
     pub fn validate(&self) -> Result<(), String> {
         if self.schema_version != SCHEMA_VERSION {
             return Err(format!(
@@ -382,6 +410,15 @@ impl Registry {
 
         for (name, executor) in &self.executors {
             executor.validate(name)?;
+        }
+        if let Some(size) = self.context.as_ref().and_then(|context| context.package_kb) {
+            let (min, max) = (
+                crate::domain::context::MIN_LIMIT / 1024,
+                crate::domain::context::MAX_LIMIT / 1024,
+            );
+            if !(min..=max).contains(&size) {
+                return Err(format!("context.package_kb is {size}; use {min} to {max}"));
+            }
         }
         for dir in self
             .extensions
@@ -538,6 +575,25 @@ mod tests {
         let registry: Registry =
             toml::from_str(&format!("{base}[extensions]\ndirs = [\"ext\"]\n")).expect("parses");
         assert!(registry.validate().is_err(), "a relative extension folder");
+    }
+
+    #[test]
+    fn the_context_package_size_is_set_in_kilobytes_within_bounds() {
+        let base = "schema_version = 1\n[machine]\nid = \"m\"\nos = \"windows\"\n[control_plane]\nremote = \"r\"\nrevision = \"main\"\n";
+        let registry: Registry = toml::from_str(base).expect("parses");
+        assert_eq!(
+            registry.package_limit(),
+            crate::domain::context::PACKAGE_LIMIT
+        );
+        let registry: Registry =
+            toml::from_str(&format!("{base}[context]\npackage_kb = 6\n")).expect("parses");
+        registry.validate().expect("valid");
+        assert_eq!(registry.package_limit(), 6 * 1024);
+        for size in [2, 100] {
+            let registry: Registry =
+                toml::from_str(&format!("{base}[context]\npackage_kb = {size}\n")).expect("parses");
+            assert!(registry.validate().is_err(), "package_kb = {size}");
+        }
     }
 
     #[test]

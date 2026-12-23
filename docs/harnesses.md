@@ -65,7 +65,7 @@ Igris tells the agent how to keep its record without any instruction file: the M
 
 Harnesses whose session-start hook can add context for the model receive the package without a tool call, from `igris hook session-start --harness NAME`. The hook reads the `cwd` of the payload and prints nothing outside a registered project.
 
-Claude Code (`hooks` in a settings file; `additionalContext` is capped at 10,000 characters, above the package's 8 KB):
+Claude Code (`hooks` in a settings file; `additionalContext` is capped at 10,000 characters; the hook keeps the package under it):
 
 ```json
 {
@@ -80,7 +80,7 @@ Claude Code (`hooks` in a settings file; `additionalContext` is capped at 10,000
 }
 ```
 
-Codex (`hooks.json` or inline `[hooks]` config). Codex limits added context with `additionalContextLimit`, 2,500 tokens by default, which the 8 KB package fits:
+Codex (`hooks.json` or inline `[hooks]` config). Codex limits added context with `additionalContextLimit`, 2,500 tokens by default; the hook keeps the package to 8 KB, which fits:
 
 ```toml
 [[hooks.SessionStart]]

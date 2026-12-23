@@ -30,6 +30,16 @@ impl Harness {
         }
     }
 
+    /// The bytes of context its session-start hook may add: Claude Code
+    /// caps `additionalContext` at 10,000 characters, Codex at 2,500
+    /// tokens by default. Hermes adds none; its size is only a bound.
+    pub fn session_context_limit(self) -> usize {
+        match self {
+            Harness::ClaudeCode => 9_500,
+            Harness::Codex | Harness::Hermes => 8 * 1024,
+        }
+    }
+
     pub fn name(self) -> &'static str {
         match self {
             Harness::ClaudeCode => "claude-code",
@@ -296,6 +306,12 @@ pub fn render_session_start(harness: Harness, context: &str) -> String {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn session_context_stays_under_each_harness_cap() {
+        assert!(Harness::ClaudeCode.session_context_limit() < 10_000);
+        assert!(Harness::Codex.session_context_limit() <= 2_500 * 4);
+    }
 
     #[test]
     fn identities_name_the_session_and_the_subagent() {

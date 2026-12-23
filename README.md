@@ -61,7 +61,7 @@ Without `--harness`, the session is named after the client name the harness send
 
 The MCP tools are:
 
-- `igris_context`: where the project stands, in about 8 KB at most: branch, context policy, instruction files present (listed, not copied), the latest session handoff with the commits and uncommitted changes since, and earlier sessions. The same package is printed by `igris context resolve [--cwd PATH] [--json]`.
+- `igris_context`: where the project stands, in 16 KB at most by default: branch, the project's own instruction files (AGENTS.md, CLAUDE.md, ...) first and verbatim, then the workspace rules and documents of the project's context and your own, the context policy, the latest session handoff with the commits and uncommitted changes since, and earlier sessions. The same package is printed by `igris context resolve [--cwd PATH] [--json]`.
 - `igris_session_save`: update this session's living record with a partial update. `done` and `decisions` are appended; `title`, `goal`, `status`, `next_steps`, `open_questions`, and `notes` replace their current value. Igris adds the harness, project, branch, start and current commits, and changed files itself.
 - `igris_session_read`: read a record of the current project by id, to resume another session's work; with `node`, a record a peer shares.
 - `igris_memory_search`: search session records and documents of the current project's organization and the `shared` scope, never another organization's.
@@ -175,6 +175,17 @@ time_limit = 7200                         # seconds; the default is two hours
 ```
 
 An extension runs with the limits of a task: past its time limit its process tree is ended. It inherits your environment and gets `IGRIS_REGISTRY` (the registry path) and `IGRIS_EXE` (the `igris` program) to call back into Igris. Its arguments and exit code pass through unchanged.
+
+## Context package size
+
+The package is 16 KB at most by default, about 4,000 tokens. For a model with a small context window, ask for less; for a large one, more (4 to 64):
+
+```toml
+[context]
+package_kb = 8
+```
+
+Instructions, workspace rules, and session history shrink or grow with it; the project line and the policy keep their size. When instructions do not fit, the package says where to read the rest. The session-start hook also stays under the harness's own cap (10,000 characters for Claude Code, 2,500 tokens by default for Codex).
 
 ## Daemon and HTTP API
 
