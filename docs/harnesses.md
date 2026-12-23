@@ -63,7 +63,7 @@ Igris tells the agent how to keep its record without any instruction file: the M
 
 ### Context at session start
 
-Harnesses whose session-start hook can add context for the model receive the package without a tool call, from `igris hook session-start --harness NAME`. The hook reads the `cwd` of the payload and prints nothing outside a registered project.
+Harnesses whose session-start hook can add context for the model receive the package without a tool call, from `igris hook session-start --harness NAME`. The hook gives the package of the project the session focused on with `igris_focus`, so a resumed or compacted session keeps its project; without a focus it reads the `cwd` of the payload and prints nothing outside a registered project. `igris hook observe` forgets a session's focus at `SessionEnd`.
 
 Claude Code (`hooks` in a settings file; `additionalContext` is capped at 10,000 characters; the hook keeps the package under it):
 
@@ -156,7 +156,7 @@ It then checks the user setup of each harness found, or set up before: an entry 
 
 ### Pre-tool hook
 
-`igris hook pre-tool-use --harness <claude-code|codex|hermes>` reads a hook payload on stdin and prints the harness's hook response. A path is judged by the policy of the project that contains it and by the policy of the project the harness works in (its `cwd`); the strictest wins. So a harness started outside every project still meets the policy of the project whose files it touches. A command is judged by the policy of the project the harness works in. It adds a dynamic decision on top of the static rules; the static rules remain the guarantee.
+`igris hook pre-tool-use --harness <claude-code|codex|hermes>` reads a hook payload on stdin and prints the harness's hook response. A path is judged by the policy of the project that contains it and by the policy of the project the harness works in (its `cwd`); the strictest wins. So a harness started outside every project still meets the policy of the project whose files it touches. A command is judged by the policy of the project the harness works in. When the session chose a project with `igris_focus`, that project's policy also judges every action, as if the harness worked in it. It adds a dynamic decision on top of the static rules; the static rules remain the guarantee.
 
 - Deny becomes a block in every harness. Ask becomes a confirmation prompt in Claude Code; Codex and Hermes hooks cannot ask, so Igris blocks the call and says why.
 - No objection prints nothing (Claude Code, Codex) or `{}` (Hermes): the harness follows its own permissions. Unknown tools get no objection.

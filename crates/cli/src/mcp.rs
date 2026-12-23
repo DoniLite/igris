@@ -35,13 +35,10 @@ pub(super) fn serve(args: &[String]) -> Result<(), String> {
     let task = variable("IGRIS_TASK_ID");
     let inbox = igris::adapters::inbox::dir(&registry_path);
     let ids = inbox_ids(variable);
-    // The launched task, else the harness's own session: the id the
-    // session's hooks also know.
-    let session = ids.first().cloned();
     mcp::serve_stdio(
         Server::new(context, harness)
             .with_daemon(daemon, task)
-            .with_focus(&registry_path, &policies_dir, session)
+            .with_focus(&registry_path, &policies_dir, ids.clone())
             .with_inbox(inbox, ids),
     )
 }

@@ -1,5 +1,5 @@
 use ::hooks::{self, Harness, Identity};
-use igris::adapters::{inbox, signals};
+use igris::adapters::{focus, inbox, signals};
 use igris::application::{policy, registry};
 use igris::domain::task;
 use std::io::Read;
@@ -20,6 +20,13 @@ fn stop_signal(registry_path: &Path, harness: Harness, who: &Identity) -> Option
     agent
         .and_then(|agent| signals::read(&dir, &agent))
         .or_else(|| signals::read(&dir, &session))
+}
+
+/// The project the session chose with `igris_focus` (spec 0011); its
+/// subagents share it.
+fn session_focus(registry_path: &Path, harness: Harness, who: &Identity) -> Option<String> {
+    let session = task::observed_id(harness.name(), &who.session)?;
+    focus::get(&focus::dir(registry_path), &session)
 }
 
 /// Tells the daemon what the hook saw, when it runs; never fails the hook.
@@ -66,6 +73,13 @@ pub(super) fn observe(args: &[String]) -> Result<(), String> {
     if let Some(who) = hooks::identity(&input) {
         let registry_path = super::parse_path(args)?;
         report(&registry_path, harness, &who, false);
+        // A session's focus ends with it; a subagent's end leaves it.
+        if who.event == "SessionEnd"
+            && who.agent.is_none()
+            && let Some(session) = task::observed_id(harness.name(), &who.session)
+        {
+            let _ = focus::clear(&focus::dir(&registry_path), &session);
+        }
     }
     Ok(())
 }
@@ -90,12 +104,14 @@ pub(super) fn pre_tool_use(args: &[String]) -> Result<(), String> {
         policies: policies_dir,
         ..
     } = super::locations(args)?;
+    let mut focused = None;
     if let Some(who) = hooks::identity(&input) {
         if let Some(signal) = stop_signal(&registry_path, harness, &who) {
             print!("{}", hooks::render_stop(harness, &signal.message()));
             return Ok(());
         }
         report(&registry_path, harness, &who, true);
+        focused = session_focus(&registry_path, harness, &who);
     }
     let decision = match registry::load_if_exists(&registry_path)? {
         Some(registry) => {
@@ -104,7 +120,13 @@ pub(super) fn pre_tool_use(args: &[String]) -> Result<(), String> {
                 .iter()
                 .map(|action| action.as_action())
                 .collect();
-            policy::decide_all(&registry, &policies_dir, &request.cwd, &actions)?
+            policy::decide_all(
+                &registry,
+                &policies_dir,
+                &request.cwd,
+                focused.as_deref(),
+                &actions,
+            )?
         }
         None => igris::domain::policy::Decision::NoObjection,
     };
@@ -131,13 +153,33 @@ pub(super) fn session_start(args: &[String]) -> Result<(), String> {
         ..
     } = super::locations(args)?;
     let mut messages = String::new();
+    let mut focused = None;
     if let Some(who) = hooks::identity(&input) {
         report(&registry_path, harness, &who, false);
         if let Some(id) = task::observed_id(harness.name(), &who.session) {
             messages = task::render_messages(&inbox::take(&inbox::dir(&registry_path), &id));
         }
+        focused = session_focus(&registry_path, harness, &who);
     }
-    let package = match super::context::locate(&registry_path, &cwd)? {
+    // A focus the session chose wins over the folder, as in the MCP server.
+    let located = match focused.and_then(|id| {
+        registry::load_if_exists(&registry_path)
+            .ok()
+            .flatten()
+            .and_then(|registry| {
+                let project = registry
+                    .projects
+                    .iter()
+                    .find(|known| known.id == id)?
+                    .clone();
+                let root = std::path::PathBuf::from(&project.path);
+                Some((registry, project, root))
+            })
+    }) {
+        Some(found) => Some(found),
+        None => super::context::locate(&registry_path, &cwd)?,
+    };
+    let package = match located {
         Some((registry, project, cwd)) => {
             igris::application::context::resolve(&igris::application::context::Inputs {
                 memory_root: &igris::application::session::memory_root(&registry, &registry_path),

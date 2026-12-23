@@ -80,11 +80,12 @@ impl ProjectContext {
 }
 
 /// Where the server finds the registry, to list projects and change focus,
-/// and the session id its focus is kept under.
+/// and the ids its focus is kept under: the launched task's and the
+/// harness session's, which the session's hooks know.
 struct Home {
     registry_path: PathBuf,
     policies_dir: PathBuf,
-    session: Option<String>,
+    sessions: Vec<String>,
 }
 
 /// One server instance serves one harness session.
@@ -127,22 +128,24 @@ impl Server {
     }
 
     /// Lets the session list projects and change focus through the registry
-    /// at `registry_path`, keeping its focus under `session` (spec 0011).
+    /// at `registry_path`, keeping its focus under `sessions` (spec 0011).
     /// A focus the session chose before, in an earlier process, wins over
     /// the folder the harness started in.
     pub fn with_focus(
         mut self,
         registry_path: &Path,
         policies_dir: &Path,
-        session: Option<String>,
+        sessions: Vec<String>,
     ) -> Self {
         self.home = Some(Home {
             registry_path: registry_path.to_path_buf(),
             policies_dir: policies_dir.to_path_buf(),
-            session,
+            sessions,
         });
-        if let Some((dir, session)) = self.focus_file()
-            && let Some(project) = igris::adapters::focus::get(&dir, &session)
+        if let Some((dir, sessions)) = self.focus_files()
+            && let Some(project) = sessions
+                .iter()
+                .find_map(|session| igris::adapters::focus::get(&dir, session))
             && self.context.as_ref().map(|context| &context.project.id) != Some(&project)
         {
             // A project removed since is ignored: the folder decides.
@@ -151,11 +154,13 @@ impl Server {
         self
     }
 
-    /// The focus folder and the session id the focus is kept under.
-    pub(crate) fn focus_file(&self) -> Option<(PathBuf, String)> {
+    /// The focus folder and the ids the focus is kept under.
+    pub(crate) fn focus_files(&self) -> Option<(PathBuf, Vec<String>)> {
         let home = self.home.as_ref()?;
-        let session = home.session.clone()?;
-        Some((igris::adapters::focus::dir(&home.registry_path), session))
+        Some((
+            igris::adapters::focus::dir(&home.registry_path),
+            home.sessions.clone(),
+        ))
     }
 
     /// Delivers the messages queued in `dir` for `ids`, the tasks this

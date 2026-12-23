@@ -52,8 +52,10 @@ impl Server {
             .filter(|project| !project.trim().is_empty())
             .ok_or("`project` is required: a project id from igris_project_list")?;
         self.switch(project)?;
-        if let Some((dir, session)) = self.focus_file() {
-            focus::set(&dir, &session, project)?;
+        if let Some((dir, sessions)) = self.focus_files() {
+            for session in sessions {
+                focus::set(&dir, &session, project)?;
+            }
         }
         self.context()
     }
@@ -128,7 +130,7 @@ mod tests {
         Server::new(None, None).with_focus(
             &dir.0.join("registry.toml"),
             &dir.0.join("policies"),
-            Some("o-claude-code-s1".to_owned()),
+            vec!["o-claude-code-s1".to_owned()],
         )
     }
 

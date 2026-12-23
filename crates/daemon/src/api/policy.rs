@@ -51,6 +51,7 @@ async fn decide(State(state): State<AppState>, body: axum::body::Bytes) -> Answe
             &registry,
             &state.config.policies_dir,
             &request.cwd,
+            None,
             &actions,
         )?;
         Ok(Json(match decision {

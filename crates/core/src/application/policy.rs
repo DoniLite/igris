@@ -52,7 +52,20 @@ pub fn decide(
     cwd: &str,
     action: Action<'_>,
 ) -> Result<Decision, String> {
+    decide_focused(registry, dir, cwd, None, action)
+}
+
+/// As [`decide`], for a session focused on the project `focus` (spec
+/// 0011): its policy judges every action as the working project's does.
+pub fn decide_focused(
+    registry: &Registry,
+    dir: &Path,
+    cwd: &str,
+    focus: Option<&str>,
+    action: Action<'_>,
+) -> Result<Decision, String> {
     let working = registry.project_containing(cwd);
+    let focused = focus.and_then(|id| registry.projects.iter().find(|project| project.id == id));
     let (path, target) = match action {
         Action::Read(path) | Action::Write(path) => {
             let path = absolute(cwd, path);
@@ -62,7 +75,7 @@ pub fn decide(
         Action::Command(_) => (None, None),
     };
     let mut organizations: Vec<&str> = Vec::new();
-    for project in [working, target].into_iter().flatten() {
+    for project in [working, focused, target].into_iter().flatten() {
         if !organizations.contains(&project.organization.as_str()) {
             organizations.push(&project.organization);
         }
@@ -86,11 +99,12 @@ pub fn decide_all(
     registry: &Registry,
     dir: &Path,
     cwd: &str,
+    focus: Option<&str>,
     actions: &[Action<'_>],
 ) -> Result<Decision, String> {
     let decisions = actions
         .iter()
-        .map(|action| decide(registry, dir, cwd, *action))
+        .map(|action| decide_focused(registry, dir, cwd, focus, *action))
         .collect::<Result<Vec<_>, _>>()?;
     Ok(Decision::strictest(decisions))
 }
@@ -230,6 +244,42 @@ ask = ["git push*"]
     }
 
     #[test]
+    fn the_session_s_focus_judges_like_the_working_project() {
+        let dir = TempDir::new("focus");
+        dir.write("Gurren.toml", GURREN);
+        let command = decide_focused(
+            &registry(),
+            &dir.0,
+            "C:/Users/me",
+            Some("app"),
+            Action::Command("git push origin main"),
+        )
+        .expect("decision");
+        assert!(matches!(command, Decision::Ask(_)), "{command:?}");
+        let other_organization = decide_focused(
+            &registry(),
+            &dir.0,
+            "C:/Users/me",
+            Some("app"),
+            Action::Read("C:/Projects/OBAAS/api/main.rs"),
+        )
+        .expect("decision");
+        assert!(
+            matches!(other_organization, Decision::Deny(_)),
+            "{other_organization:?}"
+        );
+        let unknown = decide_focused(
+            &registry(),
+            &dir.0,
+            "C:/Users/me",
+            Some("removed"),
+            Action::Command("git push origin main"),
+        )
+        .expect("decision");
+        assert_eq!(unknown, Decision::NoObjection);
+    }
+
+    #[test]
     fn commands_outside_every_project_get_no_objection() {
         let dir = TempDir::new("command-outside");
         dir.write("Gurren.toml", GURREN);
@@ -279,6 +329,7 @@ ask = ["git push*"]
             &registry(),
             &dir.0,
             "C:/Projects/Gurren/app",
+            None,
             &[
                 Action::Write("src/main.rs"),
                 Action::Write("C:/Projects/OBAAS/api/main.rs"),
