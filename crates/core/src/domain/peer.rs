@@ -38,6 +38,10 @@ pub struct Grant {
     /// The projects of the organization the grant covers; all when empty.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub projects: Vec<String>,
+    /// With `shares`: the organization's shares it covers; every share of
+    /// the covered projects when empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub shares: Vec<String>,
 }
 
 impl Grant {
@@ -123,14 +127,17 @@ pub enum Capability {
     Tasks,
     /// Cancel and message tasks.
     Control,
+    /// Receive an organization's shares for a project (spec 0008 §9).
+    Shares,
 }
 
 impl Capability {
-    pub const ALL: [Capability; 4] = [
+    pub const ALL: [Capability; 5] = [
         Capability::Context,
         Capability::Workspace,
         Capability::Tasks,
         Capability::Control,
+        Capability::Shares,
     ];
 
     pub fn name(self) -> &'static str {
@@ -139,6 +146,7 @@ impl Capability {
             Capability::Workspace => "workspace",
             Capability::Tasks => "tasks",
             Capability::Control => "control",
+            Capability::Shares => "shares",
         }
     }
 
@@ -170,6 +178,35 @@ impl Peer {
                 && grant.capabilities.contains(&capability)
                 && grant.active(now)
         })
+    }
+
+    /// The shares of `organization` this peer may receive for `project` at
+    /// `now`: `None` without an active shares grant, an empty list for
+    /// every share of the project.
+    pub fn shares(&self, organization: &str, project: &str, now: &str) -> Option<Vec<String>> {
+        let grants: Vec<&Grant> = self
+            .grants
+            .iter()
+            .filter(|grant| {
+                grant.organization == organization
+                    && grant.covers(project)
+                    && grant.capabilities.contains(&Capability::Shares)
+                    && grant.active(now)
+            })
+            .collect();
+        if grants.is_empty() {
+            return None;
+        }
+        if grants.iter().any(|grant| grant.shares.is_empty()) {
+            return Some(Vec::new());
+        }
+        let mut shares: Vec<String> = grants
+            .iter()
+            .flat_map(|grant| grant.shares.iter().cloned())
+            .collect();
+        shares.sort();
+        shares.dedup();
+        Some(shares)
     }
 
     /// The organizations this peer may use `capability` for at `now`.
@@ -234,6 +271,7 @@ mod tests {
             capabilities: vec![Capability::Context, Capability::Tasks],
             expires: None,
             projects: Vec::new(),
+            shares: Vec::new(),
         }]);
         assert!(peer.allows("Gurren", "app", Capability::Context, NOW));
         assert!(!peer.allows("Gurren", "app", Capability::Control, NOW));
@@ -248,6 +286,7 @@ mod tests {
             capabilities: vec![Capability::Tasks],
             expires: Some("2026-12-22T12:00:00Z".to_owned()),
             projects: Vec::new(),
+            shares: Vec::new(),
         }]);
         assert!(peer.allows("Gurren", "app", Capability::Tasks, "2026-12-22T11:59:59Z"));
         assert!(
@@ -267,9 +306,51 @@ mod tests {
             capabilities: vec![Capability::Workspace],
             expires: None,
             projects: vec!["igris".to_owned()],
+            shares: Vec::new(),
         }]);
         assert!(peer.allows("Gurren", "igris", Capability::Workspace, NOW));
         assert!(!peer.allows("Gurren", "layoros", Capability::Workspace, NOW));
+    }
+
+    #[test]
+    fn share_grants_name_shares_per_project_and_expire() {
+        let grant = |shares: Vec<&str>, expires: Option<&str>| Grant {
+            organization: "acme".to_owned(),
+            capabilities: vec![Capability::Shares],
+            expires: expires.map(str::to_owned),
+            projects: vec!["billing".to_owned()],
+            shares: shares.into_iter().map(str::to_owned).collect(),
+        };
+        let peer = peer(vec![grant(vec!["eng"], None)]);
+        assert_eq!(
+            peer.shares("acme", "billing", NOW),
+            Some(vec!["eng".to_owned()])
+        );
+        assert_eq!(peer.shares("acme", "site", NOW), None);
+        assert_eq!(peer.shares("other", "billing", NOW), None);
+        let all = super::Peer {
+            grants: vec![grant(Vec::new(), None)],
+            ..peer.clone()
+        };
+        assert_eq!(
+            all.shares("acme", "billing", NOW),
+            Some(Vec::new()),
+            "every share of the project"
+        );
+        let expired = super::Peer {
+            grants: vec![grant(vec!["eng"], Some("2026-01-01T00:00:00Z"))],
+            ..peer.clone()
+        };
+        assert_eq!(expired.shares("acme", "billing", NOW), None);
+        let context_only = super::Peer {
+            grants: vec![Grant {
+                capabilities: vec![Capability::Context],
+                ..grant(vec!["eng"], None)
+            }],
+            ..peer
+        };
+        assert_eq!(context_only.shares("acme", "billing", NOW), None);
+        assert_eq!(Capability::parse("shares"), Ok(Capability::Shares));
     }
 
     #[test]

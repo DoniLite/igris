@@ -31,6 +31,8 @@ When `[node] listen` is set, the daemon also serves `/peer/v1` on that address t
 - `GET /peer/v1/projects/{id}/files?path=&glob=&limit=`: `{"files": [path], "truncated"}`, files under `path` (the whole checkout by default) whose name, or path when the glob holds `/`, matches `glob`; at most 200.
 - `GET /peer/v1/projects/{id}/search?query=&regex=&glob=&limit=`: `{"hits": [{"path", "line", "text"}], "truncated"}`, matching lines in path order (a literal unless `regex=true`, smart case), at most 200 and 64 KB; binary files are skipped, files are streamed whatever their size.
 - `GET /peer/v1/projects/{id}/file?path=&offset=&lines=`: `{"path", "offset", "lines", "text", "more"}`, at most 500 lines and 128 KB from line `offset`.
+- `POST /peer/v1/join` with `{"node", "person", "project", "address"?, "invitation"?}`: on a node serving an organization (`igris org init`), the one endpoint a node it does not know may reach; the caller's fingerprint comes from the handshake. A valid invitation for the project admits the node and grants its shares: `200 {"status": "joined", "organization", "project", "shares"}`. Otherwise the request waits for an admin: `202 {"status": "waiting", "organization", "note"}`. Unknown callers share one budget of 120 requests a minute; at most 100 requests wait.
+- `GET /peer/v1/shares?project=`: `{"organization", "project", "shares": [{"id", "cache", "rules", "documents", "policies"}]}`, each item `{"path", "text"}`, the shares the caller's `shares` grant covers for the project; at most 16 KB a file and 64 KB an answer. `403` without the grant.
 - The workspace endpoints need the `workspace` grant. Paths stay in the project (`400` otherwise), symbolic links are not followed, and secret-like files and the context policy's denied paths are neither listed, found, nor read.
 - Every project endpoint takes `organization`, the requester's scope: another organization's project answers `404`. A grant with `projects` covers only those projects.
 
@@ -53,6 +55,10 @@ The registered projects: `{"projects": [{"id", "organization", "remote", "revisi
 ### `GET /v1/projects/{id}/context`
 
 The context package of the project, resolved from its root: `{"project", "organization", "sections": [{"title", "lines", "omitted"}]}`. It is the output of `igris context resolve --json` run in the project root, plus a section with the sessions peers share (below). `404` for an unknown project.
+
+### `GET /v1/projects/{id}/organization`
+
+What the organization node named by the project's `.igris/project.toml` serves it, for the MCP server: `{"organization": null}` when it names none or one the person has not accepted, otherwise `{"organization": {"organization", "note", "items": [{"path", "label", "text"}]}}`. The node is asked with a three-second limit; shares that allow it are cached in `cache/organizations/<organization>/<project>.json` beside the registry and used, with a note, when the node does not answer; a refusal removes the cache.
 
 ### `GET /v1/projects/{id}/peer-sessions`
 

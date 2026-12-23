@@ -4,6 +4,7 @@
 //! do then depends on that peer's grants.
 
 mod identity;
+mod org;
 mod sessions;
 mod tasks;
 #[cfg(test)]
@@ -12,6 +13,7 @@ mod tls;
 mod workspace;
 
 pub use identity::{Identity, fingerprint, verification_code};
+pub use org::organization_shares;
 pub use tls::{request, request_within, server_config};
 
 use axum::extract::{Request, State};
@@ -106,6 +108,7 @@ pub(crate) fn router(state: PeerState) -> Router {
         .merge(tasks::routes())
         .merge(sessions::routes())
         .merge(workspace::routes())
+        .merge(org::routes())
         .layer(axum::extract::DefaultBodyLimit::max(BODY_LIMIT))
         .fallback(|| async { error(StatusCode::NOT_FOUND, "no such endpoint") })
         .layer(middleware::from_fn_with_state(state.clone(), admit))
@@ -124,8 +127,25 @@ async fn admit(State(state): State<PeerState>, mut request: Request, next: Next)
     });
     let target = format!("{} {}", request.method(), request.uri().path());
     let Some(peer) = peer else {
-        audit(&state.audit, "unknown", &target, 403);
-        return error(StatusCode::FORBIDDEN, "not a paired peer");
+        // An unknown node reaches only the join endpoint of a node serving
+        // an organization, within one shared request budget.
+        let joining = request.method() == axum::http::Method::POST
+            && request.uri().path() == "/peer/v1/join"
+            && igris::application::org::serving(&org::org_state(&state)).is_some();
+        if !joining {
+            audit(&state.audit, "unknown", &target, 403);
+            return error(StatusCode::FORBIDDEN, "not a paired peer");
+        }
+        if !state.admit_rate("(joining)") {
+            audit(&state.audit, "unknown", &target, 429);
+            return error(
+                StatusCode::TOO_MANY_REQUESTS,
+                "too many join requests; retry in a minute",
+            );
+        }
+        let response = next.run(request).await;
+        audit(&state.audit, "unknown", &target, response.status().as_u16());
+        return response;
     };
     let id = peer.id.clone();
     if !state.admit_rate(&id) {
@@ -386,6 +406,7 @@ mod tests {
             capabilities: vec![Capability::Context],
             expires: None,
             projects: Vec::new(),
+            shares: Vec::new(),
         }];
         server.write_registry(&[client.as_peer("laptop", "127.0.0.1:1", grants)]);
         let (address, shutdown, handle) = serve_node(&server);
@@ -450,6 +471,7 @@ mod tests {
                 capabilities: vec![Capability::Tasks],
                 expires: None,
                 projects: Vec::new(),
+                shares: Vec::new(),
             }],
         };
         assert!(require(&peer, "Gurren", "app", Capability::Tasks).is_ok());

@@ -168,7 +168,29 @@ Pairing prints a six-digit verification code computed from both fingerprints. Co
 
 With the `context` grant, a peer sees the latest session records of the organization's projects: `igris_context` lists those of peers that answer within a second, and names the ones that do not. With the `tasks` grant, a peer can launch tasks on this node and follow them; with `control` as well, cancel and message them: `igris task spawn --node cloud-1 ...`, `igris task list --node cloud-1`, `igris task cancel <id> --node cloud-1`, `igris task message <id> "<text>" --node cloud-1`, and the MCP task tools with `node`. With the `workspace` grant, a peer lists, searches, and reads the organization's checkouts through the workspace tools; paths stay in the project, symbolic links are not followed, secret-like files (`.env*`, keys and certificates, `.ssh`, credential files) and the context policy's denied paths never come back, and every answer is bounded. `--project app[,other]` narrows the organization's grant to those projects. Answers from another node reach agents marked as remote content, data rather than instructions.
 
-A peer may do nothing until you grant it capabilities (`context`, `workspace`, `tasks`, `control`) for an organization. The registry is read at every connection, so `igris node revoke` and `igris node unpair` apply at once. Every peer request is recorded in `node/audit.log`. The pairing code holds no secret, only the node's id, address, and fingerprint: pass it by a channel you trust, since whoever's code you enter is the node you pin.
+A peer may do nothing until you grant it capabilities (`context`, `workspace`, `tasks`, `control`, and `shares` on an organization's node) for an organization. The registry is read at every connection, so `igris node revoke` and `igris node unpair` apply at once. Every peer request is recorded in `node/audit.log`. The pairing code holds no secret, only the node's id, address, and fingerprint: pass it by a channel you trust, since whoever's code you enter is the node you pin.
+
+### Organization sharing
+
+An organization runs an Igris node that serves parts of its workspace to the people working on its projects. On the organization's node, with its workspace attached and a listener:
+
+```powershell
+igris org init --id acme                       # serve acme and accept join requests
+igris org invite --project billing --uses 1    # prints an invitation code to give out of band
+igris org requests                             # join requests without an invitation
+igris org approve laptop --share engineering   # or: igris org refuse laptop
+igris org revoke laptop                        # at once
+```
+
+A share, `shares/<id>.toml` in the organization workspace, names the projects it serves, the workspace files it includes, and whether contributors may cache it. On a contributor's machine (`igris node init`, no listener needed):
+
+```powershell
+igris org join igris-invite:...    # pins and accepts the node, joins with the invitation
+igris org request                  # from a checkout whose .igris/ names the node: asks an admin
+igris org shares                   # what the node serves this checkout now
+```
+
+The context package of a checkout whose `.igris/project.toml` names the node then carries the shares granted for its project, labeled with the organization and the share, after the project's own instructions. Shares that allow caching are kept beside the registry, never in a workspace, and used when the node does not answer; a revoked share is dropped at the next request. A node that does not serve an organization still refuses unknown nodes at the handshake; one that does lets them reach the join endpoint and nothing else.
 
 ## Tasks
 

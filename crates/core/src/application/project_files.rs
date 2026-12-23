@@ -340,17 +340,41 @@ pub fn rules_path(checkout: &Path) -> Option<String> {
     regular(&checkout.join(&path)).then_some(path)
 }
 
+/// The machine's answers about organization nodes, beside the registry.
+pub fn nodes_path(registry_path: &Path) -> PathBuf {
+    registry_path
+        .parent()
+        .unwrap_or_else(|| Path::new("."))
+        .join("nodes.toml")
+}
+
 /// The person's answer about `node`, from the machine's `nodes` file.
 pub fn consent(nodes: &Path, node: &Node) -> Result<Consent, String> {
     let known = load_nodes(nodes)?;
     Ok(match known.nodes.iter().find(|known| known.id == node.id) {
         None => Consent::Unknown,
         Some(known) if known.decision == "refused" => Consent::Refused,
-        Some(known) if known.address == node.address && known.fingerprint == node.fingerprint => {
+        Some(known)
+            if known.address == node.address
+                && (node.fingerprint.is_none() || known.fingerprint == node.fingerprint) =>
+        {
             Consent::Accepted
         }
         Some(_) => Consent::Changed,
     })
+}
+
+/// The fingerprint pinned for `node` when the person accepted it.
+pub fn pinned(nodes: &Path, node: &Node) -> Option<String> {
+    if consent(nodes, node).ok()? != Consent::Accepted {
+        return None;
+    }
+    load_nodes(nodes)
+        .ok()?
+        .nodes
+        .into_iter()
+        .find(|known| known.id == node.id)
+        .and_then(|known| known.fingerprint)
 }
 
 /// Keeps the person's answer about `node` in the machine's `nodes` file.
@@ -599,5 +623,12 @@ mod tests {
         moved.fingerprint = Some(format!("sha256:{}", "cd".repeat(32)));
         assert_eq!(consent(&nodes, &moved).expect("changed"), Consent::Changed);
         assert!(!may_contact(&nodes, &moved));
+        // A project file without a fingerprint uses the one pinned here.
+        let unpinned = Node {
+            fingerprint: None,
+            ..node()
+        };
+        assert!(may_contact(&nodes, &unpinned));
+        assert_eq!(pinned(&nodes, &unpinned), node().fingerprint);
     }
 }

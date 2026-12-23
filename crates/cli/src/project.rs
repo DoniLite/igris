@@ -182,10 +182,7 @@ pub(crate) fn first_contact(
 
 /// The machine's answers about organization nodes, beside the registry.
 pub(crate) fn nodes_file(registry_path: &Path) -> Result<PathBuf, String> {
-    Ok(registry_path
-        .parent()
-        .ok_or("the registry path has no folder")?
-        .join("nodes.toml"))
+    Ok(project_files::nodes_path(registry_path))
 }
 
 fn checkout(dir: Option<String>) -> Result<PathBuf, String> {

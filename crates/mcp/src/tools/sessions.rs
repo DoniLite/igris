@@ -86,6 +86,16 @@ impl Server {
             space: project.space.as_deref(),
             limit: project.package_limit,
         })?;
+        let names_node = igris::application::project_files::read(&project.root)
+            .ok()
+            .flatten()
+            .is_some_and(|found| found.node.is_some());
+        if let Some(shares) = names_node
+            .then(|| self.organization(&project.project.id))
+            .flatten()
+        {
+            package.add_organization(&shares);
+        }
         let (shared, silent) = self.peer_sessions(&project.project.id);
         package.add_peers(&shared, &silent);
         Ok(package.render())
@@ -93,6 +103,18 @@ impl Server {
 
     /// What peers share of `project`, through the daemon; nothing when the
     /// daemon does not answer.
+    /// What the project's organization node serves it, through the
+    /// daemon; nothing when the daemon does not answer.
+    fn organization(&self, project: &str) -> Option<igris::domain::context::OrganizationShares> {
+        let daemon = self.daemon.as_ref()?;
+        let path = format!("/v1/projects/{}/organization", encode(project));
+        let Ok((200, body)) = daemon("GET", &path, None) else {
+            return None;
+        };
+        let value: Value = serde_json::from_str(&body).ok()?;
+        serde_json::from_value(value.get("organization")?.clone()).ok()
+    }
+
     fn peer_sessions(&self, project: &str) -> (Vec<PeerSession>, Vec<String>) {
         let Some(daemon) = &self.daemon else {
             return (Vec::new(), Vec::new());

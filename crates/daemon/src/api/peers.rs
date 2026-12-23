@@ -26,6 +26,7 @@ pub(super) fn routes() -> Router<AppState> {
     Router::new()
         .route("/v1/peers", get(list))
         .route("/v1/projects/{id}/peer-sessions", get(peer_sessions))
+        .route("/v1/projects/{id}/organization", get(organization))
 }
 
 /// The latest sessions of project `id` that peers share with this node,
@@ -100,6 +101,33 @@ async fn peer_sessions(State(state): State<AppState>, Path(id): Path<String>) ->
     })
     .await;
     answer.unwrap_or_else(|problem| error(StatusCode::INTERNAL_SERVER_ERROR, &problem.to_string()))
+}
+
+/// What the organization node named by the project's `.igris/` serves
+/// it, for the MCP server's package: `null` when it names none or one the
+/// person has not accepted.
+async fn organization(State(state): State<AppState>, Path(id): Path<String>) -> Response {
+    let answer = tokio::task::spawn_blocking(move || {
+        let shares = organization_of(&state, &id);
+        Json(json!({ "organization": shares })).into_response()
+    })
+    .await;
+    answer.unwrap_or_else(|problem| error(StatusCode::INTERNAL_SERVER_ERROR, &problem.to_string()))
+}
+
+/// The organization context of the registered project `id`.
+pub(crate) fn organization_of(
+    state: &AppState,
+    id: &str,
+) -> Option<igris::domain::context::OrganizationShares> {
+    let registry = registry::load_if_exists(&state.config.registry_path)
+        .ok()
+        .flatten()?;
+    let project = registry.projects.iter().find(|project| project.id == id)?;
+    crate::peer::organization_shares(
+        &state.config.registry_path,
+        std::path::Path::new(&project.path),
+    )
 }
 
 /// This node's identity and the peer named `node`.

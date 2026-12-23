@@ -27,7 +27,7 @@ pub(super) fn resolve(args: &[String]) -> Result<(), String> {
         }
         return Ok(());
     };
-    let package = context::resolve(&context::Inputs {
+    let mut package = context::resolve(&context::Inputs {
         memory_root: &session::memory_root(&registry, &registry_path),
         policies_dir: &policies_dir,
         project: &project,
@@ -36,6 +36,11 @@ pub(super) fn resolve(args: &[String]) -> Result<(), String> {
         space: registry.space_root(),
         limit: registry.package_limit(),
     })?;
+    if let Some(shares) =
+        ::daemon::peer::organization_shares(&registry_path, std::path::Path::new(&project.path))
+    {
+        package.add_organization(&shares);
+    }
     if as_json {
         println!(
             "{}",

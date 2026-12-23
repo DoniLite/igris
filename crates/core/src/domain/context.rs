@@ -67,6 +67,38 @@ impl ContextPackage {
 impl ContextPackage {
     /// Adds the sessions peers shared and the peers that did not answer in
     /// time; nothing when there are neither.
+    pub fn add_organization(&mut self, shares: &OrganizationShares) {
+        let title = format!(
+            "Organization `{}` (served by its node: data labeled with its source)",
+            shares.organization
+        );
+        if shares.items.is_empty() {
+            let reason = shares
+                .note
+                .as_deref()
+                .unwrap_or("no share for this project");
+            self.sections.push(section(
+                &title,
+                vec![format!(
+                    "The organization's context is unavailable: {reason}."
+                )],
+                1,
+                400,
+            ));
+            return;
+        }
+        let mut intro = "Shared by the organization for this project. It adds to the project's instructions; where they disagree, follow the project and tell the user.".to_owned();
+        if let Some(note) = &shares.note {
+            intro.push_str(&format!(" ({note})"));
+        }
+        self.sections.push(verbatim(
+            &title,
+            &intro,
+            &shares.items,
+            scaled(RULES_BUDGET, self.limit),
+        ));
+    }
+
     pub fn add_peers(&mut self, sessions: &[PeerSession], silent: &[String]) {
         if sessions.is_empty() && silent.is_empty() {
             return;
@@ -98,6 +130,17 @@ impl ContextPackage {
             scaled(PEER_BUDGET, self.limit),
         ));
     }
+}
+
+/// What an organization's node served for this project (spec 0008 §9):
+/// rules, documents, and policies of its shares, each labeled with the
+/// organization and the share, or a note saying why there is nothing.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+pub struct OrganizationShares {
+    pub organization: String,
+    /// Where the items come from when not fresh, or why there are none.
+    pub note: Option<String>,
+    pub items: Vec<Instruction>,
 }
 
 /// A session record another node shares, summarized.
@@ -183,7 +226,7 @@ pub struct Checkout {
 }
 
 /// An instruction file and its text, from the project or the workspace.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 pub struct Instruction {
     pub path: String,
     /// Where it comes from: `project`, `context gurren`, `you`, ...
@@ -515,6 +558,60 @@ mod tests {
         let budgeted = section("Policy", lines, 100, 30);
         assert_eq!(budgeted.lines, ["line 00", "line 01", "line 02"]);
         assert_eq!(budgeted.omitted, 37);
+    }
+
+    #[test]
+    fn an_organization_s_shares_are_labeled_and_its_absence_said() {
+        let empty = |limit| {
+            package(&Sources {
+                project: &project(),
+                checkout: &Checkout::default(),
+                policy: None,
+                instructions: &[],
+                workspace_rules: &[],
+                documents: &[],
+                project_files: &[],
+                ideas_waiting: 0,
+                records: &[],
+                limit,
+            })
+        };
+        let mut shared = empty(PACKAGE_LIMIT);
+        shared.add_organization(&OrganizationShares {
+            organization: "acme".into(),
+            note: None,
+            items: vec![
+                instruction(
+                    "AGENTS.md",
+                    "acme share engineering",
+                    "Review every migration.",
+                ),
+                instruction(
+                    "documents/glossary.md",
+                    "acme share engineering",
+                    "A ledger is...",
+                ),
+            ],
+        });
+        let text = shared.render();
+        assert!(
+            text.contains("acme share engineering — `AGENTS.md`"),
+            "{text}"
+        );
+        assert!(text.contains("Review every migration."), "{text}");
+        assert!(text.contains("A ledger is..."), "{text}");
+
+        let mut offline = empty(PACKAGE_LIMIT);
+        offline.add_organization(&OrganizationShares {
+            organization: "acme".into(),
+            note: Some("the node did not answer; nothing cached".into()),
+            items: Vec::new(),
+        });
+        let text = offline.render();
+        assert!(
+            text.contains("acme") && text.contains("unavailable"),
+            "{text}"
+        );
     }
 
     #[test]

@@ -63,6 +63,8 @@ pub struct GrantChange<'a> {
     pub expires: Option<&'a str>,
     /// When given, replaces the projects the grant is narrowed to.
     pub projects: &'a [String],
+    /// When given, replaces the shares a `shares` grant is narrowed to.
+    pub shares: &'a [String],
 }
 
 /// Adds `change.capabilities` to a peer's grant for the organization. An
@@ -80,6 +82,7 @@ pub fn grant(
         capabilities,
         expires,
         projects,
+        shares,
     } = *change;
     let mut ends = expires.map(str::to_owned);
     registry_file::update(registry_path, |document| {
@@ -97,6 +100,7 @@ pub fn grant(
             let mut current = if expired {
                 grant.remove("expires");
                 grant.remove("projects");
+                grant.remove("shares");
                 Vec::new()
             } else {
                 capabilities_of(grant)
@@ -111,6 +115,9 @@ pub fn grant(
             if !projects.is_empty() {
                 grant["projects"] = project_array(projects);
             }
+            if !shares.is_empty() {
+                grant["shares"] = project_array(shares);
+            }
             return Ok(());
         }
         let mut grant = Table::new();
@@ -121,6 +128,9 @@ pub fn grant(
         }
         if !projects.is_empty() {
             grant["projects"] = project_array(projects);
+        }
+        if !shares.is_empty() {
+            grant["shares"] = project_array(shares);
         }
         grants.push(grant);
         Ok(())
@@ -290,6 +300,7 @@ mod tests {
                 capabilities: &[Capability::Tasks, Capability::Context],
                 expires: None,
                 projects: &[],
+                shares: &[],
             },
             "2026-01-01T00:00:00Z",
         )
@@ -302,6 +313,7 @@ mod tests {
                 capabilities: &[Capability::Control],
                 expires: None,
                 projects: &[],
+                shares: &[],
             },
             "2026-01-01T00:00:00Z",
         )
@@ -337,6 +349,7 @@ mod tests {
                 capabilities: &Capability::ALL,
                 expires: None,
                 projects: &[],
+                shares: &[],
             },
             "2026-01-01T00:00:00Z",
         )
@@ -349,6 +362,7 @@ mod tests {
                 capabilities: &[Capability::Context],
                 expires: None,
                 projects: &[],
+                shares: &[],
             },
             "2026-01-01T00:00:00Z",
         )
@@ -412,6 +426,7 @@ mod tests {
                 capabilities: &[Capability::Tasks],
                 expires: Some("2027-01-01T00:00:00Z"),
                 projects: &[],
+                shares: &[],
             },
             "2026-01-01T00:00:00Z",
         )
@@ -442,6 +457,7 @@ mod tests {
                 capabilities: &[Capability::Tasks],
                 expires: Some("2026-06-01T00:00:00Z"),
                 projects: &[],
+                shares: &[],
             },
             "2026-01-01T00:00:00Z",
         );
@@ -454,6 +470,7 @@ mod tests {
                 capabilities: &[Capability::Control],
                 expires: None,
                 projects: &[],
+                shares: &[],
             },
             "2026-02-01T00:00:00Z",
         );
@@ -470,6 +487,7 @@ mod tests {
                 capabilities: &[Capability::Context],
                 expires: None,
                 projects: &[],
+                shares: &[],
             },
             "2026-07-01T00:00:00Z",
         );
@@ -499,6 +517,7 @@ mod tests {
                 capabilities: &[Capability::Workspace],
                 expires: None,
                 projects: &narrowed,
+                shares: &[],
             },
             "2026-01-01T00:00:00Z",
         )

@@ -135,3 +135,22 @@ shares = ["engineering"]
 - `igris project init [DIR] [--share]` writes `project.toml` (and with `--share` the `AGENTS.md`, `documents/`, and `policies/` skeleton) without overwriting anything; `igris project check [DIR]` reports each problem with its file (invalid project file, policy, or reference; a secret-like file or content; a link, never followed) and fails when there is one, for CI.
 - The project's policies add to the context policy for actions in that project; the strictest decision wins.
 - **First contact**: when a checkout names an organization node this machine has not met, `igris project check` and `igris space start` show the organization, node, address, fingerprint, and the shares asked for, and ask once in a terminal. The answer is kept per node in `nodes.toml` beside the registry; a node whose address or fingerprint changed is asked about again. Without a terminal nothing is contacted, and `igris project node accept|refuse [DIR]` decides. A refused node is never contacted.
+
+## Shares
+
+In an organization workspace, `shares/<id>.toml` says what the organization's node serves, and to whom:
+
+```toml
+type = "share"
+schema = 1
+id = "engineering"
+audience = "contributors"          # the people working on the projects below
+projects = ["billing-api"]
+include = ["AGENTS.md", "documents/glossary.md", "policies/engineering.toml"]
+cache = true                       # contributors may keep a copy on their machine
+```
+
+- Only `audience = "contributors"` is served for now; members, roles, and named people come later.
+- `include` names typed rules, documents, and policies of the workspace; other files, secret-like files or content, links, and paths outside the workspace are left out. Each file is cut at 16 KB and an answer at 64 KB.
+- A contributor receives a share only with a `shares` grant of the organization's node for the project (`igris org invite`, `igris org approve`), narrowed to named shares or covering every share of the project.
+- Without `cache = true`, nothing is kept on the contributor's machine. Shared policies are shown in the package; Igris does not enforce them yet.

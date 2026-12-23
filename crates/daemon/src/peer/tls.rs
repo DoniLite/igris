@@ -1,6 +1,7 @@
 //! TLS 1.3 with mutual authentication: each side pins the other's
 //! certificate fingerprint; a client is admitted only when the registry
-//! lists its fingerprint.
+//! lists its fingerprint, or, on a node serving an organization, to send a
+//! join request.
 
 use super::identity::{Identity, fingerprint};
 use igris::application::registry;
@@ -53,7 +54,14 @@ impl ClientCertVerifier for PinnedPeers {
                     .peer_with_fingerprint(&fingerprint(end_entity))
                     .is_some()
             });
-        if known {
+        // A node serving an organization lets unknown nodes in to send a
+        // join request, and nothing else (see `admit`).
+        let joining = !known
+            && igris::application::org::serving(&igris::application::org::state_dir(
+                &self.registry_path,
+            ))
+            .is_some();
+        if known || joining {
             Ok(ClientCertVerified::assertion())
         } else {
             Err(rustls::Error::General("not a paired peer".to_owned()))

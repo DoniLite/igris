@@ -127,6 +127,7 @@ pub(crate) fn run(command: &str, args: &[String]) -> Result<(), String> {
                     capabilities: &capabilities,
                     expires: expires.as_deref(),
                     projects: &projects,
+                    shares: &[],
                 },
                 &clock::now(),
             )?;

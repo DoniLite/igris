@@ -43,6 +43,9 @@ async fn project_context(State(state): State<AppState>, Path(id): Path<String>) 
             space: registry.space_root(),
             limit: registry.package_limit(),
         })?;
+        if let Some(shares) = peers::organization_of(&state, &project.id) {
+            package.add_organization(&shares);
+        }
         let (shared, silent) = peers::shared_sessions(&state, &project.id);
         package.add_peers(&shared, &silent);
         Ok(Json(json!({

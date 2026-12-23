@@ -181,23 +181,33 @@ pub(super) fn session_start(args: &[String]) -> Result<(), String> {
     };
     let package = match located {
         Some((registry, project, cwd)) => {
-            igris::application::context::resolve(&igris::application::context::Inputs {
-                memory_root: &igris::application::session::memory_root(&registry, &registry_path),
-                policies_dir: &policies_dir,
-                project: &project,
-                cwd: &cwd,
-                current_session: None,
-                space: registry.space_root(),
-                // The harness drops what goes past its cap; the messages
-                // below share it.
-                limit: registry.package_limit().min(
-                    harness
-                        .session_context_limit()
-                        .saturating_sub(messages.len())
-                        .max(igris::domain::context::MIN_LIMIT),
-                ),
-            })?
-            .render()
+            let mut package =
+                igris::application::context::resolve(&igris::application::context::Inputs {
+                    memory_root: &igris::application::session::memory_root(
+                        &registry,
+                        &registry_path,
+                    ),
+                    policies_dir: &policies_dir,
+                    project: &project,
+                    cwd: &cwd,
+                    current_session: None,
+                    space: registry.space_root(),
+                    // The harness drops what goes past its cap; the messages
+                    // below share it.
+                    limit: registry.package_limit().min(
+                        harness
+                            .session_context_limit()
+                            .saturating_sub(messages.len())
+                            .max(igris::domain::context::MIN_LIMIT),
+                    ),
+                })?;
+            if let Some(shares) = ::daemon::peer::organization_shares(
+                &registry_path,
+                std::path::Path::new(&project.path),
+            ) {
+                package.add_organization(&shares);
+            }
+            package.render()
         }
         None => String::new(),
     };
