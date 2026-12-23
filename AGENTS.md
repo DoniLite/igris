@@ -12,6 +12,6 @@ Read [ARCHITECTURE.md](ARCHITECTURE.md) before changing module responsibilities.
 - Keep large-file operations streaming and bound the data returned to a model. Do not add a whole-file size cutoff to search.
 - Do not route native harness tools (reads, edits, search, shell) through Igris. Igris observes actions, generates additive harness configuration, and provides the capabilities it owns.
 - Never override a harness's rules. Policy decisions are deny, ask, or no objection, never an explicit allow; generated harness configuration changes only entries Igris owns.
-- Do not proxy model conversation requests or read credential values.
+- Do not proxy model conversation requests or read harness credentials (provider tokens, logins, the files that keep them). Igris holds only secrets the user explicitly gives it: local to the machine, never synced or sent to a model, and passed only to processes Igris launches for the matching scope.
 - Keep machine-specific registry state, context, project codebases, prompts, credentials, and runtime data out of this repository.
 - Add extension points only when a real second implementation or caller needs the seam.
