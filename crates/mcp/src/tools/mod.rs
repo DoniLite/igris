@@ -2,6 +2,7 @@
 //! `tools/list` descriptions, and its tests.
 
 pub(crate) mod memory;
+pub(crate) mod messages;
 pub(crate) mod sessions;
 pub(crate) mod tasks;
 pub(crate) mod workspace;
@@ -13,6 +14,7 @@ pub(crate) fn all() -> Vec<Value> {
     let mut tools = sessions::tools();
     tools.extend(memory::tools());
     tools.extend(tasks::tools());
+    tools.extend(messages::tools());
     tools.extend(workspace::tools());
     tools
 }

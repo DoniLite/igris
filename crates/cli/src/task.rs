@@ -1,4 +1,4 @@
-//! `igris task spawn|list|show|cancel|resume|protect`: tasks of this node,
+//! `igris task spawn|list|show|cancel|resume|protect|message`: tasks of this node,
 //! through its daemon.
 
 use ::daemon::lifecycle;
@@ -63,6 +63,24 @@ pub(crate) fn run(command: &str, args: &[String]) -> Result<(), String> {
             )?
         }
         "list" => send(&paths, "GET", &on_node("/v1/tasks"), None)?,
+        "message" => {
+            let (id, text) = match (args.first(), args.get(1)) {
+                (Some(id), Some(text)) if !id.starts_with("--") && !text.starts_with("--") => {
+                    (id, text)
+                }
+                _ => return Err(
+                    "task message needs a task id and a text: igris task message <id> \"<text>\""
+                        .to_owned(),
+                ),
+            };
+            let body = json!({ "text": text }).to_string();
+            send(
+                &paths,
+                "POST",
+                &on_node(&format!("/v1/tasks/{id}/messages?by=person")),
+                Some(&body),
+            )?
+        }
         "show" | "cancel" | "resume" | "protect" => {
             let id = args
                 .first()
@@ -103,7 +121,7 @@ pub(crate) fn run(command: &str, args: &[String]) -> Result<(), String> {
         }
         _ => {
             return Err(format!(
-                "unknown task command `{command}`; use spawn, list, show, cancel, resume, or protect"
+                "unknown task command `{command}`; use spawn, list, show, cancel, resume, protect, or message"
             ));
         }
     };
@@ -138,6 +156,15 @@ pub(crate) fn run(command: &str, args: &[String]) -> Result<(), String> {
             }
         }
         "resume" => println!("stop lifted: {}", line(&answer)),
+        "message" => {
+            println!(
+                "message queued for {}: delivered with its next Igris tool result or context package",
+                answer["to"].as_str().unwrap_or("?")
+            );
+            if let Some(note) = answer["note"].as_str() {
+                println!("{note}");
+            }
+        }
         "protect" => println!("protected: {}", line(&answer)),
         _ => println!("started: {}", line(&answer)),
     }

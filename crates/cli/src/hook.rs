@@ -1,5 +1,5 @@
 use ::hooks::{self, Harness, Identity};
-use igris::adapters::signals;
+use igris::adapters::{inbox, signals};
 use igris::application::{policy, registry};
 use igris::domain::task;
 use std::io::Read;
@@ -114,7 +114,7 @@ pub(super) fn pre_tool_use(args: &[String]) -> Result<(), String> {
 
 /// Answers a session-start hook with the context package, so the model
 /// starts with the latest handoff. Outside a registered project the hook
-/// adds nothing.
+/// adds nothing but the messages queued for the session.
 pub(super) fn session_start(args: &[String]) -> Result<(), String> {
     let harness = Harness::parse(
         &option_value(args, "--harness")
@@ -130,22 +130,33 @@ pub(super) fn session_start(args: &[String]) -> Result<(), String> {
         policies: policies_dir,
         ..
     } = super::locations(args)?;
+    let mut messages = String::new();
     if let Some(who) = hooks::identity(&input) {
         report(&registry_path, harness, &who, false);
+        if let Some(id) = task::observed_id(harness.name(), &who.session) {
+            messages = task::render_messages(&inbox::take(&inbox::dir(&registry_path), &id));
+        }
     }
-    let Some((registry, project, cwd)) = super::context::locate(&registry_path, &cwd)? else {
-        return Ok(());
+    let package = match super::context::locate(&registry_path, &cwd)? {
+        Some((registry, project, cwd)) => {
+            igris::application::context::resolve(&igris::application::context::Inputs {
+                memory_root: &igris::application::session::memory_root(&registry, &registry_path),
+                policies_dir: &policies_dir,
+                project: &project,
+                cwd: &cwd,
+                current_session: None,
+            })?
+            .render()
+        }
+        None => String::new(),
     };
-    let package = igris::application::context::resolve(&igris::application::context::Inputs {
-        memory_root: &igris::application::session::memory_root(&registry, &registry_path),
-        policies_dir: &policies_dir,
-        project: &project,
-        cwd: &cwd,
-        current_session: None,
-    })?;
-    print!(
-        "{}",
-        hooks::render_session_start(harness, &package.render())
-    );
+    let text = [package, messages]
+        .into_iter()
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    if !text.is_empty() {
+        print!("{}", hooks::render_session_start(harness, &text));
+    }
     Ok(())
 }

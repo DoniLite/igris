@@ -17,6 +17,19 @@ pub enum Harness {
 }
 
 impl Harness {
+    pub const ALL: [Harness; 3] = [Harness::ClaudeCode, Harness::Codex, Harness::Hermes];
+
+    /// The environment variable through which the harness gives its
+    /// session id, the one its hooks report, to the processes it starts,
+    /// MCP servers included, where it does.
+    pub fn session_variable(self) -> Option<&'static str> {
+        match self {
+            Harness::ClaudeCode => Some("CLAUDE_CODE_SESSION_ID"),
+            Harness::Codex => Some("CODEX_THREAD_ID"),
+            Harness::Hermes => None,
+        }
+    }
+
     pub fn name(self) -> &'static str {
         match self {
             Harness::ClaudeCode => "claude-code",

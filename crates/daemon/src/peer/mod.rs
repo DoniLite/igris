@@ -664,6 +664,14 @@ mod tests {
             None,
         );
         assert_eq!(status, 403, "cancelled without a control grant");
+        let (status, _) = call(
+            &client,
+            &server,
+            "POST",
+            &format!("/peer/v1/tasks/{id}/messages"),
+            Some(r#"{"text":"hi"}"#),
+        );
+        assert_eq!(status, 403, "messaged without a control grant");
         let elsewhere = SPAWN.replace("\"go\"", "\"go\",\"organization\":\"OBAAS\"");
         assert_eq!(
             call(&client, &server, "POST", "/peer/v1/tasks", Some(&elsewhere)).0,
@@ -686,6 +694,29 @@ mod tests {
         };
         let (_, task) = call(&client, &server, "POST", "/peer/v1/tasks", Some(SPAWN));
         let id = task["id"].as_str().expect("id").to_owned();
+        let (status, answer) = call(
+            &client,
+            &server,
+            "POST",
+            &format!("/peer/v1/tasks/{id}/messages?by=session:x"),
+            Some(r#"{"text":"look at the failing test first"}"#),
+        );
+        assert_eq!(status, 202, "{answer}");
+        assert_eq!(answer["to"], id.as_str());
+        let queued = igris::adapters::inbox::take(&_scratch.dir.join("messages"), &id);
+        assert_eq!(queued.len(), 1);
+        assert_eq!(queued[0].from, "peer:laptop/session:x");
+        assert_eq!(
+            call(
+                &client,
+                &server,
+                "POST",
+                &format!("/peer/v1/tasks/{id}/messages?organization=OBAAS"),
+                Some(r#"{"text":"hi"}"#),
+            )
+            .0,
+            404
+        );
         let (status, answer) = call(
             &client,
             &server,

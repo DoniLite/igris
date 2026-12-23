@@ -27,7 +27,7 @@ pub(crate) fn tools() -> Vec<Value> {
     ]
 }
 
-fn task_id_argument(args: &Value) -> Result<String, String> {
+pub(super) fn task_id_argument(args: &Value) -> Result<String, String> {
     let id = args
         .get("id")
         .and_then(Value::as_str)

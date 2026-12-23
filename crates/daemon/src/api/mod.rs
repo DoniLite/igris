@@ -9,6 +9,7 @@ mod peers;
 mod policy;
 mod projects;
 mod tasks;
+pub(crate) use tasks::{MessageBody, message_answer};
 mod workspace;
 
 #[cfg(test)]

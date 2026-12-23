@@ -13,7 +13,7 @@ mod tree;
 #[cfg(test)]
 pub(crate) mod testing;
 
-pub use control::{Cancelled, Observation};
+pub use control::{Cancelled, Messaged, Observation, Refused};
 pub use launch::{Launch, Refusal, Request, prepare};
 use supervise::supervise;
 
@@ -93,6 +93,8 @@ pub struct Tasks {
     pub(crate) dir: PathBuf,
     /// Where stop signals for observed sessions go.
     pub(crate) signals: PathBuf,
+    /// Where messages queued for tasks go, beside `signals`.
+    pub(crate) messages: PathBuf,
     pub(crate) entries: Mutex<Vec<Arc<Entry>>>,
 }
 
@@ -132,6 +134,7 @@ impl Tasks {
         entries.sort_by(|a, b| a.task().created.cmp(&b.task().created));
         Ok(Tasks {
             dir,
+            messages: signals.parent().unwrap_or(Path::new(".")).join("messages"),
             signals,
             entries: Mutex::new(entries),
         })

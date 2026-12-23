@@ -19,6 +19,7 @@ pub(super) fn routes() -> Router<AppState> {
         .route("/v1/tasks/{id}/confirm", post(confirm_task))
         .route("/v1/tasks/{id}/resume", post(resume_task))
         .route("/v1/tasks/{id}/protect", post(protect_task))
+        .route("/v1/tasks/{id}/messages", post(message_task))
         .route("/v1/observe", post(observe))
 }
 
@@ -262,6 +263,66 @@ async fn cancel_task(
         .unwrap_or_else(|| error(StatusCode::NOT_FOUND, &format!("no task `{id}`")))
 }
 
+/// The body of a message request.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct MessageBody {
+    pub(crate) text: String,
+}
+
+/// The answer to a message request, shared with the peer endpoint.
+pub(crate) fn message_answer(
+    outcome: Result<crate::tasks::Messaged, crate::tasks::Refused>,
+    id: &str,
+) -> Response {
+    use crate::tasks::Refused;
+    match outcome {
+        Ok(sent) => {
+            let mut value = json!({"to": sent.to, "queued": true});
+            if let Some(note) = sent.note {
+                value["note"] = json!(note);
+            }
+            (StatusCode::ACCEPTED, Json(value)).into_response()
+        }
+        Err(Refused::NotFound) => error(StatusCode::NOT_FOUND, &format!("no task `{id}`")),
+        Err(Refused::Invalid(message)) => error(StatusCode::BAD_REQUEST, &message),
+        Err(Refused::Conflict(message)) => error(StatusCode::CONFLICT, &message),
+    }
+}
+
+/// Queues a message for a task here, or on `node`.
+async fn message_task(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Query(params): Query<HashMap<String, String>>,
+    body: axum::body::Bytes,
+) -> Response {
+    if let Err(failure) = valid_id(&id) {
+        return failure.into_response();
+    }
+    if let Some(node) = params.get("node") {
+        let path = format!(
+            "/peer/v1/tasks/{id}/messages{}",
+            relayed_query(&params, &["organization", "by"])
+        );
+        let body = String::from_utf8_lossy(&body).into_owned();
+        return super::peers::forward(state, node.clone(), "POST", path, Some(body)).await;
+    }
+    let request: MessageBody = match serde_json::from_slice(&body) {
+        Ok(request) => request,
+        Err(problem) => {
+            return error(
+                StatusCode::BAD_REQUEST,
+                &format!("invalid message: {problem}"),
+            );
+        }
+    };
+    let outcome = state
+        .tasks
+        .message(&id, scope(&params), &actor(&params), &request.text);
+    message_answer(outcome, &id)
+}
+
 #[cfg(test)]
 mod tests {
     use crate::api::fixture::Fixture;
@@ -283,6 +344,42 @@ mod tests {
         assert_eq!(fixture.call("POST", "/v1/tasks", Some(missing)).0, 404);
         assert_eq!(fixture.get("/v1/tasks/t-1").0, 404);
         assert_eq!(fixture.call("DELETE", "/v1/tasks/t-1", None).0, 404);
+    }
+
+    #[test]
+    fn a_message_is_queued_for_a_running_session_of_the_organization() {
+        let fixture = Fixture::start("task-message", None);
+        let cwd = fixture
+            .dir
+            .join("app")
+            .display()
+            .to_string()
+            .replace('\\', "/");
+        let report =
+            json!({"harness":"claude-code","session":"s1","cwd":cwd,"event":"SessionStart"});
+        let (_, task) = fixture.call("POST", "/v1/observe", Some(&report.to_string()));
+        let id = task["id"].as_str().expect("id").to_owned();
+        let path = format!("/v1/tasks/{id}/messages?organization=Gurren&by=session:x");
+        let (status, body) =
+            fixture.call("POST", &path, Some(r#"{"text":"rebase on main first"}"#));
+        assert_eq!(status, 202, "{body}");
+        assert_eq!(body["to"], id.as_str());
+        let queued = std::fs::read_to_string(fixture.dir.join(format!("messages/{id}.jsonl")))
+            .expect("queued");
+        assert!(queued.contains("\"from\":\"session:x\""), "{queued}");
+        let other = format!("/v1/tasks/{id}/messages?organization=Other");
+        assert_eq!(
+            fixture.call("POST", &other, Some(r#"{"text":"hi"}"#)).0,
+            404
+        );
+        assert_eq!(fixture.call("POST", &path, Some(r#"{"text":"  "}"#)).0, 400);
+        assert_eq!(fixture.call("POST", &path, Some(r#"{"txt":"hi"}"#)).0, 400);
+        assert_eq!(
+            fixture
+                .call("POST", "/v1/tasks/t-9/messages", Some(r#"{"text":"hi"}"#))
+                .0,
+            404
+        );
     }
 
     #[test]

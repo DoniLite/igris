@@ -4,10 +4,10 @@
 //! `tasks/audit.log`.
 
 use super::{Entry, Tasks, lock, save};
-use igris::adapters::{clock, signals};
+use igris::adapters::{clock, inbox, signals};
 use igris::domain::registry::Registry;
 use igris::domain::task::{
-    CancelRequest, Signal, Task, TaskKind, TaskStatus, agent_id, observed_id,
+    CancelRequest, Message, Signal, Task, TaskKind, TaskStatus, agent_id, observed_id,
 };
 use serde::Deserialize;
 use std::fs::OpenOptions;
@@ -45,6 +45,25 @@ pub enum Cancelled {
     Signalled { note: Option<String> },
     /// Nothing to stop.
     Finished,
+}
+
+/// Where a message went.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Messaged {
+    /// The task whose inbox holds it.
+    pub to: String,
+    /// Set when it went further than the task named.
+    pub note: Option<String>,
+}
+
+/// Why a message was not queued.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Refused {
+    NotFound,
+    /// Empty, too large, or secret-like.
+    Invalid(String),
+    /// The task has ended, or its inbox is full.
+    Conflict(String),
 }
 
 const CODEX_NOTE: &str =
@@ -104,6 +123,41 @@ impl Tasks {
         }
         let outcome = self.stop(&entry, by);
         Some((entry, outcome))
+    }
+
+    /// Queues a message for a running task. A subagent shares its session's
+    /// Igris server, so a message to it goes to the session.
+    pub fn message(
+        &self,
+        id: &str,
+        scope: Option<&str>,
+        by: &str,
+        text: &str,
+    ) -> Result<Messaged, Refused> {
+        let task = self.get(id, scope).ok_or(Refused::NotFound)?.task();
+        if task.status.finished() {
+            return Err(Refused::Conflict(format!(
+                "task `{id}` has ended; a message reaches only a running task"
+            )));
+        }
+        let (to, note) = match (&task.kind, &task.parent) {
+            (TaskKind::Observed, Some(parent)) => (
+                parent.clone(),
+                Some(format!(
+                    "a subagent shares its session's Igris server: the message goes to session `{parent}`"
+                )),
+            ),
+            _ => (task.id.clone(), None),
+        };
+        let message = Message::new(by, text, &clock::now()).map_err(Refused::Invalid)?;
+        inbox::push(&self.messages, &to, &message).map_err(Refused::Conflict)?;
+        self.audit(
+            "message",
+            &to,
+            &message.from,
+            &format!("bytes={}", message.text.len()),
+        );
+        Ok(Messaged { to, note })
     }
 
     /// A person confirms the cancellation of a protected task.
@@ -432,6 +486,69 @@ mod tests {
                 .task()
                 .status,
             TaskStatus::Stopping
+        );
+    }
+
+    #[test]
+    fn messages_queue_for_a_running_session_and_its_subagents_share_it() {
+        let (_scratch, tasks) = tasks("message");
+        let session = tasks
+            .observe(&seen("claude-code", None, "SessionStart"), None)
+            .expect("session");
+        let child = tasks
+            .observe(&seen("claude-code", Some("a7"), "SubagentStart"), None)
+            .expect("child");
+        let sent = tasks
+            .message(&session.task().id, None, "session:x", "rebase first")
+            .expect("queued");
+        assert_eq!(
+            sent,
+            Messaged {
+                to: "o-claude-code-s1".to_owned(),
+                note: None
+            }
+        );
+        let sent = tasks
+            .message(&child.task().id, None, "session:x", "and run the tests")
+            .expect("queued");
+        assert_eq!(sent.to, "o-claude-code-s1");
+        assert!(
+            sent.note.is_some(),
+            "a subagent message did not say where it went"
+        );
+        let queued = inbox::take(&tasks.messages, "o-claude-code-s1");
+        assert_eq!(queued.len(), 2);
+        assert_eq!(queued[0].from, "session:x");
+        assert_eq!(
+            tasks.message("o-claude-code-s1", Some("Other"), "x", "hi"),
+            Err(Refused::NotFound)
+        );
+        assert!(matches!(
+            tasks.message(
+                "o-claude-code-s1",
+                None,
+                "x",
+                "sk-proj-abcdefghijklmnopqrstu"
+            ),
+            Err(Refused::Invalid(_))
+        ));
+        tasks
+            .observe(&seen("claude-code", None, "SessionEnd"), None)
+            .expect("end");
+        assert!(matches!(
+            tasks.message("o-claude-code-s1", None, "x", "too late"),
+            Err(Refused::Conflict(_))
+        ));
+        let audit = fs::read_to_string(tasks.dir.join("audit.log")).expect("audit");
+        assert_eq!(
+            audit
+                .matches(" message o-claude-code-s1 by=session:x")
+                .count(),
+            2
+        );
+        assert!(
+            !audit.contains("rebase first"),
+            "the audit log kept a message text"
         );
     }
 

@@ -27,6 +27,7 @@ const TOOLS: &[&str] = &[
     "igris_task_read",
     "igris_task_cancel",
     "igris_node_list",
+    "igris_task_message",
     "igris_workspace_files",
     "igris_workspace_search",
     "igris_file_read",
@@ -57,6 +58,9 @@ pub struct Server {
     daemon: Option<Daemon>,
     /// The task this harness runs as, from `IGRIS_TASK_ID`.
     task: Option<String>,
+    /// The messages folder and the task ids whose messages this session
+    /// receives.
+    inbox: Option<(PathBuf, Vec<String>)>,
 }
 
 impl Server {
@@ -68,6 +72,7 @@ impl Server {
             session: None,
             daemon: None,
             task: None,
+            inbox: None,
         }
     }
 
@@ -79,12 +84,19 @@ impl Server {
         self
     }
 
+    /// Delivers the messages queued in `dir` for `ids`, the tasks this
+    /// session is, with every tool result.
+    pub fn with_inbox(mut self, dir: PathBuf, ids: Vec<String>) -> Self {
+        self.inbox = (!ids.is_empty()).then_some((dir, ids));
+        self
+    }
+
     /// Answers one JSON-RPC message; notifications get no answer.
     pub fn handle(&mut self, request: &Value) -> Option<Value> {
         let id = request.get("id")?.clone();
         let method = request.get("method").and_then(Value::as_str).unwrap_or("");
         let params = request.get("params").cloned().unwrap_or_else(|| json!({}));
-        let result = match method {
+        let result: Result<Value, String> = match method {
             "initialize" => Ok(self.initialize(&params)),
             "ping" => Ok(json!({})),
             "tools/list" => Ok(tool_list(self.daemon.is_some())),
@@ -95,7 +107,8 @@ impl Server {
                         json!({"jsonrpc":"2.0","id":id,"error":{"code":-32602,"message":format!("unknown tool: `{name}`")}}),
                     );
                 }
-                self.call_tool(&params)
+                let result = self.call_tool(&params);
+                return Some(self.with_messages(id, result));
             }
             _ => {
                 return Some(
@@ -109,6 +122,20 @@ impl Server {
                 json!({"jsonrpc":"2.0","id":id,"result":{"content":[{"type":"text","text":error}],"isError":true}})
             }
         })
+    }
+
+    /// A tool answer, followed by the messages queued for this session.
+    fn with_messages(&self, id: Value, result: Result<Value, String>) -> Value {
+        let mut result = match result {
+            Ok(value) => value,
+            Err(error) => json!({"content":[{"type":"text","text":error}],"isError":true}),
+        };
+        if let Some(messages) = self.deliver()
+            && let Some(content) = result["content"].as_array_mut()
+        {
+            content.push(json!({"type":"text","text":messages}));
+        }
+        json!({"jsonrpc":"2.0","id":id,"result":result})
     }
 
     fn initialize(&mut self, params: &Value) -> Value {
@@ -146,6 +173,7 @@ impl Server {
             "igris_node_list" => self.node_list()?,
             "igris_task_read" => self.task_read(&args)?,
             "igris_task_cancel" => self.task_cancel(&args)?,
+            "igris_task_message" => self.task_message(&args)?,
             "igris_workspace_files" => self.workspace_files(&args)?,
             "igris_workspace_search" => self.workspace_search(&args)?,
             "igris_file_read" => self.file_read(&args)?,

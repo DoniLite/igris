@@ -1,6 +1,6 @@
 //! Tasks a peer may launch, list, read, and cancel here. Launching, listing,
 //! and reading need the `tasks` grant for the task's organization;
-//! cancelling needs `control`. A peer without `tasks` for an organization
+//! cancelling and messaging need `control`. A peer without `tasks` for an organization
 //! learns nothing of it: those requests answer 404. Confirming a protected
 //! task's cancellation is never possible from a peer.
 
@@ -22,6 +22,7 @@ pub(super) fn routes() -> Router<PeerState> {
     Router::new()
         .route("/peer/v1/tasks", get(list).post(spawn))
         .route("/peer/v1/tasks/{id}", get(read).delete(cancel))
+        .route("/peer/v1/tasks/{id}/messages", axum::routing::post(message))
 }
 
 fn not_found(what: &str) -> Response {
@@ -196,10 +197,7 @@ async fn cancel(
     ) {
         return response;
     }
-    let by = match params.get("by") {
-        Some(by) => format!("peer:{}/{}", peer.id, clip(by)),
-        None => format!("peer:{}", peer.id),
-    };
+    let by = sender(&peer, &params);
     let Ok(tasks) = service(&state) else {
         return error(StatusCode::NOT_IMPLEMENTED, "this node runs no tasks");
     };
@@ -218,6 +216,57 @@ async fn cancel(
             Json(value).into_response()
         }
         None => not_found(&format!("task `{id}`")),
+    }
+}
+
+/// Queues a message for a task here; the sender is the peer and the agent
+/// it names.
+async fn message(
+    State(state): State<PeerState>,
+    Extension(peer): Extension<Peer>,
+    Path(id): Path<String>,
+    Query(params): Query<HashMap<String, String>>,
+    body: axum::body::Bytes,
+) -> Response {
+    let entry = match visible(&state, &peer, &id, params.get("organization")) {
+        Ok(entry) => entry,
+        Err(response) => return response,
+    };
+    let task = entry.task();
+    if let Err(response) = super::require(
+        &peer,
+        &task.organization,
+        &task.project,
+        Capability::Control,
+    ) {
+        return response;
+    }
+    let request: crate::api::MessageBody = match serde_json::from_slice(&body) {
+        Ok(request) => request,
+        Err(problem) => {
+            return error(
+                StatusCode::BAD_REQUEST,
+                &format!("invalid message: {problem}"),
+            );
+        }
+    };
+    let Ok(tasks) = service(&state) else {
+        return error(StatusCode::NOT_IMPLEMENTED, "this node runs no tasks");
+    };
+    let outcome = tasks.message(
+        &id,
+        Some(&task.organization),
+        &sender(&peer, &params),
+        &request.text,
+    );
+    crate::api::message_answer(outcome, &id)
+}
+
+/// `peer:<node>`, followed by the agent the peer names in `by`.
+fn sender(peer: &Peer, params: &HashMap<String, String>) -> String {
+    match params.get("by") {
+        Some(by) => format!("peer:{}/{}", peer.id, clip(by)),
+        None => format!("peer:{}", peer.id),
     }
 }
 
