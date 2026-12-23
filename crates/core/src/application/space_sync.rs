@@ -427,6 +427,113 @@ fn refresh_sparse(root: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// Commits `paths` (relative, with `/`) as one change, and only them;
+/// returns the commit, or `None` when nothing changed. New files stay held
+/// on a sparse machine.
+pub fn commit_paths(
+    root: &Path,
+    machine: &str,
+    paths: &[String],
+    message: &str,
+) -> Result<Option<String>, String> {
+    if paths.is_empty() {
+        return Ok(None);
+    }
+    if is_sparse(root) {
+        let present: Vec<String> = paths
+            .iter()
+            .filter(|path| root.join(path).is_file())
+            .map(|path| format!("/{path}"))
+            .collect();
+        if !present.is_empty() {
+            git_input(
+                root,
+                &["sparse-checkout", "add", "--stdin"],
+                &present.join("\n"),
+            )?;
+        }
+    }
+    let mut list = paths.join("\0");
+    list.push('\0');
+    git_input(
+        root,
+        &["add", "-A", "--pathspec-from-file=-", "--pathspec-file-nul"],
+        &list,
+    )?;
+    if uncommitted(root, paths)?.is_empty() {
+        return Ok(None);
+    }
+    let identity = identity(root, machine);
+    let mut args: Vec<&str> = identity.iter().map(String::as_str).collect();
+    args.extend([
+        "commit",
+        "-q",
+        "-m",
+        message,
+        "--pathspec-from-file=-",
+        "--pathspec-file-nul",
+    ]);
+    run(root, &args, None, Some(&list), false)?;
+    Ok(Some(git(root, &["rev-parse", "HEAD"])?.trim().to_owned()))
+}
+
+/// Of `paths`, those with changes Git has not committed.
+pub fn uncommitted(root: &Path, paths: &[String]) -> Result<Vec<String>, String> {
+    if !root.join(".git").exists() {
+        return Ok(Vec::new());
+    }
+    let status = git(
+        root,
+        &[
+            "status",
+            "--porcelain=v1",
+            "-z",
+            "--untracked-files=all",
+            "--no-renames",
+        ],
+    )?;
+    let changed: BTreeSet<&str> = status
+        .split('\0')
+        .filter(|item| item.len() > 3)
+        .map(|item| &item[3..])
+        .collect();
+    Ok(paths
+        .iter()
+        .filter(|path| changed.contains(path.as_str()))
+        .cloned()
+        .collect())
+}
+
+/// Reverts `commit` with a new commit; leaves the tree as it was when the
+/// revert cannot apply cleanly.
+pub fn revert(root: &Path, machine: &str, commit: &str) -> Result<(), String> {
+    let identity = identity(root, machine);
+    let mut args: Vec<&str> = identity.iter().map(String::as_str).collect();
+    args.extend(["revert", "--no-edit", commit]);
+    if let Err(error) = run(root, &args, None, None, false) {
+        let _ = git(root, &["revert", "--abort"]);
+        return Err(format!(
+            "cannot undo {commit}: later changes touch the same files ({error})"
+        ));
+    }
+    Ok(())
+}
+
+/// The `-c` options that make Igris the author when Git does not know the
+/// person.
+fn identity(root: &Path, machine: &str) -> Vec<String> {
+    let known = git(root, &["config", "user.email"]).is_ok_and(|email| !email.trim().is_empty());
+    if known {
+        return Vec::new();
+    }
+    vec![
+        "-c".to_owned(),
+        format!("user.name=Igris on {}", plain(machine)),
+        "-c".to_owned(),
+        format!("user.email=igris@{}.invalid", plain(machine)),
+    ]
+}
+
 /// Igris writes `\n` line endings and reads files as written: Git must not
 /// convert them in this repository, whatever the machine's `core.autocrlf`.
 fn keep_line_endings(root: &Path) -> Result<(), String> {

@@ -88,6 +88,16 @@ igris space start --join <git URL> --projects C:/Projects --yes   # another mach
 
 Igris looks for Git checkouts up to three folders down under each folder you name, without following links or entering dependency folders. A checkout whose `origin` matches a workspace project (`git@github.com:me/app` and `https://github.com/me/app.git` are the same) is recorded for this machine; any other becomes a new project under the context its remote owner or parent folder names, or under `personal`, marked as guessed so you can move its file. Checkouts without a remote are skipped: another machine could not find them. `--create github --name NAME` creates the private repository with `gh` (you log in with `gh auth login`; Igris keeps no token); for other forges, create it yourself and pass `--remote`.
 
+Bring in what you already have (notes, an old workbench, instruction files) with an import plan. Igris writes the plan to this machine and nothing else; you read it, change any action, then apply it:
+
+```powershell
+igris space import C:/Projects/notes --label notes   # writes imports/notes.plan.toml, imports nothing
+igris space import --apply <plan file>              # one workspace commit
+igris space import --undo notes                     # reverts that commit
+```
+
+The plan classifies each file: typed files keep their type, `AGENTS.md`, `CLAUDE.md`, and `GEMINI.md` become rules, files in an `ideas/` folder become ideas waiting for review, other Markdown becomes documents, with a scope guessed from a folder named like a context, an organization, or a project. A nested Git repository becomes a project and this machine's checkout, never copied. Secret-like files, transcripts, logs, files over 1 MB, hidden folders, dependencies, and builds are never stored; the plan says why, and `--apply` refuses a plan edited to copy one. Each imported file records `imported_from: <label>:<path in the source>`. Importing the same folder again shows only what changed; a file changed on both sides is a conflict with four choices: `keep` the workspace's version, `take` the imported one, `both` (the imported copy beside it, the default for content), or `merge` (both versions in one file with conflict markers, which `igris space check` reports until you resolve them). The source folder is never changed. `igris space start --import DIR` writes the same plan during the first run.
+
 The same steps one by one:
 
 ```powershell

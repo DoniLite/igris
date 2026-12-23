@@ -60,6 +60,10 @@ A file scoped to another context, organization, or project never reaches the pac
 
 `igris space check` writes `catalog.json` at the root: the valid typed files with their type, id, scope, and path, sorted, without timestamps. Machines read it to know what exists without scanning; Igris rebuilds it, nobody edits it.
 
+## Imported files
+
+`igris space import` adds `imported_from: <label>:<path>` to each file it brings in: the source label the person chose and the path inside that source, never a machine path. Markdown that had no front matter gets one (`type: rules`, `document`, or `idea`, `schema: 1`, a `scope`); a typed TOML file gets `imported_from = "..."` as its first line. A file holding both ends of a merge (a line starting with `<<<<<<< ` and a later one starting with `>>>>>>> `) is reported by `igris space check` and stays out of the catalog and the context package until resolved. The plan and what each import wrote stay in machine state, in `imports/` next to the registry.
+
 ## Synchronization
 
 The workspace is a Git repository (`igris space init` creates it; `igris space remote URL` names its remote).

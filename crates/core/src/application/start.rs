@@ -271,15 +271,20 @@ fn unique_id(path: &str, taken: &mut BTreeSet<String>) -> String {
     id
 }
 
+/// What [`apply`] did: its steps, and the workspace files it wrote.
+#[derive(Debug, Default)]
+pub struct Applied {
+    pub steps: Vec<String>,
+    /// Relative to the workspace root, with `/`.
+    pub files: Vec<String>,
+}
+
 /// Writes the project files the proposals create and records this
-/// machine's checkouts for those it joins or creates. Returns the steps.
-pub fn apply(
-    root: &Path,
-    registry_path: &Path,
-    proposals: &[Proposal],
-) -> Result<Vec<String>, String> {
+/// machine's checkouts for those it joins or creates.
+pub fn apply(root: &Path, registry_path: &Path, proposals: &[Proposal]) -> Result<Applied, String> {
     let known = known(root)?;
     let mut steps = Vec::new();
+    let mut files = Vec::new();
     for proposal in proposals {
         let Action::Create { project, owner, .. } = &proposal.action else {
             continue;
@@ -319,6 +324,7 @@ pub fn apply(
             ),
         )?;
         steps.push(format!("write project `{project}` to {relative}"));
+        files.push(relative);
     }
     space::check(root)?;
     let joined: Vec<(&str, &str)> = proposals
@@ -334,7 +340,7 @@ pub fn apply(
     for (project, path) in joined {
         steps.push(format!("record checkout of `{project}` at {path}"));
     }
-    Ok(steps)
+    Ok(Applied { steps, files })
 }
 
 /// Adds `[[checkouts]]` entries to the registry, skipping projects it

@@ -1,7 +1,7 @@
-//! `igris space start|init|attach|show|check|migrate|sync|clone|fetch|remote`:
+//! `igris space start|import|init|attach|show|check|migrate|sync|clone|fetch|remote`:
 //! the owner's workspace (spec 0008).
 
-use igris::application::{registry, space, space_sync};
+use igris::application::{imports, registry, space, space_sync};
 use igris::domain::space::{FileType, WorkspaceKind};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -167,6 +167,7 @@ pub(crate) fn run(command: &str, args: &[String]) -> Result<(), String> {
                 Err("the workspace has problems; the valid files are still used".to_owned())
             }
         }
+        "import" => import(&registry_path, args),
         "migrate" => {
             let apply = args.iter().any(|arg| arg == "--apply");
             let steps = registry::migrate_projects(&registry_path, apply)?;
@@ -182,7 +183,7 @@ pub(crate) fn run(command: &str, args: &[String]) -> Result<(), String> {
             Ok(())
         }
         _ => Err(format!(
-            "unknown space command `{command}`; use start, init, attach, show, check, migrate, sync, clone, fetch, or remote"
+            "unknown space command `{command}`; use start, init, attach, show, check, import, migrate, sync, clone, fetch, or remote"
         )),
     }
 }
@@ -236,6 +237,81 @@ fn init(registry_path: &Path, args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+/// `igris space import DIR [--label NAME]` writes a plan; `--apply PLAN`
+/// applies it as one workspace commit; `--undo LABEL` reverts it.
+fn import(registry_path: &Path, args: &[String]) -> Result<(), String> {
+    let state = imports_dir(registry_path)?;
+    let machine = machine(registry_path);
+    if let Some(plan_path) = option_value(args, "--apply") {
+        let root = root(registry_path, args)?;
+        let plan = imports::read_plan(Path::new(&plan_path))?;
+        let applied = imports::apply(&root, registry_path, &state, &plan, &machine)?;
+        for path in &applied.written {
+            println!("written: {path}");
+        }
+        for step in &applied.checkouts {
+            println!("{step}");
+        }
+        match &applied.commit {
+            Some(commit) => println!(
+                "imported as one workspace commit {}; `igris space import --undo {}` takes it back, `igris space sync` shares it",
+                &commit[..commit.len().min(12)],
+                plan.label
+            ),
+            None => println!("nothing changed"),
+        }
+        return Ok(());
+    }
+    if let Some(label) = option_value(args, "--undo") {
+        let root = root(registry_path, args)?;
+        let commit = imports::undo(&root, &state, &label, &machine)?;
+        println!(
+            "import `{label}` undone (reverted {})",
+            &commit[..commit.len().min(12)]
+        );
+        return Ok(());
+    }
+    let source = positional(args)
+        .ok_or("space import needs a folder to bring in, --apply PLAN, or --undo LABEL")?;
+    let root = root(registry_path, args)?;
+    let label = option_value(args, "--label").unwrap_or_else(|| {
+        let absolute = std::path::absolute(&source).unwrap_or_else(|_| PathBuf::from(&source));
+        space::slug(
+            &absolute
+                .file_name()
+                .map(|name| name.to_string_lossy().trim_start_matches('.').to_owned())
+                .unwrap_or_default(),
+        )
+    });
+    let plan = imports::plan(&root, Path::new(&source), &label, &state)?;
+    for item in &plan.items {
+        let target = item
+            .destination
+            .as_deref()
+            .map(|destination| format!(" -> {destination}"))
+            .unwrap_or_default();
+        let conflict = if item.conflict { " CONFLICT" } else { "" };
+        println!(
+            "{:>8}{conflict} {}{target} ({})",
+            item.action, item.source, item.reason
+        );
+    }
+    let path = imports::write_plan(&state, &plan)?;
+    println!("plan written, nothing imported yet: {}", path.display());
+    println!(
+        "read it, change any action, then run `igris space import --apply {}`",
+        path.display()
+    );
+    Ok(())
+}
+
+pub(super) fn imports_dir(registry_path: &Path) -> Result<PathBuf, String> {
+    Ok(registry_path
+        .parent()
+        .ok_or("the registry path has no folder")?
+        .join("imports"))
+}
+
 /// This machine's name in commit messages: the registry's machine id.
 fn machine(registry_path: &Path) -> String {
     registry::load_if_exists(registry_path)
@@ -254,7 +330,9 @@ fn positional(args: &[String]) -> Option<String> {
             continue;
         }
         match arg.as_str() {
-            "--dir" | "--path" | "--remote" | "--owner" | "--kind" => skip = true,
+            "--dir" | "--path" | "--remote" | "--owner" | "--kind" | "--label" | "--undo" => {
+                skip = true
+            }
             "--json" | "--apply" => {}
             _ => return Some(arg.clone()),
         }

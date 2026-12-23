@@ -4,6 +4,8 @@
 
 `igris setup` adds Igris to each harness's user configuration. It previews by default; `--apply` writes, and `--remove --apply` takes out exactly what Igris added. Igris records its entries under `state/setup/` next to the registry and never changes an entry it did not write: a key someone else set, such as an `igris` MCP server you configured yourself, is reported and left as it is.
 
+On a machine that already has Igris, setup first lists what it finds (the registry, the workspace, the memory folder, the policies) and keeps all of it: it deletes nothing, and another folder comes in through `igris space import`, which shows a plan before writing.
+
 | Harness | Written by `igris setup` | Left to you (printed) |
 |---|---|---|
 | Claude Code | pre-tool (every tool), session-start, and observation (`SubagentStart`, `SubagentStop`, `SessionEnd`) hooks in `settings.json`, exec form (no shell quoting); the MCP server through `claude mcp add-json --scope user`, since `~/.claude.json` is managed by Claude Code | nothing when `claude` is on `PATH` |

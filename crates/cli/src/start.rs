@@ -3,7 +3,7 @@
 //! the steps the options leave out.
 
 use igris::application::start::{self, Action};
-use igris::application::{registry, space, space_sync};
+use igris::application::{imports, registry, space, space_sync};
 use igris::domain::space::{MARKER, WorkspaceKind};
 use std::io::{BufRead, IsTerminal, Write};
 use std::path::{Path, PathBuf};
@@ -51,6 +51,16 @@ pub(crate) fn run(registry_path: &Path, args: &[String]) -> Result<(), String> {
     let mut changed = !contexts.is_empty() || !organizations.is_empty();
     if !folders.is_empty() {
         changed |= projects(registry_path, &root, &folders, args, interactive)?;
+    }
+
+    let mut sources = values(args, "--import");
+    if interactive && sources.is_empty() {
+        sources = list(&ask(
+            "Folders to bring in (notes, an old workbench; comma-separated, empty to skip): ",
+        )?);
+    }
+    for source in &sources {
+        plan_import(registry_path, &root, source)?;
     }
 
     if changed && space_sync_ready(&root) {
@@ -158,6 +168,43 @@ fn workspace(registry_path: &Path, args: &[String], interactive: bool) -> Result
     Ok(dir)
 }
 
+/// Writes an import plan for `source`; applying it stays the person's act.
+fn plan_import(registry_path: &Path, root: &Path, source: &str) -> Result<(), String> {
+    let folder = std::path::absolute(source).map_err(|error| error.to_string())?;
+    let label = space::slug(
+        &folder
+            .file_name()
+            .map(|name| name.to_string_lossy().trim_start_matches('.').to_owned())
+            .unwrap_or_default(),
+    );
+    let plan = imports::plan(
+        root,
+        &folder,
+        &label,
+        &super::space::imports_dir(registry_path)?,
+    )?;
+    let path = imports::write_plan(&super::space::imports_dir(registry_path)?, &plan)?;
+    let files = plan
+        .items
+        .iter()
+        .filter(|item| item.class == "as-is")
+        .count();
+    let never = plan
+        .items
+        .iter()
+        .filter(|item| item.class == "never")
+        .count();
+    println!(
+        "import plan for {source}: {files} file(s) to bring in, {never} never stored; nothing imported yet"
+    );
+    println!(
+        "read {}, then run `igris space import --apply {}`",
+        path.display(),
+        path.display()
+    );
+    Ok(())
+}
+
 /// Creates a private repository with the forge's own CLI, logged in by the
 /// person; Igris keeps no token.
 fn create_remote(host: &str, dir: &Path, args: &[String]) -> Result<String, String> {
@@ -240,8 +287,8 @@ fn projects(
         println!("nothing recorded; run again with --yes to record them");
         return Ok(false);
     }
-    let steps = start::apply(root, registry_path, &proposals)?;
-    println!("{} step(s) done", steps.len());
+    let applied = start::apply(root, registry_path, &proposals)?;
+    println!("{} step(s) done", applied.steps.len());
     Ok(proposals
         .iter()
         .any(|proposal| matches!(proposal.action, Action::Create { .. })))

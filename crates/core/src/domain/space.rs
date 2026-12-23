@@ -239,6 +239,13 @@ pub enum Read {
 /// Reads a typed file: `.toml` with top-level `type`, or `.md` with front
 /// matter. `path` is relative to the workspace root.
 pub fn read(path: &str, text: &str) -> Read {
+    if let Some(line) = unresolved_merge(text) {
+        return Read::Invalid(Problem {
+            path: path.to_owned(),
+            line: Some(line),
+            message: "unresolved merge: keep what you want and remove the <<<<<<<, =======, and >>>>>>> lines".to_owned(),
+        });
+    }
     let invalid = |line: Option<usize>, message: String| {
         Read::Invalid(Problem {
             path: path.to_owned(),
@@ -400,6 +407,16 @@ fn check_fields(
         },
         _ => Ok(()),
     }
+}
+
+/// The line of the first conflict marker when `text` holds both ends of a
+/// merge left for a person to resolve.
+fn unresolved_merge(text: &str) -> Option<usize> {
+    let start = text.lines().position(|line| line.starts_with("<<<<<<< "))?;
+    text.lines()
+        .skip(start)
+        .any(|line| line.starts_with(">>>>>>> "))
+        .then_some(start + 1)
 }
 
 /// The text of a Markdown file without its front matter.

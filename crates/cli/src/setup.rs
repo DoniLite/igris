@@ -22,6 +22,7 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
     let apply = args.iter().any(|arg| arg == "--apply");
     let remove = args.iter().any(|arg| arg == "--remove");
     let places = locations(args)?;
+    let places_policies = places.policies.clone();
     let (registry_path, state_dir) = (places.registry, places.state);
     let exe = match option_value(args, "--exe") {
         Some(path) => PathBuf::from(path),
@@ -37,6 +38,16 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
     } else {
         targets().into_iter().map(str::to_owned).collect()
     };
+
+    if !remove {
+        let found = existing(&places_copy(&registry_path, &places_policies, &state_dir));
+        if !found.is_empty() {
+            println!("== existing install");
+            for line in &found {
+                println!("   {line}");
+            }
+        }
+    }
 
     let mut failed = false;
     for harness in &harnesses {
@@ -272,9 +283,93 @@ fn run_program(
     Ok(output.status.success())
 }
 
+fn places_copy(registry: &Path, policies: &Path, state: &Path) -> super::Locations {
+    super::Locations {
+        registry: registry.to_path_buf(),
+        policies: policies.to_path_buf(),
+        state: state.to_path_buf(),
+    }
+}
+
+/// What a previous install left on this machine. Setup keeps all of it and
+/// deletes nothing; another folder comes in through an import plan.
+fn existing(places: &super::Locations) -> Vec<String> {
+    let mut found = Vec::new();
+    if !places.registry.is_file() {
+        return found;
+    }
+    found.push(format!("registry {}: kept", places.registry.display()));
+    if let Ok(registry) = igris::application::registry::load(&places.registry) {
+        if let Some(workspace) = &registry.workspace {
+            let root = Path::new(&workspace.path);
+            if root.join(igris::domain::space::MARKER).is_file() {
+                found.push(format!(
+                    "workspace {}: kept; bring another folder in with `igris space import DIR` (a plan first, nothing deleted)",
+                    workspace.path
+                ));
+            }
+        }
+        if let Some(path) = registry
+            .memory
+            .as_ref()
+            .and_then(|memory| memory.path.as_ref())
+            && Path::new(path).is_dir()
+        {
+            found.push(format!("memory folder {path}: kept"));
+        }
+    }
+    if places.policies.is_dir() {
+        found.push(format!("policies {}: kept", places.policies.display()));
+    }
+    found
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_existing_install_is_found_and_kept() {
+        let dir = std::env::temp_dir().join(format!("igris-setup-existing-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let space = dir.join("workspace");
+        igris::application::space::init(
+            &space,
+            igris::domain::space::WorkspaceKind::Personal,
+            "Doni",
+        )
+        .expect("init");
+        std::fs::create_dir_all(dir.join("policies")).expect("policies");
+        let registry = dir.join("registry.toml");
+        std::fs::write(
+            &registry,
+            format!(
+                "schema_version = 1\n[machine]\nid = \"a\"\nos = \"windows\"\n[control_plane]\nremote = \"r\"\nrevision = \"main\"\n[workspace]\npath = '{}'\n",
+                space.display()
+            ),
+        )
+        .expect("registry");
+        let places = super::super::Locations {
+            registry: registry.clone(),
+            policies: dir.join("policies"),
+            state: dir.join("state"),
+        };
+        let found = existing(&places);
+        let text = found.join("\n");
+        assert!(
+            text.contains("registry") && text.contains("workspace") && text.contains("policies"),
+            "{text}"
+        );
+        assert!(found.iter().all(|line| line.contains("kept")), "{text}");
+        assert!(text.contains("igris space import"), "{text}");
+        let fresh = super::super::Locations {
+            registry: dir.join("none/registry.toml"),
+            policies: dir.join("none/policies"),
+            state: dir.join("none/state"),
+        };
+        assert!(existing(&fresh).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn unknown_harnesses_are_refused() {
