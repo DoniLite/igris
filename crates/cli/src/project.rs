@@ -49,8 +49,13 @@ pub(crate) fn run(command: &str, args: &[String]) -> Result<(), String> {
             project_files::remember(&nodes_file(&registry_path)?, &node, accepted)?;
             if accepted {
                 println!(
-                    "organization node `{}` accepted as {}; Igris may contact it",
-                    node.id, node.address
+                    "organization node `{}` accepted at {} ({}); Igris may contact it. Check these against what the organization gave you; `igris project node refuse` takes it back",
+                    node.id,
+                    node.address,
+                    node.fingerprint
+                        .as_deref()
+                        .map(|fingerprint| format!("fingerprint {fingerprint}"))
+                        .unwrap_or_else(|| "fingerprint pinned at the first contact".to_owned())
                 );
             } else {
                 println!(

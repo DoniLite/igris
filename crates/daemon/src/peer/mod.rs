@@ -428,6 +428,21 @@ mod tests {
     }
 
     #[test]
+    fn a_hostname_address_reaches_a_paired_peer() {
+        let server = Node::new("server-hostname");
+        let client = Node::new("client-hostname");
+        server.write_registry(&[client.as_peer("laptop", "127.0.0.1:1", Vec::new())]);
+        let (address, shutdown, handle) = serve_node(&server);
+        let port = address.rsplit_once(':').expect("host:port").1;
+        let target = server.as_peer("server", &format!("localhost:{port}"), Vec::new());
+        let (status, body) =
+            request(&client.identity, &target, "GET", "/peer/v1/health", None).expect("request");
+        assert_eq!(status, 200, "{body}");
+        shutdown.notify_one();
+        handle.join().expect("join");
+    }
+
+    #[test]
     fn an_unpaired_client_is_refused_at_the_handshake() {
         let server = Node::new("server-b");
         let stranger = Node::new("stranger-b");

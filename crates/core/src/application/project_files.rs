@@ -70,6 +70,9 @@ pub enum Consent {
 
 /// Reads `.igris/project.toml`, or `None` when the checkout has none.
 pub fn read(checkout: &Path) -> Result<Option<ProjectFiles>, String> {
+    if !real(checkout) {
+        return Ok(None);
+    }
     let path = checkout.join(DIR).join("project.toml");
     let Some(text) = read_file(&path) else {
         return Ok(None);
@@ -157,6 +160,11 @@ pub fn init(checkout: &Path, init: &Init) -> Result<Vec<String>, String> {
     if !is_plain_name(&init.id) {
         return Err(format!("id `{}` must be a plain name", init.id));
     }
+    if fs::symlink_metadata(checkout.join(DIR)).is_ok() && !real(checkout) {
+        return Err(format!(
+            "{DIR} is a link or a file: Igris writes only in a real {DIR} folder"
+        ));
+    }
     if let Some(node) = &init.node {
         check_node(node)?;
     }
@@ -217,6 +225,13 @@ pub fn check(checkout: &Path) -> Result<Vec<Problem>, String> {
         line: None,
         message,
     };
+    if fs::symlink_metadata(checkout.join(DIR)).is_ok() && !real(checkout) {
+        problems.push(problem(
+            DIR,
+            "a link or a file: Igris does not follow it, so nothing in it is used".to_owned(),
+        ));
+        return Ok(problems);
+    }
     for (path, file) in files(checkout) {
         let Ok(metadata) = fs::symlink_metadata(&file) else {
             continue;
@@ -262,8 +277,9 @@ pub fn check(checkout: &Path) -> Result<Vec<Problem>, String> {
     Ok(problems)
 }
 
-/// The project's deny and ask policies, with relative path patterns
-/// anchored at the checkout.
+/// The project's deny and ask policies, every path pattern anchored at the
+/// checkout. An invalid file is left out (`check` reports it) so the
+/// others still apply.
 pub fn policies(checkout: &Path) -> Result<Vec<Policy>, String> {
     let mut policies = Vec::new();
     for (path, file) in files(checkout) {
@@ -273,7 +289,9 @@ pub fn policies(checkout: &Path) -> Result<Vec<Policy>, String> {
         let Some(text) = regular(&file).then(|| read_file(&file)).flatten() else {
             continue;
         };
-        policies.push(policy(checkout, &text).map_err(|message| format!("{path}: {message}"))?);
+        if let Ok(compiled) = policy(checkout, &text) {
+            policies.push(compiled);
+        }
     }
     Ok(policies)
 }
@@ -284,12 +302,13 @@ fn policy(checkout: &Path, text: &str) -> Result<Policy, String> {
     let root = globset::escape(&normalize(&checkout.display().to_string()));
     for pattern in &mut rules.paths.deny {
         let clean = pattern.replace('\\', "/");
-        let anchored = clean.starts_with("**")
-            || clean.starts_with('/')
-            || clean.as_bytes().get(1) == Some(&b':');
-        if !anchored {
-            *pattern = format!("{root}/{}", clean.trim_start_matches("./"));
+        if clean.starts_with('/') || clean.as_bytes().get(1) == Some(&b':') {
+            return Err(format!(
+                "`{pattern}` is an absolute path: a project's policy covers only its repository, so write it relative to the root"
+            ));
         }
+        // `**/x` too stays inside the repository.
+        *pattern = format!("{root}/{}", clean.trim_start_matches("./"));
     }
     Policy::compile(&rules)
 }
@@ -337,7 +356,7 @@ pub fn listed(checkout: &Path) -> Vec<String> {
 /// The rules file of the project, when it is a regular file.
 pub fn rules_path(checkout: &Path) -> Option<String> {
     let path = format!("{DIR}/AGENTS.md");
-    regular(&checkout.join(&path)).then_some(path)
+    (real(checkout) && regular(&checkout.join(&path))).then_some(path)
 }
 
 /// The machine's answers about organization nodes, beside the registry.
@@ -427,6 +446,9 @@ fn load_nodes(nodes: &Path) -> Result<Nodes, String> {
 /// the checkout, file), without entering links.
 fn files(checkout: &Path) -> Vec<(String, PathBuf)> {
     let mut found = Vec::new();
+    if !real(checkout) {
+        return found;
+    }
     let mut stack = vec![(DIR.to_owned(), checkout.join(DIR))];
     while let Some((relative, dir)) = stack.pop() {
         let Ok(entries) = fs::read_dir(&dir) else {
@@ -446,6 +468,11 @@ fn files(checkout: &Path) -> Vec<(String, PathBuf)> {
     }
     found.sort();
     found
+}
+
+/// Whether the checkout's `.igris` is a real folder, not a link.
+fn real(checkout: &Path) -> bool {
+    fs::symlink_metadata(checkout.join(DIR)).is_ok_and(|metadata| metadata.is_dir())
 }
 
 fn regular(path: &Path) -> bool {
@@ -598,14 +625,72 @@ mod tests {
             decide(Action::Read("C:/elsewhere/data/prod/a.csv")),
             Decision::NoObjection
         );
-        assert!(matches!(
+        assert_eq!(
             decide(Action::Read("C:/elsewhere/cache.sqlite")),
-            Decision::Deny(_)
-        ));
+            Decision::NoObjection,
+            "a project's policy reached another project's files"
+        );
+        let nested = format!("{root}/sub/cache.sqlite");
+        assert!(matches!(decide(Action::Read(&nested)), Decision::Deny(_)));
         assert!(matches!(
             decide(Action::Command("terraform apply -auto-approve")),
             Decision::Ask(_)
         ));
+    }
+
+    #[test]
+    fn a_broken_or_absolute_policy_is_reported_and_the_others_still_apply() {
+        let dir = temp("policy-broken");
+        put(
+            &dir.0.join(".igris/policies/a.toml"),
+            "schema_version = 1\n[paths]\ndeny = [\"secret/**\"]\n",
+        );
+        put(
+            &dir.0.join(".igris/policies/b.toml"),
+            "schema_version = [\n",
+        );
+        put(
+            &dir.0.join(".igris/policies/c.toml"),
+            "schema_version = 1\n[paths]\ndeny = [\"C:/Users/me/**\"]\n",
+        );
+        let policies = policies(&dir.0).expect("policies");
+        assert_eq!(policies.len(), 1, "only the valid file applies");
+        let problems = check(&dir.0).expect("check");
+        for path in [".igris/policies/b.toml", ".igris/policies/c.toml"] {
+            assert!(
+                problems.iter().any(|problem| problem.path == path),
+                "{path}: {problems:#?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_linked_igris_folder_is_never_read() {
+        let dir = temp("linked");
+        let outside = temp("linked-outside");
+        put(&outside.0.join("AGENTS.md"), "Outside rules.");
+        put(
+            &outside.0.join("policies/p.toml"),
+            "schema_version = 1\n[commands]\ndeny = [\"rm*\"]\n",
+        );
+        #[cfg(unix)]
+        let linked = std::os::unix::fs::symlink(&outside.0, dir.0.join(DIR)).is_ok();
+        #[cfg(windows)]
+        let linked = std::os::windows::fs::symlink_dir(&outside.0, dir.0.join(DIR)).is_ok();
+        if !linked {
+            return; // this machine does not allow links
+        }
+        assert_eq!(rules_path(&dir.0), None);
+        assert!(policies(&dir.0).expect("policies").is_empty());
+        assert!(listed(&dir.0).is_empty());
+        assert!(
+            check(&dir.0)
+                .expect("check")
+                .iter()
+                .any(|problem| problem.path == DIR && problem.message.contains("link"))
+        );
+        assert!(init(&dir.0, &Init::default()).is_err());
+        assert!(!outside.0.join("project.toml").exists());
     }
 
     #[test]

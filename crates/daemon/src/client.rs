@@ -38,6 +38,9 @@ pub fn request_within(
     exchange(&mut stream, &address, method, path, token, body)
 }
 
+/// Maximum HTTP answer size, including headers.
+const ANSWER_LIMIT: usize = 8 * 1024 * 1024;
+
 /// Sends one HTTP/1.1 request on `stream` and reads the whole answer.
 pub(crate) fn exchange(
     stream: &mut (impl Read + Write),
@@ -61,7 +64,13 @@ pub(crate) fn exchange(
         .write_all(text.as_bytes())
         .map_err(|error| format!("cannot send the request: {error}"))?;
     let mut response = Vec::new();
-    if let Err(error) = stream.read_to_end(&mut response) {
+    let read = (&mut *stream)
+        .take((ANSWER_LIMIT + 1) as u64)
+        .read_to_end(&mut response);
+    if response.len() > ANSWER_LIMIT {
+        return Err("answer is too large (maximum 8 MiB)".to_owned());
+    }
+    if let Err(error) = read {
         // A peer may close TLS without notice once the answer is sent.
         if error.kind() != std::io::ErrorKind::UnexpectedEof || response.is_empty() {
             return Err(format!("cannot read the answer: {error}"));
@@ -99,4 +108,35 @@ fn dechunk(mut payload: &str) -> String {
         payload = rest[size..].trim_start_matches("\r\n");
     }
     body
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::TcpListener;
+    use std::thread;
+
+    #[test]
+    fn refuses_an_answer_larger_than_the_limit() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("listener");
+        let address = listener.local_addr().expect("address");
+        let peer = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept");
+            let mut request = [0; 1024];
+            let _ = stream.read(&mut request);
+            let body = vec![b'x'; 8 * 1024 * 1024 + 1];
+            write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n",
+                body.len()
+            )
+            .expect("header");
+            let _ = stream.write_all(&body);
+        });
+        let mut stream = TcpStream::connect(address).expect("connect");
+        let error = exchange(&mut stream, "localhost", "GET", "/", None, None)
+            .expect_err("oversized answer must fail");
+        assert!(error.contains("answer is too large"), "{error}");
+        peer.join().expect("peer");
+    }
 }

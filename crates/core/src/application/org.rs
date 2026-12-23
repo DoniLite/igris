@@ -18,6 +18,8 @@ use std::path::{Component, Path};
 const ITEM_LIMIT: usize = 16 * 1024;
 /// Bytes of one answer, all shares together.
 const ANSWER_LIMIT: usize = 64 * 1024;
+/// Shares served in one answer, at most.
+const SHARE_LIMIT: usize = 50;
 /// Join requests kept waiting at most.
 const REQUEST_LIMIT: usize = 100;
 
@@ -90,7 +92,7 @@ struct ShareFile {
 /// shares whose audience covers it, narrowed to `granted` unless empty.
 /// Included files must be typed rules, documents, or policies inside the
 /// workspace; secret-like files and links are left out; answers are
-/// bounded.
+/// bounded by `SHARE_LIMIT` shares and `ANSWER_LIMIT` bytes.
 pub fn serve(root: &Path, project: &str, granted: &[String]) -> Result<Vec<Served>, String> {
     let entries = space::scan(root)?.entries;
     let mut served = Vec::new();
@@ -99,6 +101,9 @@ pub fn serve(root: &Path, project: &str, granted: &[String]) -> Result<Vec<Serve
         .iter()
         .filter(|entry| entry.file_type == FileType::Share)
     {
+        if served.len() >= SHARE_LIMIT || budget == 0 {
+            break;
+        }
         let Some(text) = read_bounded(&root.join(&entry.path)) else {
             continue;
         };
@@ -117,6 +122,7 @@ pub fn serve(root: &Path, project: &str, granted: &[String]) -> Result<Vec<Serve
             documents: Vec::new(),
             policies: Vec::new(),
         };
+        let mut out_of_budget = false;
         for path in &share.include {
             let Some(kind) = entries
                 .iter()
@@ -151,6 +157,7 @@ pub fn serve(root: &Path, project: &str, granted: &[String]) -> Result<Vec<Serve
                 text.push_str("\n[cut by Igris]");
             }
             if text.len() > budget {
+                out_of_budget = true;
                 break;
             }
             budget -= text.len();
@@ -171,6 +178,9 @@ pub fn serve(root: &Path, project: &str, granted: &[String]) -> Result<Vec<Serve
             }
         }
         served.push(answer);
+        if out_of_budget {
+            break;
+        }
     }
     Ok(served)
 }
@@ -222,6 +232,16 @@ pub fn open(state: &Path, organization: &str) -> Result<(), String> {
     )
 }
 
+/// Serializes the read-change-write of the organization's state files in
+/// this process, so simultaneous joins cannot both spend one use.
+static STATE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn state_lock() -> std::sync::MutexGuard<'static, ()> {
+    STATE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 /// Keeps an invitation (its token only as a hash).
 pub fn invite(state: &Path, invitation: Invitation) -> Result<(), String> {
     if !is_plain_name(&invitation.organization)
@@ -238,6 +258,7 @@ pub fn invite(state: &Path, invitation: Invitation) -> Result<(), String> {
                 .to_owned(),
         );
     }
+    let _guard = state_lock();
     let path = state.join("invitations.toml");
     let mut kept: Invitations = load(&path)?;
     kept.invitations.retain(|known| known.id != invitation.id);
@@ -253,6 +274,7 @@ pub fn redeem(
     project: &str,
     now: &str,
 ) -> Result<Option<Invitation>, String> {
+    let _guard = state_lock();
     let path = state.join("invitations.toml");
     let mut kept: Invitations = load(&path)?;
     let hash = token_hash(token);
@@ -297,6 +319,7 @@ pub fn record_request(state: &Path, request: JoinRequest) -> Result<(), String> 
                 .to_owned(),
         );
     }
+    let _guard = state_lock();
     let path = state.join("requests.toml");
     let mut kept: Requests = load(&path)?;
     kept.requests.retain(|known| known.node != request.node);
@@ -314,6 +337,7 @@ pub fn requests(state: &Path) -> Result<Vec<JoinRequest>, String> {
 
 /// Removes and returns the request of `node`.
 pub fn take_request(state: &Path, node: &str) -> Result<JoinRequest, String> {
+    let _guard = state_lock();
     let path = state.join("requests.toml");
     let mut kept: Requests = load(&path)?;
     let index = kept
@@ -493,6 +517,48 @@ mod tests {
         assert!(!ops[0].cache, "caching is off unless the share allows it");
     }
 
+    #[test]
+    fn shares_are_capped_in_one_answer() {
+        let dir = temp("serve-cap");
+        let root = organization(&dir.0);
+        for i in 0..(SHARE_LIMIT + 10) {
+            put(
+                &root.join(format!("shares/s{i:02}.toml")),
+                &format!(
+                    "type = \"share\"\nschema = 1\nid = \"s{i:02}\"\naudience = \"contributors\"\nprojects = [\"billing\"]\ninclude = [\"AGENTS.md\"]\n"
+                ),
+            );
+        }
+        let served = serve(&root, "billing", &[]).expect("serve");
+        assert_eq!(served.len(), SHARE_LIMIT, "shares are capped");
+        assert_eq!(served[0].id, "engineering");
+        assert_eq!(served[SHARE_LIMIT - 1].id, "s48");
+    }
+
+    #[test]
+    fn serving_stops_when_the_text_budget_is_spent() {
+        let dir = temp("serve-budget");
+        let root = organization(&dir.0);
+        let header = "---\ntype: document\nschema: 1\nscope: organization:acme\n---\n";
+        let text = format!("{header}{}", "a".repeat(ITEM_LIMIT - header.len()));
+        assert_eq!(text.len(), ITEM_LIMIT);
+        put(&root.join("documents/big.md"), &text);
+        for i in 0..6 {
+            put(
+                &root.join(format!("shares/b{i:02}.toml")),
+                &format!(
+                    "type = \"share\"\nschema = 1\nid = \"b{i:02}\"\naudience = \"contributors\"\nprojects = [\"billing\"]\ninclude = [\"documents/big.md\"]\n"
+                ),
+            );
+        }
+        let served = serve(&root, "billing", &[]).expect("serve");
+        assert_eq!(
+            served.len(),
+            ANSWER_LIMIT / ITEM_LIMIT,
+            "no shares once the 64 KiB budget is spent"
+        );
+    }
+
     fn invitation(token: &str, uses: u32, expires: Option<&str>) -> Invitation {
         Invitation {
             id: "i1".to_owned(),
@@ -534,6 +600,35 @@ mod tests {
             redeem(&state, "late", "billing", now).expect("expired"),
             None
         );
+    }
+
+    #[test]
+    fn a_one_use_invitation_admits_one_of_many_simultaneous_joins() {
+        let dir = temp("invite-race");
+        let state = dir.0.join("organization");
+        for _ in 0..5 {
+            invite(&state, invitation("race", 1, None)).expect("invite");
+            let start = std::sync::Arc::new(std::sync::Barrier::new(8));
+            let joins: Vec<_> = (0..8)
+                .map(|_| {
+                    let state = state.clone();
+                    let start = start.clone();
+                    std::thread::spawn(move || {
+                        start.wait();
+                        redeem(&state, "race", "billing", "2026-12-23T12:00:00Z")
+                            .ok()
+                            .flatten()
+                            .is_some()
+                    })
+                })
+                .collect();
+            let admitted = joins
+                .into_iter()
+                .map(|join| join.join().expect("thread"))
+                .filter(|admitted| *admitted)
+                .count();
+            assert_eq!(admitted, 1);
+        }
     }
 
     #[test]

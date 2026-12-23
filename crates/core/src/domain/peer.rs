@@ -98,7 +98,7 @@ fn parse_utc(text: &str) -> Option<u64> {
     let (year, month, day) = (number(0..4)?, number(5..7)?, number(8..10)?);
     let (hour, minute, second) = (number(11..13)?, number(14..16)?, number(17..19)?);
     if !(1..=12).contains(&month)
-        || !(1..=31).contains(&day)
+        || !(1..=days_in_month(year, month)).contains(&day)
         || hour > 23
         || minute > 59
         || second > 59
@@ -114,6 +114,17 @@ fn parse_utc(text: &str) -> Option<u64> {
     let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
     let days = era * 146_097 + day_of_era - 719_468;
     u64::try_from(days * 86_400 + hour * 3600 + minute * 60 + second).ok()
+}
+
+/// Days in `month` of `year`: leap years are divisible by 4, except
+/// centuries not divisible by 400.
+fn days_in_month(year: i64, month: i64) -> i64 {
+    match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if year % 4 == 0 && (year % 100 != 0 || year % 400 == 0) => 29,
+        _ => 28,
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
@@ -207,6 +218,25 @@ impl Peer {
         shares.sort();
         shares.dedup();
         Some(shares)
+    }
+
+    /// Until when the shares of `project` are granted at `now`: the latest
+    /// end of the grants giving them, `None` when one has no end or none
+    /// gives them.
+    pub fn shares_until(&self, organization: &str, project: &str, now: &str) -> Option<String> {
+        let mut until: Option<String> = None;
+        for grant in self.grants.iter().filter(|grant| {
+            grant.organization == organization
+                && grant.covers(project)
+                && grant.capabilities.contains(&Capability::Shares)
+                && grant.active(now)
+        }) {
+            let end = grant.expires.clone()?;
+            if until.as_ref().is_none_or(|known| end > *known) {
+                until = Some(end);
+            }
+        }
+        until
     }
 
     /// The organizations this peer may use `capability` for at `now`.
@@ -363,6 +393,25 @@ mod tests {
         assert_eq!(expiry_seconds("1970-01-01T00:00:00Z", 5), Ok(0));
         for bad in ["", "0d", "7w", "d", "2025-13-01T00:00:00Z", "tomorrow"] {
             assert!(expiry_seconds(bad, now).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn calendar_dates_are_checked() {
+        assert_eq!(expiry_seconds("2028-02-29T00:00:00Z", 0), Ok(1_835_395_200));
+        assert_eq!(expiry_seconds("2000-02-29T00:00:00Z", 0), Ok(951_782_400));
+        assert_eq!(expiry_seconds("2026-04-30T00:00:00Z", 0), Ok(1_777_507_200));
+        for bad in [
+            "2027-02-29T00:00:00Z",
+            "2100-02-29T00:00:00Z",
+            "2026-04-31T00:00:00Z",
+            "2027-02-31T00:00:00Z",
+            "2026-06-31T00:00:00Z",
+            "2026-09-31T00:00:00Z",
+            "2026-11-31T00:00:00Z",
+            "2026-01-00T00:00:00Z",
+        ] {
+            assert!(expiry_seconds(bad, 0).is_err(), "{bad}");
         }
     }
 

@@ -163,13 +163,12 @@ pub fn add(root: &Path, file: &Path, request: &Request, machine: &str) -> Result
         (None, None) => {
             let path = format!("{FOLDER}/{name}");
             let target = root.join(&path);
-            if target.exists() && fs::read(&target).ok() != fs::read(file).ok() {
+            writable(root, &path)?;
+            if target.exists() && digest(&target)?.0 != digest(file)?.0 {
                 return Err(format!(
                     "{path} already holds another file; rename yours first"
                 ));
             }
-            fs::create_dir_all(root.join(FOLDER))
-                .map_err(|error| format!("cannot create {FOLDER}: {error}"))?;
             fs::copy(file, &target).map_err(|error| format!("cannot copy {name}: {error}"))?;
             return finish(
                 root,
@@ -191,10 +190,31 @@ pub fn add(root: &Path, file: &Path, request: &Request, machine: &str) -> Result
             entry.path
         ));
     }
-    fs::create_dir_all(root.join(FOLDER))
-        .map_err(|error| format!("cannot create {FOLDER}: {error}"))?;
+    writable(root, &path)?;
     fs::write(root.join(&path), text).map_err(|error| format!("cannot write {path}: {error}"))?;
     finish(root, machine, class, path, reason)
+}
+
+/// Makes sure `assets/` is a real folder and `path` in it is no link, so a
+/// write never lands outside the workspace.
+fn writable(root: &Path, path: &str) -> Result<(), String> {
+    let folder = root.join(FOLDER);
+    match fs::symlink_metadata(&folder) {
+        Ok(metadata) if !metadata.is_dir() => {
+            return Err(format!(
+                "{FOLDER} is a link or a file: Igris writes only in a real folder"
+            ));
+        }
+        Ok(_) => {}
+        Err(_) => fs::create_dir_all(&folder)
+            .map_err(|error| format!("cannot create {FOLDER}: {error}"))?,
+    }
+    if fs::symlink_metadata(root.join(path)).is_ok_and(|metadata| !metadata.is_file()) {
+        return Err(format!(
+            "{path} is a link or a folder: Igris does not write through it"
+        ));
+    }
+    Ok(())
 }
 
 /// Refreshes the catalog and commits the new file with it.
@@ -284,17 +304,22 @@ pub fn resolve(root: &Path, cache: &Path, id: &str) -> Result<Resolved, String> 
     let expected = text_of("sha256").map(str::to_owned);
     let dir = cache.join(id);
     let target = dir.join(&output);
-    if target.is_file() {
-        let right = match &expected {
-            Some(expected) => &digest(&target)?.0 == expected,
-            None => true,
-        };
-        if right {
-            return Ok(Resolved::Cached {
-                path: target,
-                ran: false,
-            });
-        }
+    let linked = |path: &Path| fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink());
+    if linked(cache) || linked(&dir) || linked(&target) {
+        return Err(format!(
+            "recipe `{id}`: a link in {}; Igris neither follows nor reuses it",
+            dir.display()
+        ));
+    }
+    // Without a recorded hash nothing can tell a stale copy: run again.
+    if let Some(expected) = &expected
+        && regular_file(&target)
+        && &digest(&target)?.0 == expected
+    {
+        return Ok(Resolved::Cached {
+            path: target,
+            ran: false,
+        });
     }
     fs::create_dir_all(&dir)
         .map_err(|error| format!("cannot create {}: {error}", dir.display()))?;
@@ -315,8 +340,10 @@ pub fn resolve(root: &Path, cache: &Path, id: &str) -> Result<Resolved, String> 
             command.join(" ")
         ));
     }
-    if !target.is_file() {
-        return Err(format!("recipe `{id}` ran but did not produce {output}"));
+    if !regular_file(&target) {
+        return Err(format!(
+            "recipe `{id}` ran but did not produce {output} as a plain file"
+        ));
     }
     if let Some(expected) = expected {
         let (actual, _) = digest(&target)?;
@@ -431,6 +458,11 @@ fn digest(path: &Path) -> Result<(String, u64), String> {
         .map(|byte| format!("{byte:02x}"))
         .collect();
     Ok((hex, size))
+}
+
+/// A file, not a link to one.
+fn regular_file(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_file())
 }
 
 #[cfg(test)]
@@ -623,6 +655,54 @@ mod tests {
         fs::remove_dir_all(&s.cache).expect("clear");
         let mismatch = resolve(&s.root, &s.cache, "model").unwrap_err();
         assert!(mismatch.contains("sha256"), "{mismatch}");
+    }
+
+    #[test]
+    fn a_linked_destination_is_never_written_through() {
+        let s = setup("linked");
+        let outside = s.dir.join("outside.md");
+        fs::write(&outside, "keep me").expect("outside");
+        fs::create_dir_all(s.root.join("assets")).expect("assets");
+        #[cfg(unix)]
+        let linked =
+            std::os::unix::fs::symlink(&outside, s.root.join("assets/coolify.reference.toml"))
+                .is_ok();
+        #[cfg(windows)]
+        let linked = std::os::windows::fs::symlink_file(
+            &outside,
+            s.root.join("assets/coolify.reference.toml"),
+        )
+        .is_ok();
+        if !linked {
+            return; // this machine does not allow links
+        }
+        let env = s.dir.join(".env");
+        fs::write(&env, "TOKEN=x").expect("env");
+        let request = Request {
+            id: Some("coolify".to_owned()),
+            location: Some("env:COOLIFY_TOKEN".to_owned()),
+            ..Request::default()
+        };
+        assert!(add(&s.root, &env, &request, "a").is_err());
+        assert_eq!(fs::read_to_string(&outside).expect("outside"), "keep me");
+    }
+
+    #[test]
+    fn a_recipe_without_a_hash_runs_each_time() {
+        let s = setup("unhashed");
+        fs::create_dir_all(s.root.join("assets")).expect("assets");
+        fs::write(
+            s.root.join("assets/conf.recipe.toml"),
+            "type = \"recipe\"\nschema = 1\nid = \"conf\"\noutput = \"conf.txt\"\ncommand = [\"git\", \"config\", \"-f\", \"conf.txt\", \"a.b\", \"1\"]\n",
+        )
+        .expect("recipe");
+        for _ in 0..2 {
+            let resolved = resolve(&s.root, &s.cache, "conf").expect("resolve");
+            assert!(
+                matches!(resolved, Resolved::Cached { ran: true, .. }),
+                "a copy nothing can check was reused: {resolved:?}"
+            );
+        }
     }
 
     #[test]

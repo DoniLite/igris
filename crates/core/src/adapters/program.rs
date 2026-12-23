@@ -59,17 +59,37 @@ pub fn find_trusted_in(
             .iter()
             .any(|project| candidate.starts_with(project))
     };
+    // Links and `..` resolved, so neither leads back into a project.
+    let real_projects: Vec<PathBuf> = projects
+        .iter()
+        .filter_map(|project| std::fs::canonicalize(project).ok())
+        .collect();
+    let outside = |found: PathBuf| {
+        let real = std::fs::canonicalize(&found).ok()?;
+        (!real_projects
+            .iter()
+            .any(|project| real.starts_with(project)))
+        .then_some(found)
+    };
     if program.contains('/') || program.contains('\\') {
         let candidate = PathBuf::from(program);
         return (candidate.is_absolute() && !inside_project(&candidate))
             .then(|| find_in(program, path, extensions))
-            .flatten();
+            .flatten()
+            .and_then(outside);
     }
     let trusted: Vec<PathBuf> = std::env::split_paths(path)
         .filter(|dir| dir.is_absolute() && !inside_project(dir))
+        .filter(|dir| {
+            std::fs::canonicalize(dir).is_ok_and(|real| {
+                !real_projects
+                    .iter()
+                    .any(|project| real.starts_with(project))
+            })
+        })
         .collect();
     let trusted = std::env::join_paths(trusted).ok()?;
-    find_in(program, &trusted, extensions)
+    find_in(program, &trusted, extensions).and_then(outside)
 }
 
 #[cfg(test)]
@@ -115,6 +135,26 @@ mod tests {
             None,
             "a relative program"
         );
+        let sneaky = format!("{}/tools/../project/bin/helper", dir.display());
+        assert_eq!(
+            find_trusted_in(&sneaky, &path, "", &projects),
+            None,
+            "a path that climbs back into a project"
+        );
+        #[cfg(unix)]
+        let linked =
+            std::os::unix::fs::symlink(dir.join("project/bin"), dir.join("linked")).is_ok();
+        #[cfg(windows)]
+        let linked =
+            std::os::windows::fs::symlink_dir(dir.join("project/bin"), dir.join("linked")).is_ok();
+        if linked {
+            let path = std::env::join_paths([dir.join("linked")]).expect("path");
+            assert_eq!(
+                find_trusted_in("helper", &path, "", &projects),
+                None,
+                "a PATH folder linked into a project"
+            );
+        }
         let _ = fs::remove_dir_all(&dir);
     }
 

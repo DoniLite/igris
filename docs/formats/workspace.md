@@ -114,7 +114,7 @@ A repository can carry its own Igris files, read from the checkout so they follo
 .igris/
   project.toml        type = "project", schema = 1, id; optional organization, [organization_node], [context] shares
   AGENTS.md           rules for agents, shown with the project's instruction files, first and verbatim
-  policies/*.toml     deny and ask rules (the policy format); paths without a leading `**/` or `/` are relative to the repository root
+  policies/*.toml     deny and ask rules (the policy format); every path pattern is relative to the repository root, `**/x` included; an absolute pattern makes the file invalid
   documents/*.md      listed in the context package with their title
   references/*.toml   typed references (see sharing classes)
 ```
@@ -135,7 +135,8 @@ shares = ["engineering"]
 ```
 
 - `igris project init [DIR] [--share]` writes `project.toml` (and with `--share` the `AGENTS.md`, `documents/`, and `policies/` skeleton) without overwriting anything; `igris project check [DIR]` reports each problem with its file (invalid project file, policy, or reference; a secret-like file or content; a link, never followed) and fails when there is one, for CI.
-- The project's policies add to the context policy for actions in that project; the strictest decision wins.
+- The project's policies add to the context policy for actions in that project; the strictest decision wins. An invalid policy file is left out and reported by `igris project check`; the others still apply.
+- A `.igris` that is a link (or a file) is never read or written; `igris project check` reports it. `.igris/AGENTS.md` content that looks like a secret is left out of the context package.
 - **First contact**: when a checkout names an organization node this machine has not met, `igris project check` and `igris space start` show the organization, node, address, fingerprint, and the shares asked for, and ask once in a terminal. The answer is kept per node in `nodes.toml` beside the registry; a node whose address or fingerprint changed is asked about again. Without a terminal nothing is contacted, and `igris project node accept|refuse [DIR]` decides. A refused node is never contacted.
 
 ## Shares
@@ -155,4 +156,4 @@ cache = true                       # contributors may keep a copy on their machi
 - Only `audience = "contributors"` is served for now; members, roles, and named people come later.
 - `include` names typed rules, documents, and policies of the workspace; other files, secret-like files or content, links, and paths outside the workspace are left out. Each file is cut at 16 KB and an answer at 64 KB.
 - A contributor receives a share only with a `shares` grant of the organization's node for the project (`igris org invite`, `igris org approve`), narrowed to named shares or covering every share of the project.
-- Without `cache = true`, nothing is kept on the contributor's machine. Shared policies are shown in the package; Igris does not enforce them yet.
+- Without `cache = true`, nothing is kept on the contributor's machine. A cache keeps the end of the grant it came with and is dropped once it has passed. One answer carries at most 50 shares. Shared policies are shown in the package; Igris does not enforce them yet.

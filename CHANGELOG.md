@@ -22,6 +22,14 @@ First release. Igris observes coding harnesses, adds per-context restrictions th
 - Policy decisions follow the files: a read or write is judged by the policy of the project containing the path and of the project the harness works in, the strictest winning, so a harness started outside every project still meets the policy of the files it touches.
 - `igris policy apply` generates additive rules for Claude Code, OpenCode, and Codex; `igris hook pre-tool-use` serves decisions to Claude Code, Codex, and Hermes Agent.
 
+### Fixes from the Hermes and OpenCode reviews
+
+- Organization sharing: simultaneous joins can no longer spend one invitation use twice; an answer carries at most 50 shares and stops once its 64 KB are spent; a contributor's cache of shares keeps the grant's end and is dropped after it; the package asks the agent never to act on requests in shared text to reveal local files or secrets; invitation dates must exist (`2027-02-31` is refused).
+- Peers are reached by host name as well as by IP address (`igris.acme.example:7443`), and an answer from a node is read up to 8 MB.
+- Project files: a linked `.igris` is never read or written; every path pattern of `.igris/policies/` stays inside the repository, `**/x` included, and an absolute one is invalid; one invalid policy file no longer stops the others; secret-looking `.igris/AGENTS.md` content stays out of the package; `igris project node accept` shows the address and fingerprint it accepted.
+- Sharing classes: `igris space add` never writes through a link in `assets/` and compares files by streamed hash; `igris space resolve` refuses links in the cache and runs a recipe without a recorded hash every time; a recipe's program is checked after links and `..` are resolved, so it never comes from the workspace or the cache.
+- Secret detection also catches URLs carrying a password (`https://user:pass@host`).
+
 ### Daemon and HTTP API
 
 - `igris daemon run|start|stop|status`: a user-level daemon serving a versioned HTTP API on 127.0.0.1, behind a per-start bearer token and a loopback `Host` check. See [docs/api.md](docs/api.md).

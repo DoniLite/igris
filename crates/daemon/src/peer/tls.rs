@@ -11,7 +11,7 @@ use rustls::crypto::{CryptoProvider, WebPkiSupportedAlgorithms, verify_tls13_sig
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 use rustls::server::danger::{ClientCertVerified, ClientCertVerifier};
 use rustls::{DigitallySignedStruct, DistinguishedName, SignatureScheme};
-use std::net::TcpStream;
+use std::net::{TcpStream, ToSocketAddrs};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -220,14 +220,33 @@ fn exchange(
         .to_owned();
     let connection = rustls::ClientConnection::new(config, name)
         .map_err(|error| format!("TLS setup failed: {error}"))?;
-    let address = peer.address.parse::<std::net::SocketAddr>().map_err(|_| {
+    let addresses = peer.address.to_socket_addrs().map_err(|_| {
         format!(
             "peer {} address `{}` is not host:port",
             peer.id, peer.address
         )
     })?;
-    let tcp = TcpStream::connect_timeout(&address, connect)
-        .map_err(|error| format!("cannot reach peer {} at {}: {error}", peer.id, peer.address))?;
+    let mut tcp = None;
+    let mut connect_error = None;
+    for address in addresses {
+        match TcpStream::connect_timeout(&address, connect) {
+            Ok(stream) => {
+                tcp = Some(stream);
+                break;
+            }
+            Err(error) => connect_error = Some(error),
+        }
+    }
+    let tcp = tcp.ok_or_else(|| {
+        format!(
+            "cannot reach peer {} at {}: {}",
+            peer.id,
+            peer.address,
+            connect_error
+                .map(|error| error.to_string())
+                .unwrap_or_else(|| "no addresses found".to_owned())
+        )
+    })?;
     let timeout = Some(io);
     tcp.set_read_timeout(timeout)
         .map_err(|error| error.to_string())?;

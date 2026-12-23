@@ -195,8 +195,23 @@ pub fn session_id(timestamp: &str, harness: &str, random: u16) -> String {
 }
 
 /// Returns true for text that looks like a credential.
+/// Whether `word` is a URL carrying a password: `scheme://user:pass@host`.
+fn url_with_password(word: &str) -> bool {
+    let Some((_, rest)) = word.split_once("://") else {
+        return false;
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    authority
+        .rsplit_once('@')
+        .and_then(|(user, _)| user.split_once(':'))
+        .is_some_and(|(_, password)| !password.is_empty())
+}
+
 pub fn looks_like_secret(text: &str) -> bool {
     if text.contains("-----BEGIN") && text.contains("PRIVATE KEY") {
+        return true;
+    }
+    if text.split_whitespace().any(url_with_password) {
         return true;
     }
     text.split(|character: char| {
@@ -417,6 +432,13 @@ mod tests {
         assert!(looks_like_secret("xoxb-123456789012-abcdefghij"));
         assert!(!looks_like_secret("ask the user before pushing"));
         assert!(!looks_like_secret("risk: skip tests"));
+        assert!(looks_like_secret(
+            "pull https://deploy:hunter22@git.acme.example/app.git"
+        ));
+        assert!(!looks_like_secret(
+            "clone git@github.com:me/app.git or https://me@host/app"
+        ));
+        assert!(!looks_like_secret("see https://example.com/a:b@c"));
     }
 
     #[test]

@@ -143,8 +143,10 @@ async fn shares(
             })?;
         let served = org::serve(&root, project, &granted)
             .map_err(|message| error(StatusCode::INTERNAL_SERVER_ERROR, &message))?;
+        // The contributor drops its cache when the grant ends.
+        let until = peer.shares_until(&organization, project, &clock::now());
         Ok::<_, Response>(
-            Json(json!({ "organization": organization, "project": project, "shares": served }))
+            Json(json!({ "organization": organization, "project": project, "shares": served, "until": until }))
                 .into_response(),
         )
     })
@@ -242,17 +244,17 @@ pub fn organization_shares(
     };
     match super::request_within(&identity, &peer, "GET", &path, SHARES_TIMEOUT) {
         Ok((200, body)) => {
-            let shares: Vec<org::Served> = serde_json::from_str::<serde_json::Value>(&body)
-                .ok()
-                .and_then(|value| serde_json::from_value(value["shares"].clone()).ok())
-                .unwrap_or_default();
+            let answer: serde_json::Value = serde_json::from_str(&body).unwrap_or_default();
+            let shares: Vec<org::Served> =
+                serde_json::from_value(answer["shares"].clone()).unwrap_or_default();
             let cacheable: Vec<&org::Served> = shares.iter().filter(|share| share.cache).collect();
             if cacheable.is_empty() {
                 let _ = std::fs::remove_file(&cache);
             } else if let Some(dir) = cache.parent()
                 && std::fs::create_dir_all(dir).is_ok()
             {
-                let saved = json!({ "time": clock::now(), "shares": cacheable });
+                let saved =
+                    json!({ "time": clock::now(), "until": answer["until"], "shares": cacheable });
                 let _ = std::fs::write(&cache, saved.to_string());
             }
             let items = items(&shares);
@@ -297,7 +299,15 @@ fn cached(
     let saved: Option<serde_json::Value> = std::fs::read_to_string(cache)
         .ok()
         .and_then(|text| serde_json::from_str(&text).ok());
-    let (time, shares) = match saved {
+    // A cache never outlives the grant it came with.
+    let ended = saved
+        .as_ref()
+        .and_then(|saved| saved["until"].as_str())
+        .is_some_and(|until| until <= clock::now().as_str());
+    if ended {
+        let _ = std::fs::remove_file(cache);
+    }
+    let (time, shares) = match saved.filter(|_| !ended) {
         Some(saved) => (
             saved["time"].as_str().unwrap_or("?").to_owned(),
             serde_json::from_value::<Vec<org::Served>>(saved["shares"].clone()).unwrap_or_default(),
@@ -624,5 +634,24 @@ mod tests {
                 .is_some_and(|note| note.contains("cache")),
             "{offline:?}"
         );
+
+        // A cache outliving the grant it came with is never used.
+        let folder = registry
+            .parent()
+            .expect("dir")
+            .join("cache/organizations/acme");
+        let cache = std::fs::read_dir(&folder)
+            .expect("cache folder")
+            .flatten()
+            .next()
+            .expect("cache file")
+            .path();
+        let mut saved: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&cache).expect("cache")).expect("json");
+        saved["until"] = serde_json::json!("2020-01-01T00:00:00Z");
+        std::fs::write(&cache, saved.to_string()).expect("age");
+        let ended = super::organization_shares(&registry, &checkout).expect("named");
+        assert!(ended.items.is_empty(), "{ended:?}");
+        assert!(!cache.exists(), "the stale cache stays");
     }
 }

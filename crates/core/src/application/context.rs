@@ -73,10 +73,20 @@ pub fn resolve(inputs: &Inputs<'_>) -> Result<ContextPackage, String> {
     files.extend(project_files::rules_path(root));
     let instructions: Vec<Instruction> = files
         .into_iter()
-        .map(|path| Instruction {
-            text: read_bounded(&root.join(&path)).unwrap_or_default(),
-            label: "project".to_owned(),
-            path,
+        .map(|path| {
+            let mut text = read_bounded(&root.join(&path)).unwrap_or_default();
+            // Harnesses never read `.igris/` themselves: Igris would be the
+            // one sending a secret there to the model.
+            if path.starts_with(".igris/") && crate::domain::session::looks_like_secret(&text) {
+                text =
+                    "(left out: it looks like it holds a secret; `igris project check` shows it)"
+                        .to_owned();
+            }
+            Instruction {
+                text,
+                label: "project".to_owned(),
+                path,
+            }
         })
         .collect();
     let (workspace_rules, documents, ideas_waiting) = match inputs.space {
@@ -541,6 +551,12 @@ mod tests {
             !text.contains("A ledger is"),
             "documents are listed, not copied: {text}"
         );
+
+        let token = format!("ghp_{}", "a1".repeat(18));
+        put(".igris/AGENTS.md", &format!("Deploy with {token}\n"));
+        let text = fx.resolve(&fx.checkout, None);
+        assert!(!text.contains(&token), "{text}");
+        assert!(text.contains("looks like it holds a secret"), "{text}");
     }
 
     #[test]
