@@ -82,7 +82,7 @@ Claude Code (`hooks` in a settings file; `additionalContext` is capped at 10,000
 }
 ```
 
-Codex (`hooks.json` or inline `[hooks]` config). Codex limits added context with `additionalContextLimit`, 2,500 tokens by default; the hook keeps the package to 8 KB, which fits:
+Codex (`hooks.json` or inline `[hooks]` config). Above `additionalContextLimit` (about 2,500 tokens by default, per handler), Codex saves the added context to a file and sends the model a head-and-tail preview instead; the hook keeps the package to 8 KB so it arrives whole:
 
 ```toml
 [[hooks.SessionStart]]
@@ -201,7 +201,7 @@ hooks:
 
 Hermes runs a hook command only after the person approves it once in an interactive session (or with its own `hooks_auto_accept` setting); a run without a terminal, such as an Igris task, skips a hook not yet approved, and `fail_closed` does not apply to a hook that never ran. Start `hermes` once by hand after adding the entries. Hermes's `execute_code` tool runs Python that Igris cannot judge: Igris gives it no objection. Checked against Hermes Agent 1.0.8's source.
 
-Codex reads `PreToolUse` hooks from `hooks.json` or `[hooks]` in `config.toml`; its errors fail open. Check the handler fields against the current Codex hooks documentation before registering, since the field details above were not verified verbatim.
+Codex reads hooks from `hooks.json` or `[hooks]` in `config.toml`, and runs a new or changed hook only after the person trusts it with `/hooks`. Igris registers `PreToolUse`, `SessionStart`, `SubagentStart`, `SubagentStop`, and `SessionEnd` (3 seconds, the most Codex allows; it ends the session's focus). Codex does not support an `ask` decision yet (it marks the hook failed and lets the tool run), so Igris answers deny where its policy says ask; a hook error, timeout, or malformed answer can let the tool run, so only Codex's own rules and sandbox are hard limits. Checked against codex-cli 0.180.0-alpha.5 and the Codex hooks documentation on 2026-12-23.
 
 ## Control capability matrix
 

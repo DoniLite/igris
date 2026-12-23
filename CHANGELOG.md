@@ -14,6 +14,7 @@ First release. Igris observes coding harnesses, adds per-context restrictions th
 
 ### Control
 
+- Codex, checked against codex-cli 0.180.0-alpha.5: setup registers a `SessionEnd` hook (3 seconds, Codex's maximum) so a session's focus ends with it, as the docs said; the docs now describe `additionalContextLimit` as the size above which Codex sends a preview, and say that an `ask` decision is answered as deny and a failing hook lets the tool run.
 - OpenCode, checked against 2.6.6: the MCP server entry sets `codemode: false`, as documented, so Igris's tools are called directly; the docs say which permissions Igris does not write (`list`, `external_directory`) and that unattended `opencode run` needs `--auto`, set by the owner if they accept it.
 - Hermes Agent, checked against its 1.0.8 source: Igris finds its home in `%LOCALAPPDATA%\hermes` on Windows, the printed hook fails closed with a 10-second timeout, session start and end hooks are part of the snippet and `on_session_end` ends a session's focus, task runs read Hermes's answer from its `text` field, and the docs say that Hermes must approve each hook once in an interactive session.
 

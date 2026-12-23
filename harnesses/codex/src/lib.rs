@@ -134,7 +134,7 @@ fn starlark_string(text: &str) -> String {
     format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\""))
 }
 
-/// User-level setup: the Igris pre-tool, session-start, and subagent hooks in `hooks.json`, and the MCP server in `config.toml`.
+/// User-level setup: the Igris pre-tool, session-start, subagent, and session-end hooks in `hooks.json`, and the MCP server in `config.toml`.
 pub fn setup(exe: &str, home: &Path) -> Setup {
     let hook = |matcher: &str, event: &str, message: &str| {
         json!({
@@ -147,12 +147,13 @@ pub fn setup(exe: &str, home: &Path) -> Setup {
             }]
         })
     };
-    let observe = || {
+    // Codex gives SessionEnd hooks 3 seconds at most.
+    let observe = |timeout: u64| {
         json!({
             "hooks": [{
                 "type": "command",
                 "command": command_line(exe, &["hook", "observe", "--harness", "codex"]),
-                "timeout": 10
+                "timeout": timeout
             }]
         })
     };
@@ -181,11 +182,15 @@ pub fn setup(exe: &str, home: &Path) -> Setup {
                     },
                     ManagedList {
                         path: vec!["hooks", "SubagentStart"],
-                        entries: vec![observe()],
+                        entries: vec![observe(10)],
                     },
                     ManagedList {
                         path: vec!["hooks", "SubagentStop"],
-                        entries: vec![observe()],
+                        entries: vec![observe(10)],
+                    },
+                    ManagedList {
+                        path: vec!["hooks", "SessionEnd"],
+                        entries: vec![observe(3)],
                     },
                 ],
                 keys: Vec::new(),
@@ -372,6 +377,19 @@ mod setup_tests {
                 "C:/bin/igris.exe hook observe --harness codex"
             );
         }
+        // Codex allows SessionEnd hooks 3 seconds at most, with no matcher.
+        let end = &file
+            .lists
+            .iter()
+            .find(|list| list.path == ["hooks", "SessionEnd"])
+            .expect("session end")
+            .entries[0];
+        assert!(end.get("matcher").is_none(), "{end}");
+        assert_eq!(
+            end["hooks"][0]["command"],
+            "C:/bin/igris.exe hook observe --harness codex"
+        );
+        assert_eq!(end["hooks"][0]["timeout"], 3);
         assert!(setup.notes.iter().any(|note| note.contains("/hooks")));
         assert!(setup.manual.is_empty());
         let config = &setup.files[1];
