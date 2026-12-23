@@ -27,6 +27,11 @@ When `[node] listen` is set, the daemon also serves `/peer/v1` on that address t
 - `GET /peer/v1/tasks?organization=`, `GET /peer/v1/tasks/{id}?organization=`: tasks of the organizations the caller holds `tasks` for.
 - `DELETE /peer/v1/tasks/{id}?organization=&by=`: needs `control` as well (`403` without it). A protected task stays pending; no peer can confirm.
 - `GET /peer/v1/projects/{id}/sessions`, `GET /peer/v1/projects/{id}/sessions/{session}`: the project's five latest session records, or one record. Needs the `context` grant for the project's organization.
+- `GET /peer/v1/projects/{id}/files?path=&glob=&limit=`: `{"files": [path], "truncated"}`, files under `path` (the whole checkout by default) whose name, or path when the glob holds `/`, matches `glob`; at most 200.
+- `GET /peer/v1/projects/{id}/search?query=&regex=&glob=&limit=`: `{"hits": [{"path", "line", "text"}], "truncated"}`, matching lines in path order (a literal unless `regex=true`, smart case), at most 200 and 64 KB; binary files are skipped, files are streamed whatever their size.
+- `GET /peer/v1/projects/{id}/file?path=&offset=&lines=`: `{"path", "offset", "lines", "text", "more"}`, at most 500 lines and 128 KB from line `offset`.
+- The workspace endpoints need the `workspace` grant. Paths stay in the project (`400` otherwise), symbolic links are not followed, and secret-like files and the context policy's denied paths are neither listed, found, nor read.
+- Every project endpoint takes `organization`, the requester's scope: another organization's project answers `404`. A grant with `projects` covers only those projects.
 
 Without the grant an endpoint needs for an organization, its projects, sessions, and tasks answer `404`: a peer learns nothing of what it may not use. Bodies are limited to 256 KB, each peer to 120 requests a minute (`429` beyond), and a connection to two minutes.
 
@@ -61,6 +66,10 @@ The project's session records, most recently updated first: `{"sessions": [recor
 One record, or `404`.
 
 With `node=<peer id>`, both session endpoints are relayed to that peer's API; the records are the peer's, each marked with `"node"`.
+
+### `GET /v1/projects/{id}/files`, `/search`, `/file`
+
+Relayed to the peer named by `node` (required, `400` without it: a local checkout is read with the harness's own tools), with the query of the peer endpoints below and `organization`. The answer is the peer's, marked with `"node"`.
 
 ### `POST /v1/decide`
 

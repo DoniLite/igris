@@ -2,7 +2,7 @@
 
 Igris is a local control plane for AI coding harnesses. It is designed to give harnesses a shared, extensible way to discover project context and use local capabilities while leaving model conversations under the harness's control.
 
-The current prototype provides a Rust CLI, a read-only MCP server for workspace file discovery/search/bounded reads, and isolated source-evolution commands that export shared patch sets and build candidates. The larger architecture—including persistent code indexes, shared memory, official installation, and candidate activation—is under active development.
+The current prototype provides a Rust CLI, an MCP server for project context, living session records, memory search, and tasks across harnesses and nodes, a user-level daemon, and isolated source-evolution commands that export shared patch sets and build candidates. The larger architecture—including persistent code indexes, shared memory, official installation, and candidate activation—is under active development.
 
 ## Build
 
@@ -66,6 +66,8 @@ The MCP tools are:
 - `igris_session_read`: read a record of the current project by id, to resume another session's work; with `node`, a record a peer shares.
 - `igris_memory_search`: search session records and documents of the current project's organization and the `shared` scope, never another organization's.
 - `igris_task_spawn`, `igris_task_list`, `igris_task_read`, `igris_task_cancel`: start another harness on a task of the current project's organization, follow it, stop it. Listed only when the server can reach the daemon; never another organization's tasks.
+- `igris_node_list`: the peer nodes and what they let this node do.
+- `igris_workspace_files`, `igris_workspace_search`, `igris_file_read`: list, search, and read a project checkout on a peer node, with its `workspace` grant. `node` is required: a checkout on this machine is read with the harness's own tools.
 
 Records live in the memory folder (`[memory] path` in the registry, `memory/` next to the registry by default), under `sessions/<organization>/<project>/<id>/`. They hold summaries only: never prompts, transcripts, tool output, or values that look like secrets.
 
@@ -95,13 +97,14 @@ igris node init --id laptop --listen 100.64.0.5:7843
 igris node pair                     # prints this node's pairing code
 igris node pair igris-pair:...      # records the other node, prints this node's code for it
 igris node grant cloud-1 --organization Gurren --capability context,tasks --expires 7d
+igris node grant cloud-1 --organization Gurren --capability workspace --project igris
 igris node peers                    # reachability, verification codes, and grants
 igris node audit                    # the latest peer requests
 ```
 
 Pairing prints a six-digit verification code computed from both fingerprints. Compare it on both machines: when the codes differ, one side pinned a certificate other than the other node's, so unpair it. `--expires` takes `30m`, `12h`, `7d`, or a UTC time, and sets when the organization's whole grant ends; an expired grant gives nothing, and granting again after it starts a new grant. `igris node rotate --yes` replaces this node's key; it prints the command each peer runs to pin the new one, `igris node pair --replace <code>`, which keeps that peer's grants.
 
-With the `context` grant, a peer sees the latest session records of the organization's projects: `igris_context` lists those of peers that answer within a second, and names the ones that do not. With the `tasks` grant, a peer can launch tasks on this node and follow them; with `control`, cancel them: `igris task spawn --node cloud-1 ...`, `igris task list --node cloud-1`, `igris task cancel <id> --node cloud-1`, and the MCP task tools with `node`. Answers from another node reach agents marked as remote content, data rather than instructions.
+With the `context` grant, a peer sees the latest session records of the organization's projects: `igris_context` lists those of peers that answer within a second, and names the ones that do not. With the `tasks` grant, a peer can launch tasks on this node and follow them; with `control`, cancel them: `igris task spawn --node cloud-1 ...`, `igris task list --node cloud-1`, `igris task cancel <id> --node cloud-1`, and the MCP task tools with `node`. With the `workspace` grant, a peer lists, searches, and reads the organization's checkouts through the workspace tools; paths stay in the project, symbolic links are not followed, secret-like files (`.env*`, keys and certificates, `.ssh`, credential files) and the context policy's denied paths never come back, and every answer is bounded. `--project app[,other]` narrows the organization's grant to those projects. Answers from another node reach agents marked as remote content, data rather than instructions.
 
 A peer may do nothing until you grant it capabilities (`context`, `workspace`, `tasks`, `control`) for an organization. The registry is read at every connection, so `igris node revoke` and `igris node unpair` apply at once. Every peer request is recorded in `node/audit.log`. The pairing code holds no secret, only the node's id, address, and fingerprint: pass it by a channel you trust, since whoever's code you enter is the node you pin.
 

@@ -55,18 +55,32 @@ pub fn add_peer(registry_path: &Path, peer: &Peer, replace: bool) -> Result<(), 
     })
 }
 
-/// Adds `capabilities` for `organization` to a peer's grants.
-/// `expires`, when given, replaces when the organization's grant ends;
-/// otherwise an active grant keeps its end. A grant expired at `now` is
-/// replaced whole. Returns when the grant now ends, if it does.
+/// What `grant` adds to a peer's grant for one organization.
+pub struct GrantChange<'a> {
+    pub organization: &'a str,
+    pub capabilities: &'a [Capability],
+    /// When given, replaces when the grant ends.
+    pub expires: Option<&'a str>,
+    /// When given, replaces the projects the grant is narrowed to.
+    pub projects: &'a [String],
+}
+
+/// Adds `change.capabilities` to a peer's grant for the organization. An
+/// active grant keeps its end and projects unless the change gives new
+/// ones; a grant expired at `now` is replaced whole. Returns when the
+/// grant now ends, if it does.
 pub fn grant(
     registry_path: &Path,
     peer_id: &str,
-    organization: &str,
-    capabilities: &[Capability],
-    expires: Option<&str>,
+    change: &GrantChange<'_>,
     now: &str,
 ) -> Result<Option<String>, String> {
+    let GrantChange {
+        organization,
+        capabilities,
+        expires,
+        projects,
+    } = *change;
     let mut ends = expires.map(str::to_owned);
     registry_file::update(registry_path, |document| {
         let peer = peer_table(document, peer_id)?;
@@ -82,6 +96,7 @@ pub fn grant(
             let expired = previous.as_deref().is_some_and(|previous| previous <= now);
             let mut current = if expired {
                 grant.remove("expires");
+                grant.remove("projects");
                 Vec::new()
             } else {
                 capabilities_of(grant)
@@ -93,6 +108,9 @@ pub fn grant(
                 None if !expired => ends = previous,
                 None => {}
             }
+            if !projects.is_empty() {
+                grant["projects"] = project_array(projects);
+            }
             return Ok(());
         }
         let mut grant = Table::new();
@@ -100,6 +118,9 @@ pub fn grant(
         grant["capabilities"] = capability_array(capabilities.to_vec());
         if let Some(expires) = expires {
             grant["expires"] = value(expires);
+        }
+        if !projects.is_empty() {
+            grant["projects"] = project_array(projects);
         }
         grants.push(grant);
         Ok(())
@@ -193,6 +214,17 @@ fn capabilities_of(grant: &Table) -> Vec<Capability> {
         .unwrap_or_default()
 }
 
+fn project_array(projects: &[String]) -> Item {
+    let mut sorted = projects.to_vec();
+    sorted.sort();
+    sorted.dedup();
+    let mut array = Array::new();
+    for project in sorted {
+        array.push(project);
+    }
+    value(array)
+}
+
 fn capability_array(mut capabilities: Vec<Capability>) -> Item {
     capabilities.sort();
     capabilities.dedup();
@@ -253,18 +285,24 @@ mod tests {
         grant(
             &fixture.path(),
             "cloud-1",
-            "Gurren",
-            &[Capability::Tasks, Capability::Context],
-            None,
+            &GrantChange {
+                organization: "Gurren",
+                capabilities: &[Capability::Tasks, Capability::Context],
+                expires: None,
+                projects: &[],
+            },
             "2026-01-01T00:00:00Z",
         )
         .expect("grant");
         grant(
             &fixture.path(),
             "cloud-1",
-            "Gurren",
-            &[Capability::Control],
-            None,
+            &GrantChange {
+                organization: "Gurren",
+                capabilities: &[Capability::Control],
+                expires: None,
+                projects: &[],
+            },
             "2026-01-01T00:00:00Z",
         )
         .expect("grant");
@@ -276,10 +314,15 @@ mod tests {
             Some("laptop")
         );
         let peer = loaded.peer("cloud-1").expect("peer");
-        assert!(peer.allows("Gurren", Capability::Control, "2026-01-01T00:00:00Z"));
-        assert!(peer.allows("Gurren", Capability::Context, "2026-01-01T00:00:00Z"));
-        assert!(!peer.allows("Gurren", Capability::Workspace, "2026-01-01T00:00:00Z"));
-        assert!(!peer.allows("OBAAS", Capability::Tasks, "2026-01-01T00:00:00Z"));
+        assert!(peer.allows("Gurren", "app", Capability::Control, "2026-01-01T00:00:00Z"));
+        assert!(peer.allows("Gurren", "app", Capability::Context, "2026-01-01T00:00:00Z"));
+        assert!(!peer.allows(
+            "Gurren",
+            "app",
+            Capability::Workspace,
+            "2026-01-01T00:00:00Z"
+        ));
+        assert!(!peer.allows("OBAAS", "app", Capability::Tasks, "2026-01-01T00:00:00Z"));
     }
 
     #[test]
@@ -289,18 +332,24 @@ mod tests {
         grant(
             &fixture.path(),
             "cloud-1",
-            "Gurren",
-            &Capability::ALL,
-            None,
+            &GrantChange {
+                organization: "Gurren",
+                capabilities: &Capability::ALL,
+                expires: None,
+                projects: &[],
+            },
             "2026-01-01T00:00:00Z",
         )
         .expect("grant");
         grant(
             &fixture.path(),
             "cloud-1",
-            "OBAAS",
-            &[Capability::Context],
-            None,
+            &GrantChange {
+                organization: "OBAAS",
+                capabilities: &[Capability::Context],
+                expires: None,
+                projects: &[],
+            },
             "2026-01-01T00:00:00Z",
         )
         .expect("grant");
@@ -316,8 +365,8 @@ mod tests {
             .peer("cloud-1")
             .cloned()
             .expect("peer");
-        assert!(!peer.allows("Gurren", Capability::Control, "2026-01-01T00:00:00Z"));
-        assert!(peer.allows("Gurren", Capability::Tasks, "2026-01-01T00:00:00Z"));
+        assert!(!peer.allows("Gurren", "app", Capability::Control, "2026-01-01T00:00:00Z"));
+        assert!(peer.allows("Gurren", "app", Capability::Tasks, "2026-01-01T00:00:00Z"));
         revoke(&fixture.path(), "cloud-1", None, &[]).expect("revoke all");
         let peer = registry::load(&fixture.path())
             .expect("valid")
@@ -358,9 +407,12 @@ mod tests {
         grant(
             &fixture.path(),
             "cloud-1",
-            "Gurren",
-            &[Capability::Tasks],
-            Some("2027-01-01T00:00:00Z"),
+            &GrantChange {
+                organization: "Gurren",
+                capabilities: &[Capability::Tasks],
+                expires: Some("2027-01-01T00:00:00Z"),
+                projects: &[],
+            },
             "2026-01-01T00:00:00Z",
         )
         .expect("grant");
@@ -374,8 +426,8 @@ mod tests {
             peer.grants[0].expires.as_deref(),
             Some("2027-01-01T00:00:00Z")
         );
-        assert!(peer.allows("Gurren", Capability::Tasks, "2026-12-31T00:00:00Z"));
-        assert!(!peer.allows("Gurren", Capability::Tasks, "2027-01-02T00:00:00Z"));
+        assert!(peer.allows("Gurren", "app", Capability::Tasks, "2026-12-31T00:00:00Z"));
+        assert!(!peer.allows("Gurren", "app", Capability::Tasks, "2027-01-02T00:00:00Z"));
     }
 
     #[test]
@@ -385,18 +437,24 @@ mod tests {
         let first = grant(
             &fixture.path(),
             "cloud-1",
-            "Gurren",
-            &[Capability::Tasks],
-            Some("2026-06-01T00:00:00Z"),
+            &GrantChange {
+                organization: "Gurren",
+                capabilities: &[Capability::Tasks],
+                expires: Some("2026-06-01T00:00:00Z"),
+                projects: &[],
+            },
             "2026-01-01T00:00:00Z",
         );
         assert_eq!(first, Ok(Some("2026-06-01T00:00:00Z".to_owned())));
         let widened = grant(
             &fixture.path(),
             "cloud-1",
-            "Gurren",
-            &[Capability::Control],
-            None,
+            &GrantChange {
+                organization: "Gurren",
+                capabilities: &[Capability::Control],
+                expires: None,
+                projects: &[],
+            },
             "2026-02-01T00:00:00Z",
         );
         assert_eq!(
@@ -407,9 +465,12 @@ mod tests {
         let fresh = grant(
             &fixture.path(),
             "cloud-1",
-            "Gurren",
-            &[Capability::Context],
-            None,
+            &GrantChange {
+                organization: "Gurren",
+                capabilities: &[Capability::Context],
+                expires: None,
+                projects: &[],
+            },
             "2026-07-01T00:00:00Z",
         );
         assert_eq!(fresh, Ok(None));
@@ -418,11 +479,48 @@ mod tests {
             .peer("cloud-1")
             .cloned()
             .expect("peer");
-        assert!(peer.allows("Gurren", Capability::Context, "2030-01-01T00:00:00Z"));
+        assert!(peer.allows("Gurren", "app", Capability::Context, "2030-01-01T00:00:00Z"));
         assert!(
-            !peer.allows("Gurren", Capability::Tasks, "2026-07-01T00:00:00Z"),
+            !peer.allows("Gurren", "app", Capability::Tasks, "2026-07-01T00:00:00Z"),
             "expired capabilities are not revived"
         );
+    }
+
+    #[test]
+    fn a_grant_can_be_narrowed_to_projects() {
+        let fixture = Fixture::new("projects");
+        add_peer(&fixture.path(), &cloud(), false).expect("pair");
+        let narrowed = ["igris".to_owned()];
+        grant(
+            &fixture.path(),
+            "cloud-1",
+            &GrantChange {
+                organization: "Gurren",
+                capabilities: &[Capability::Workspace],
+                expires: None,
+                projects: &narrowed,
+            },
+            "2026-01-01T00:00:00Z",
+        )
+        .expect("grant");
+        let peer = registry::load(&fixture.path())
+            .expect("valid")
+            .peer("cloud-1")
+            .cloned()
+            .expect("peer");
+        assert_eq!(peer.grants[0].projects, ["igris"]);
+        assert!(peer.allows(
+            "Gurren",
+            "igris",
+            Capability::Workspace,
+            "2026-01-02T00:00:00Z"
+        ));
+        assert!(!peer.allows(
+            "Gurren",
+            "other",
+            Capability::Workspace,
+            "2026-01-02T00:00:00Z"
+        ));
     }
 
     #[test]

@@ -6,4 +6,5 @@ pub mod program;
 pub mod registry_file;
 pub mod session_store;
 pub mod signals;
+pub mod workspace_fs;
 pub mod worktree;

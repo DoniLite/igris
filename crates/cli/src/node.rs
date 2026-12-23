@@ -86,14 +86,23 @@ pub(crate) fn run(command: &str, args: &[String]) -> Result<(), String> {
                         Some(expires) => format!(" (until {expires})"),
                         None => String::new(),
                     };
-                    println!("  {}: {}{until}", grant.organization, names.join(", "));
+                    let scope = if grant.projects.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" (projects {})", grant.projects.join(", "))
+                    };
+                    println!(
+                        "  {}: {}{scope}{until}",
+                        grant.organization,
+                        names.join(", ")
+                    );
                 }
             }
             Ok(())
         }
         "grant" => {
             let peer = positional(args).ok_or(
-                "usage: igris node grant PEER --organization ORG --capability NAME[,NAME] | all [--expires 7d]",
+                "usage: igris node grant PEER --organization ORG --capability NAME[,NAME] | all [--project ID[,ID]] [--expires 7d]",
             )?;
             let organization =
                 option_value(args, "--organization").ok_or("--organization is required")?;
@@ -107,12 +116,18 @@ pub(crate) fn run(command: &str, args: &[String]) -> Result<(), String> {
             let expires = option_value(args, "--expires")
                 .map(|spec| expiry_seconds(&spec, unix_now()).map(clock::format_utc))
                 .transpose()?;
+            let projects: Vec<String> = option_value(args, "--project")
+                .map(|list| list.split(',').map(|name| name.trim().to_owned()).collect())
+                .unwrap_or_default();
             let ends = node::grant(
                 &registry_path,
                 &peer,
-                &organization,
-                &capabilities,
-                expires.as_deref(),
+                &node::GrantChange {
+                    organization: &organization,
+                    capabilities: &capabilities,
+                    expires: expires.as_deref(),
+                    projects: &projects,
+                },
                 &clock::now(),
             )?;
             let until = ends

@@ -60,7 +60,14 @@ async fn spawn(
             .iter()
             .find(|project| project.id == request.project)
             .map(|project| project.organization.clone())
-            .filter(|organization| peer.allows(organization, Capability::Tasks, &clock::now()))
+            .filter(|organization| {
+                peer.allows(
+                    organization,
+                    &request.project,
+                    Capability::Tasks,
+                    &clock::now(),
+                )
+            })
             .ok_or_else(|| not_found(&format!("project `{}`", request.project)))?;
         // The requester may narrow the scope to its agent's organization;
         // what it may reach is decided here, by the grant.
@@ -120,9 +127,13 @@ async fn list(
         .list(None)
         .iter()
         .filter(|entry| {
-            let organization = entry.task().organization;
-            peer.allows(&organization, Capability::Tasks, &clock::now())
-                && scope.is_none_or(|scope| scope == &organization)
+            let task = entry.task();
+            peer.allows(
+                &task.organization,
+                &task.project,
+                Capability::Tasks,
+                &clock::now(),
+            ) && scope.is_none_or(|scope| scope == &task.organization)
         })
         .map(|entry| entry.describe(false))
         .collect();
@@ -142,9 +153,13 @@ fn visible(
     let entry = service(state)?
         .get(id, None)
         .filter(|entry| {
-            let organization = entry.task().organization;
-            peer.allows(&organization, Capability::Tasks, &clock::now())
-                && scope.is_none_or(|scope| scope == &organization)
+            let task = entry.task();
+            peer.allows(
+                &task.organization,
+                &task.project,
+                Capability::Tasks,
+                &clock::now(),
+            ) && scope.is_none_or(|scope| scope == &task.organization)
         })
         .ok_or_else(|| not_found(&format!("task `{id}`")))?;
     Ok(entry)
@@ -172,8 +187,13 @@ async fn cancel(
         Ok(entry) => entry,
         Err(response) => return response,
     };
-    let organization = entry.task().organization;
-    if let Err(response) = super::require(&peer, &organization, Capability::Control) {
+    let task = entry.task();
+    if let Err(response) = super::require(
+        &peer,
+        &task.organization,
+        &task.project,
+        Capability::Control,
+    ) {
         return response;
     }
     let by = match params.get("by") {
@@ -183,7 +203,7 @@ async fn cancel(
     let Ok(tasks) = service(&state) else {
         return error(StatusCode::NOT_IMPLEMENTED, "this node runs no tasks");
     };
-    match tasks.cancel(&id, Some(&organization), &by) {
+    match tasks.cancel(&id, Some(&task.organization), &by) {
         Some((entry, outcome)) => {
             let mut value = entry.describe(false);
             value["cancel"] = json!(match outcome {

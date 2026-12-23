@@ -9,6 +9,7 @@ mod tasks;
 #[cfg(test)]
 pub(crate) mod testing;
 mod tls;
+mod workspace;
 
 pub use identity::{Identity, fingerprint, verification_code};
 pub use tls::{request, request_within, server_config};
@@ -45,6 +46,8 @@ const CONNECTION_LIMIT: Duration = Duration::from_secs(120);
 #[derive(Clone)]
 pub(crate) struct PeerState {
     pub registry_path: PathBuf,
+    /// Context policies, whose denied paths workspace answers leave out.
+    pub policies_dir: PathBuf,
     pub node: String,
     pub audit: PathBuf,
     /// This node's tasks, when it runs them.
@@ -62,8 +65,13 @@ impl PeerState {
         tasks: Option<Arc<crate::tasks::Tasks>>,
         executors: Vec<igris::domain::task::Executor>,
     ) -> PeerState {
+        let policies_dir = registry_path
+            .parent()
+            .map(|dir| dir.join("policies"))
+            .unwrap_or_else(|| PathBuf::from("policies"));
         PeerState {
             registry_path,
+            policies_dir,
             node,
             audit,
             tasks,
@@ -97,6 +105,7 @@ pub(crate) fn router(state: PeerState) -> Router {
         .route("/peer/v1/health", get(health))
         .merge(tasks::routes())
         .merge(sessions::routes())
+        .merge(workspace::routes())
         .layer(axum::extract::DefaultBodyLimit::max(BODY_LIMIT))
         .fallback(|| async { error(StatusCode::NOT_FOUND, "no such endpoint") })
         .layer(middleware::from_fn_with_state(state.clone(), admit))
@@ -132,13 +141,51 @@ async fn admit(State(state): State<PeerState>, mut request: Request, next: Next)
     response
 }
 
+/// Project `id` with the registry, when `peer` holds `capability` for it
+/// and the requester's organization `scope`, if any, is the project's.
+/// Otherwise 404: a peer learns nothing of what it may not use.
+pub(crate) fn granted_project(
+    state: &PeerState,
+    peer: &Peer,
+    id: &str,
+    capability: Capability,
+    scope: Option<&String>,
+) -> Result<
+    (
+        igris::domain::registry::Registry,
+        igris::domain::registry::Project,
+    ),
+    Response,
+> {
+    let not_found = || error(StatusCode::NOT_FOUND, &format!("no project `{id}`"));
+    let registry = registry::load_if_exists(&state.registry_path)
+        .map_err(|message| error(StatusCode::INTERNAL_SERVER_ERROR, &message))?
+        .ok_or_else(not_found)?;
+    let project = registry
+        .projects
+        .iter()
+        .find(|project| project.id == id)
+        .filter(|project| {
+            peer.allows(
+                &project.organization,
+                &project.id,
+                capability,
+                &clock::now(),
+            ) && scope.is_none_or(|scope| scope == &project.organization)
+        })
+        .cloned()
+        .ok_or_else(not_found)?;
+    Ok((registry, project))
+}
+
 /// Refuses unless `peer` holds `capability` for `organization`.
 pub(crate) fn require(
     peer: &Peer,
     organization: &str,
+    project: &str,
     capability: Capability,
 ) -> Result<(), Response> {
-    if peer.allows(organization, capability, &clock::now()) {
+    if peer.allows(organization, project, capability, &clock::now()) {
         Ok(())
     } else {
         Err(error(
@@ -338,6 +385,7 @@ mod tests {
             organization: "Gurren".to_owned(),
             capabilities: vec![Capability::Context],
             expires: None,
+            projects: Vec::new(),
         }];
         server.write_registry(&[client.as_peer("laptop", "127.0.0.1:1", grants)]);
         let (address, shutdown, handle) = serve_node(&server);
@@ -401,14 +449,15 @@ mod tests {
                 organization: "Gurren".to_owned(),
                 capabilities: vec![Capability::Tasks],
                 expires: None,
+                projects: Vec::new(),
             }],
         };
-        assert!(require(&peer, "Gurren", Capability::Tasks).is_ok());
-        let refused = require(&peer, "OBAAS", Capability::Tasks).expect_err("refused");
+        assert!(require(&peer, "Gurren", "app", Capability::Tasks).is_ok());
+        let refused = require(&peer, "OBAAS", "app", Capability::Tasks).expect_err("refused");
         assert_eq!(refused.status(), StatusCode::FORBIDDEN);
         let mut expired = peer.clone();
         expired.grants[0].expires = Some("2020-01-01T00:00:00Z".to_owned());
-        let refused = require(&expired, "Gurren", Capability::Tasks).expect_err("expired");
+        let refused = require(&expired, "Gurren", "app", Capability::Tasks).expect_err("expired");
         assert_eq!(refused.status(), StatusCode::FORBIDDEN);
     }
 
@@ -512,6 +561,64 @@ mod tests {
             } else {
                 assert_eq!(status, 404, "listed without a context grant: {listed}");
                 assert_eq!(read_status, 404, "read without a context grant: {record}");
+            }
+            shutdown.notify_one();
+            handle.join().expect("join");
+        }
+    }
+
+    #[test]
+    fn a_peer_with_workspace_searches_the_checkout_but_never_secrets_or_denied_paths() {
+        let client = Node::new("client-w");
+        let cases = [
+            ("\"workspace\"", true),
+            ("\"tasks\"", false),
+            ("\"workspace\"]\nprojects = [\"other\"", false),
+        ];
+        for (index, (capabilities, granted)) in cases.into_iter().enumerate() {
+            let (scratch, identity, (address, shutdown, handle)) =
+                task_node(&format!("peer-workspace-{index}"), &client, capabilities);
+            let repo = scratch.dir.join("repo");
+            fs::create_dir_all(repo.join("src")).expect("src");
+            fs::create_dir_all(repo.join("private")).expect("private");
+            fs::write(repo.join("src/lib.rs"), "fn needle() {}\n").expect("lib");
+            fs::write(repo.join(".env"), "NEEDLE=secret\n").expect("env");
+            fs::write(repo.join("private/notes.md"), "needle notes\n").expect("notes");
+            fs::create_dir_all(scratch.dir.join("policies")).expect("policies");
+            fs::write(
+                scratch.dir.join("policies/acme.toml"),
+                "schema_version = 1\n[paths]\ndeny = [\"private/**\"]\n",
+            )
+            .expect("policy");
+            let server = Peer {
+                id: "server".to_owned(),
+                address,
+                fingerprint: identity.fingerprint(),
+                grants: Vec::new(),
+            };
+            let get = |path: &str| call(&client, &server, "GET", path, None);
+            let (status, listed) = get("/peer/v1/projects/app/files");
+            if granted {
+                assert_eq!(status, 200, "{listed}");
+                assert_eq!(listed["files"], json!(["src/lib.rs"]));
+                let (status, found) = get("/peer/v1/projects/app/search?query=needle");
+                assert_eq!(status, 200, "{found}");
+                assert_eq!(found["hits"].as_array().map(Vec::len), Some(1), "{found}");
+                assert_eq!(found["hits"][0]["path"], "src/lib.rs");
+                let (status, excerpt) = get("/peer/v1/projects/app/file?path=src/lib.rs");
+                assert_eq!(
+                    (status, excerpt["text"].as_str()),
+                    (200, Some("fn needle() {}\n"))
+                );
+                for refused in [".env", "private/notes.md", "../registry.toml"] {
+                    let (status, body) = get(&format!("/peer/v1/projects/app/file?path={refused}"));
+                    assert_eq!(status, 400, "{refused}: {body}");
+                }
+                let scoped = get("/peer/v1/projects/app/files?organization=OBAAS");
+                assert_eq!(scoped.0, 404, "another organization reached the checkout");
+            } else {
+                assert_eq!(status, 404, "listed without a workspace grant: {listed}");
+                assert_eq!(get("/peer/v1/projects/app/search?query=needle").0, 404);
             }
             shutdown.notify_one();
             handle.join().expect("join");

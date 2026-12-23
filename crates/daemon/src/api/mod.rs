@@ -9,6 +9,7 @@ mod peers;
 mod policy;
 mod projects;
 mod tasks;
+mod workspace;
 
 #[cfg(test)]
 pub(crate) mod fixture;
@@ -33,6 +34,42 @@ pub(crate) fn routes() -> Router<AppState> {
         .merge(memory::routes())
         .merge(tasks::routes())
         .merge(peers::routes())
+        .merge(workspace::routes())
+}
+
+/// The query string a relayed request carries: the values of `keys` the
+/// caller sent, encoded again.
+pub(crate) fn relayed_query(
+    params: &std::collections::HashMap<String, String>,
+    keys: &[&str],
+) -> String {
+    let query: Vec<String> = keys
+        .iter()
+        .filter_map(|key| {
+            params
+                .get(*key)
+                .map(|value| format!("{key}={}", encode(value)))
+        })
+        .collect();
+    if query.is_empty() {
+        String::new()
+    } else {
+        format!("?{}", query.join("&"))
+    }
+}
+
+/// Percent-encodes a query value.
+pub(crate) fn encode(value: &str) -> String {
+    value
+        .bytes()
+        .map(|byte| {
+            if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
+                (byte as char).to_string()
+            } else {
+                format!("%{byte:02X}")
+            }
+        })
+        .collect()
 }
 
 /// A failure an endpoint answers with.

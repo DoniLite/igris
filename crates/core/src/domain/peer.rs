@@ -35,9 +35,17 @@ pub struct Grant {
     /// unset.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expires: Option<String>,
+    /// The projects of the organization the grant covers; all when empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub projects: Vec<String>,
 }
 
 impl Grant {
+    /// Whether the grant covers `project`.
+    pub fn covers(&self, project: &str) -> bool {
+        self.projects.is_empty() || self.projects.iter().any(|name| name == project)
+    }
+
     /// Whether the grant still applies at `now` (same format as
     /// `expires`, so the text compares in time order).
     pub fn active(&self, now: &str) -> bool {
@@ -146,11 +154,19 @@ impl Capability {
 }
 
 impl Peer {
-    /// Whether this peer may use `capability` for `organization` at `now`
-    /// (`YYYY-MM-DDTHH:MM:SSZ`): expired grants give nothing.
-    pub fn allows(&self, organization: &str, capability: Capability, now: &str) -> bool {
+    /// Whether this peer may use `capability` on `project` of
+    /// `organization` at `now` (`YYYY-MM-DDTHH:MM:SSZ`): expired grants
+    /// give nothing, and a grant narrowed to projects covers only those.
+    pub fn allows(
+        &self,
+        organization: &str,
+        project: &str,
+        capability: Capability,
+        now: &str,
+    ) -> bool {
         self.grants.iter().any(|grant| {
             grant.organization == organization
+                && grant.covers(project)
                 && grant.capabilities.contains(&capability)
                 && grant.active(now)
         })
@@ -207,7 +223,7 @@ mod tests {
         assert!(
             Capability::ALL
                 .iter()
-                .all(|c| !peer.allows("Gurren", *c, NOW))
+                .all(|c| !peer.allows("Gurren", "app", *c, NOW))
         );
     }
 
@@ -217,10 +233,11 @@ mod tests {
             organization: "Gurren".to_owned(),
             capabilities: vec![Capability::Context, Capability::Tasks],
             expires: None,
+            projects: Vec::new(),
         }]);
-        assert!(peer.allows("Gurren", Capability::Context, NOW));
-        assert!(!peer.allows("Gurren", Capability::Control, NOW));
-        assert!(!peer.allows("OBAAS", Capability::Context, NOW));
+        assert!(peer.allows("Gurren", "app", Capability::Context, NOW));
+        assert!(!peer.allows("Gurren", "app", Capability::Control, NOW));
+        assert!(!peer.allows("OBAAS", "app", Capability::Context, NOW));
         assert_eq!(peer.organizations(Capability::Tasks, NOW), ["Gurren"]);
     }
 
@@ -230,16 +247,29 @@ mod tests {
             organization: "Gurren".to_owned(),
             capabilities: vec![Capability::Tasks],
             expires: Some("2026-12-22T12:00:00Z".to_owned()),
+            projects: Vec::new(),
         }]);
-        assert!(peer.allows("Gurren", Capability::Tasks, "2026-12-22T11:59:59Z"));
+        assert!(peer.allows("Gurren", "app", Capability::Tasks, "2026-12-22T11:59:59Z"));
         assert!(
-            !peer.allows("Gurren", Capability::Tasks, NOW),
+            !peer.allows("Gurren", "app", Capability::Tasks, NOW),
             "valid at its expiry time"
         );
         assert!(
             peer.organizations(Capability::Tasks, "2027-01-01T00:00:00Z")
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn a_grant_narrowed_to_projects_covers_only_those() {
+        let peer = peer(vec![Grant {
+            organization: "Gurren".to_owned(),
+            capabilities: vec![Capability::Workspace],
+            expires: None,
+            projects: vec!["igris".to_owned()],
+        }]);
+        assert!(peer.allows("Gurren", "igris", Capability::Workspace, NOW));
+        assert!(!peer.allows("Gurren", "layoros", Capability::Workspace, NOW));
     }
 
     #[test]

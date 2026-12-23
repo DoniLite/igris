@@ -27,6 +27,9 @@ const TOOLS: &[&str] = &[
     "igris_task_read",
     "igris_task_cancel",
     "igris_node_list",
+    "igris_workspace_files",
+    "igris_workspace_search",
+    "igris_file_read",
 ];
 
 /// Sends one request to this node's daemon: method, path, JSON body;
@@ -87,10 +90,7 @@ impl Server {
             "tools/list" => Ok(tool_list(self.daemon.is_some())),
             "tools/call" => {
                 let name = params.get("name").and_then(Value::as_str).unwrap_or("");
-                if !TOOLS.contains(&name)
-                    || ((name.starts_with("igris_task_") || name.starts_with("igris_node_"))
-                        && self.daemon.is_none())
-                {
+                if !TOOLS.contains(&name) || (needs_daemon(name) && self.daemon.is_none()) {
                     return Some(
                         json!({"jsonrpc":"2.0","id":id,"error":{"code":-32602,"message":format!("unknown tool: `{name}`")}}),
                     );
@@ -146,6 +146,9 @@ impl Server {
             "igris_node_list" => self.node_list()?,
             "igris_task_read" => self.task_read(&args)?,
             "igris_task_cancel" => self.task_cancel(&args)?,
+            "igris_workspace_files" => self.workspace_files(&args)?,
+            "igris_workspace_search" => self.workspace_search(&args)?,
+            "igris_file_read" => self.file_read(&args)?,
             _ => return Err(format!("unknown Igris tool: {name}")),
         };
         Ok(json!({"content":[{"type":"text","text":text}]}))
@@ -184,9 +187,17 @@ fn send(out: &mut impl Write, message: Value) -> Result<(), String> {
     out.flush().map_err(|error| error.to_string())
 }
 
-/// Whether a tool goes through the daemon: the task and node tools.
+/// Whether a tool goes through the daemon: the task, node, and workspace
+/// tools.
 fn needs_daemon(name: &str) -> bool {
-    name.starts_with("igris_task_") || name.starts_with("igris_node_")
+    [
+        "igris_task_",
+        "igris_node_",
+        "igris_workspace_",
+        "igris_file_",
+    ]
+    .iter()
+    .any(|prefix| name.starts_with(prefix))
 }
 
 /// The tools this server offers; the daemon's only with a daemon.
@@ -248,10 +259,15 @@ mod tests {
     #[test]
     fn an_unknown_tool_is_a_protocol_error() {
         let mut server = Server::new(None, None);
-        let response = server
-            .handle(&json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"igris_file_read","arguments":{}}}))
-            .expect("response");
-        assert_eq!(response["error"]["code"], -32602, "{response}");
+        for name in ["igris_shell", "igris_file_read"] {
+            let response = server
+                .handle(&json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":name,"arguments":{}}}))
+                .expect("response");
+            assert_eq!(
+                response["error"]["code"], -32602,
+                "{name} without a daemon: {response}"
+            );
+        }
     }
 
     #[test]

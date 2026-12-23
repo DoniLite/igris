@@ -62,7 +62,10 @@ async fn sessions(
         if !plain_name(&id) {
             return Failure(StatusCode::NOT_FOUND, format!("no project `{id}`")).into_response();
         }
-        let path = format!("/peer/v1/projects/{id}/sessions");
+        let path = format!(
+            "/peer/v1/projects/{id}/sessions{}",
+            super::relayed_query(&params, &["organization"])
+        );
         return peers::forward(state, node.clone(), "GET", path, None).await;
     }
     local_sessions(state, id).await.into_response()
@@ -88,7 +91,10 @@ async fn one_session(
             return Failure(StatusCode::NOT_FOUND, format!("no session `{session_id}`"))
                 .into_response();
         }
-        let path = format!("/peer/v1/projects/{id}/sessions/{session_id}");
+        let path = format!(
+            "/peer/v1/projects/{id}/sessions/{session_id}{}",
+            super::relayed_query(&params, &["organization"])
+        );
         return peers::forward(state, node.clone(), "GET", path, None).await;
     }
     local_session(state, id, session_id).await.into_response()

@@ -126,8 +126,8 @@ fn mark(value: &mut Value, node: &str) {
         for item in value[key].as_array_mut().into_iter().flatten() {
             item["node"] = json!(node);
         }
-    } else if value.get("id").is_some() {
-        value["node"] = json!(node);
+    } else if let Some(fields) = value.as_object_mut() {
+        fields.insert("node".to_owned(), json!(node));
     }
 }
 

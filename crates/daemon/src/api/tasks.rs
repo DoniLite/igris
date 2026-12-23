@@ -1,7 +1,7 @@
 //! Tasks: launching, listing, stopping, protecting, confirming, resuming,
 //! and the reports hooks send about sessions started by hand.
 
-use super::{Answer, AppState, Failure, blocking, error, load};
+use super::{Answer, AppState, Failure, blocking, error, load, relayed_query};
 use axum::Json;
 use axum::Router;
 use axum::extract::{Path, Query, State};
@@ -139,35 +139,6 @@ fn scope(params: &HashMap<String, String>) -> Option<&str> {
     params.get("organization").map(String::as_str)
 }
 
-/// The query string a relayed request carries: the scope and the actor.
-fn relayed_query(params: &HashMap<String, String>) -> String {
-    let mut query = Vec::new();
-    for key in ["organization", "by"] {
-        if let Some(value) = params.get(key) {
-            query.push(format!("{key}={}", encode(value)));
-        }
-    }
-    if query.is_empty() {
-        String::new()
-    } else {
-        format!("?{}", query.join("&"))
-    }
-}
-
-/// Percent-encodes a query value.
-fn encode(value: &str) -> String {
-    value
-        .bytes()
-        .map(|byte| {
-            if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
-                (byte as char).to_string()
-            } else {
-                format!("%{byte:02X}")
-            }
-        })
-        .collect()
-}
-
 async fn create_task(
     State(state): State<AppState>,
     Query(params): Query<HashMap<String, String>>,
@@ -232,7 +203,10 @@ async fn list_tasks(
     Query(params): Query<HashMap<String, String>>,
 ) -> Response {
     if let Some(node) = params.get("node") {
-        let path = format!("/peer/v1/tasks{}", relayed_query(&params));
+        let path = format!(
+            "/peer/v1/tasks{}",
+            relayed_query(&params, &["organization", "by"])
+        );
         return super::peers::forward(state, node.clone(), "GET", path, None).await;
     }
     let tasks: Vec<Value> = state
@@ -253,7 +227,10 @@ async fn one_task(
         return failure.into_response();
     }
     if let Some(node) = params.get("node") {
-        let path = format!("/peer/v1/tasks/{id}{}", relayed_query(&params));
+        let path = format!(
+            "/peer/v1/tasks/{id}{}",
+            relayed_query(&params, &["organization", "by"])
+        );
         return super::peers::forward(state, node.clone(), "GET", path, None).await;
     }
     state
@@ -272,7 +249,10 @@ async fn cancel_task(
         return failure.into_response();
     }
     if let Some(node) = params.get("node") {
-        let path = format!("/peer/v1/tasks/{id}{}", relayed_query(&params));
+        let path = format!(
+            "/peer/v1/tasks/{id}{}",
+            relayed_query(&params, &["organization", "by"])
+        );
         return super::peers::forward(state, node.clone(), "DELETE", path, None).await;
     }
     state
