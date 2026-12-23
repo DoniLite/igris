@@ -25,6 +25,7 @@ First release. Igris observes coding harnesses, adds per-context restrictions th
 
 ### Nodes and peers
 
+- Tasks across peers: `--node` on `igris task spawn|list|show|cancel`, `node` on the MCP task tools, and `igris_node_list`; the serving node checks the `tasks` and `control` grants, answers `404` for organizations it does not grant, and limits peer requests in size, rate, and connection time. Remote answers are marked as data for agents.
 - `igris node init|show|pair|peers|grant|revoke|unpair`: node identity (Ed25519, self-signed), pairing by code, per-organization grants. The daemon serves `/peer/v1` to paired nodes over mutual TLS with pinned fingerprints, default deny, and an audit log.
 
 ### Tasks

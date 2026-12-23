@@ -98,6 +98,8 @@ igris node grant cloud-1 --organization Gurren --capability context,tasks
 igris node peers                    # reachability and grants
 ```
 
+With the `tasks` grant, a peer can launch tasks on this node and follow them; with `control`, cancel them: `igris task spawn --node cloud-1 ...`, `igris task list --node cloud-1`, `igris task cancel <id> --node cloud-1`, and the MCP task tools with `node`. Answers from another node reach agents marked as remote content, data rather than instructions.
+
 A peer may do nothing until you grant it capabilities (`context`, `workspace`, `tasks`, `control`) for an organization. The registry is read at every connection, so `igris node revoke` and `igris node unpair` apply at once. Every peer request is recorded in `node/audit.log`. The pairing code holds no secret, only the node's id, address, and fingerprint: pass it by a channel you trust, since whoever's code you enter is the node you pin.
 
 ## Tasks

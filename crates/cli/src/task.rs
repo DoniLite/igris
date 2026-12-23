@@ -11,6 +11,15 @@ use super::{option_value, parse_path};
 pub(crate) fn run(command: &str, args: &[String]) -> Result<(), String> {
     let paths = Paths::for_registry(&parse_path(args)?)?;
     let as_json = args.iter().any(|arg| arg == "--json");
+    // `--node ID`: the task lives on that peer, reached through this node.
+    let node = option_value(args, "--node");
+    let on_node = |path: &str| match &node {
+        Some(node) => {
+            let separator = if path.contains('?') { '&' } else { '?' };
+            format!("{path}{separator}node={node}")
+        }
+        None => path.to_owned(),
+    };
     let answer = match command {
         "spawn" => {
             let required = |option: &str| {
@@ -46,17 +55,30 @@ pub(crate) fn run(command: &str, args: &[String]) -> Result<(), String> {
             if args.iter().any(|arg| arg == "--protected") {
                 body["protected"] = json!(true);
             }
-            send(&paths, "POST", "/v1/tasks", Some(&body.to_string()))?
+            send(
+                &paths,
+                "POST",
+                &on_node("/v1/tasks"),
+                Some(&body.to_string()),
+            )?
         }
-        "list" => send(&paths, "GET", "/v1/tasks", None)?,
+        "list" => send(&paths, "GET", &on_node("/v1/tasks"), None)?,
         "show" | "cancel" | "resume" | "protect" => {
             let id = args
                 .first()
                 .filter(|id| !id.starts_with("--"))
                 .ok_or_else(|| format!("task {command} needs a task id"))?;
             match command {
-                "show" => send(&paths, "GET", &format!("/v1/tasks/{id}"), None)?,
+                "show" => send(&paths, "GET", &on_node(&format!("/v1/tasks/{id}")), None)?,
+                _ if node.is_some() && command != "cancel" => {
+                    return Err(format!(
+                        "task {command} acts on this node only: run it on the node that owns the task"
+                    ));
+                }
                 "cancel" if args.iter().any(|arg| arg == "--confirm") => {
+                    if node.is_some() {
+                        return Err("a cancellation is confirmed on the node that owns the task, by a person there".to_owned());
+                    }
                     confirm_in_person(id)?;
                     send(
                         &paths,
@@ -65,7 +87,12 @@ pub(crate) fn run(command: &str, args: &[String]) -> Result<(), String> {
                         None,
                     )?
                 }
-                "cancel" => send(&paths, "DELETE", &format!("/v1/tasks/{id}?by=cli"), None)?,
+                "cancel" => send(
+                    &paths,
+                    "DELETE",
+                    &on_node(&format!("/v1/tasks/{id}?by=cli")),
+                    None,
+                )?,
                 _ => send(
                     &paths,
                     "POST",
@@ -157,9 +184,13 @@ fn text<'a>(task: &'a Value, field: &str) -> &'a str {
 }
 
 fn line(task: &Value) -> String {
+    let id = match task["node"].as_str() {
+        Some(node) => format!("{node}/{}", text(task, "id")),
+        None => text(task, "id").to_owned(),
+    };
     format!(
         "{}  {}  {}  {}  {}",
-        text(task, "id"),
+        id,
         text(task, "status"),
         text(task, "harness"),
         text(task, "project"),

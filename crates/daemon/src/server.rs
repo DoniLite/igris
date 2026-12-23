@@ -103,11 +103,13 @@ pub fn serve(listener: TcpListener, config: Config) -> Result<(), String> {
                 .and_then(|listener| {
                     tokio::net::TcpListener::from_std(listener).map_err(|error| error.to_string())
                 })?;
-            let app = crate::peer::router(crate::peer::PeerState {
-                registry_path: state.config.registry_path.clone(),
-                node: peers.node.clone(),
-                audit: crate::peer::Identity::dir(&state.config.registry_path)?.join("audit.log"),
-            });
+            let app = crate::peer::router(crate::peer::PeerState::new(
+                state.config.registry_path.clone(),
+                peers.node.clone(),
+                crate::peer::Identity::dir(&state.config.registry_path)?.join("audit.log"),
+                Some(state.tasks.clone()),
+                state.config.executors.clone(),
+            ));
             tokio::spawn(crate::peer::serve(
                 listener,
                 peers.tls.clone(),

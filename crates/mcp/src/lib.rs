@@ -26,6 +26,7 @@ const TOOLS: &[&str] = &[
     "igris_task_list",
     "igris_task_read",
     "igris_task_cancel",
+    "igris_node_list",
 ];
 
 /// Sends one request to this node's daemon: method, path, JSON body;
@@ -87,7 +88,8 @@ impl Server {
             "tools/call" => {
                 let name = params.get("name").and_then(Value::as_str).unwrap_or("");
                 if !TOOLS.contains(&name)
-                    || (name.starts_with("igris_task_") && self.daemon.is_none())
+                    || ((name.starts_with("igris_task_") || name.starts_with("igris_node_"))
+                        && self.daemon.is_none())
                 {
                     return Some(
                         json!({"jsonrpc":"2.0","id":id,"error":{"code":-32602,"message":format!("unknown tool: `{name}`")}}),
@@ -140,7 +142,8 @@ impl Server {
             "igris_session_read" => self.read(&args)?,
             "igris_memory_search" => self.search(&args)?,
             "igris_task_spawn" => self.task_spawn(&args)?,
-            "igris_task_list" => self.task_list()?,
+            "igris_task_list" => self.task_list(&args)?,
+            "igris_node_list" => self.node_list()?,
             "igris_task_read" => self.task_read(&args)?,
             "igris_task_cancel" => self.task_cancel(&args)?,
             _ => return Err(format!("unknown Igris tool: {name}")),
@@ -181,15 +184,16 @@ fn send(out: &mut impl Write, message: Value) -> Result<(), String> {
     out.flush().map_err(|error| error.to_string())
 }
 
-/// The tools this server offers; the task tools only with a daemon.
+/// Whether a tool goes through the daemon: the task and node tools.
+fn needs_daemon(name: &str) -> bool {
+    name.starts_with("igris_task_") || name.starts_with("igris_node_")
+}
+
+/// The tools this server offers; the daemon's only with a daemon.
 fn tool_list(with_tasks: bool) -> Value {
     let mut tools = all_tools();
     if !with_tasks && let Some(list) = tools["tools"].as_array_mut() {
-        list.retain(|tool| {
-            !tool["name"]
-                .as_str()
-                .is_some_and(|name| name.starts_with("igris_task_"))
-        });
+        list.retain(|tool| !tool["name"].as_str().is_some_and(needs_daemon));
     }
     tools
 }

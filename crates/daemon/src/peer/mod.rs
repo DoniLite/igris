@@ -4,6 +4,7 @@
 //! do then depends on that peer's grants.
 
 mod identity;
+mod tasks;
 mod tls;
 
 pub use identity::{Identity, fingerprint};
@@ -18,15 +19,22 @@ use axum::{Json, Router};
 use igris::application::registry;
 use igris::domain::peer::{Capability, Peer};
 use serde_json::{Value, json};
+use std::collections::HashMap;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::time::Duration;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 pub const PEER_API: &str = "peer/v1";
 /// Audit log size before it is rotated to `audit.log.1`.
 const AUDIT_LIMIT: u64 = 1024 * 1024;
+/// Largest request body a peer may send.
+const BODY_LIMIT: usize = 256 * 1024;
+/// Requests one peer may send per minute.
+const RATE_LIMIT: u32 = 120;
+/// Longest a peer connection may stay open.
+const CONNECTION_LIMIT: Duration = Duration::from_secs(120);
 
 /// What the peer API knows about a request: the node it serves and the
 /// peer that sent it.
@@ -35,6 +43,45 @@ pub(crate) struct PeerState {
     pub registry_path: PathBuf,
     pub node: String,
     pub audit: PathBuf,
+    /// This node's tasks, when it runs them.
+    pub tasks: Option<Arc<crate::tasks::Tasks>>,
+    pub executors: Arc<Vec<igris::domain::task::Executor>>,
+    /// Requests per peer in the current minute.
+    pub rate: Arc<Mutex<HashMap<String, (Instant, u32)>>>,
+}
+
+impl PeerState {
+    pub(crate) fn new(
+        registry_path: PathBuf,
+        node: String,
+        audit: PathBuf,
+        tasks: Option<Arc<crate::tasks::Tasks>>,
+        executors: Vec<igris::domain::task::Executor>,
+    ) -> PeerState {
+        PeerState {
+            registry_path,
+            node,
+            audit,
+            tasks,
+            executors: Arc::new(executors),
+            rate: Arc::default(),
+        }
+    }
+
+    /// Counts one request from `peer`; false past the rate limit.
+    fn admit_rate(&self, peer: &str) -> bool {
+        let mut rate = self
+            .rate
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let now = Instant::now();
+        let slot = rate.entry(peer.to_owned()).or_insert((now, 0));
+        if now.duration_since(slot.0) >= Duration::from_secs(60) {
+            *slot = (now, 0);
+        }
+        slot.1 += 1;
+        slot.1 <= RATE_LIMIT
+    }
 }
 
 /// The fingerprint the TLS handshake authenticated.
@@ -44,6 +91,8 @@ pub(crate) struct Caller(pub String);
 pub(crate) fn router(state: PeerState) -> Router {
     Router::new()
         .route("/peer/v1/health", get(health))
+        .merge(tasks::routes())
+        .layer(axum::extract::DefaultBodyLimit::max(BODY_LIMIT))
         .fallback(|| async { error(StatusCode::NOT_FOUND, "no such endpoint") })
         .layer(middleware::from_fn_with_state(state.clone(), admit))
         .with_state(state)
@@ -65,6 +114,13 @@ async fn admit(State(state): State<PeerState>, mut request: Request, next: Next)
         return error(StatusCode::FORBIDDEN, "not a paired peer");
     };
     let id = peer.id.clone();
+    if !state.admit_rate(&id) {
+        audit(&state.audit, &id, &target, 429);
+        return error(
+            StatusCode::TOO_MANY_REQUESTS,
+            "too many requests; retry in a minute",
+        );
+    }
     request.extensions_mut().insert(peer);
     let response = next.run(request).await;
     audit(&state.audit, &id, &target, response.status().as_u16());
@@ -72,7 +128,6 @@ async fn admit(State(state): State<PeerState>, mut request: Request, next: Next)
 }
 
 /// Refuses unless `peer` holds `capability` for `organization`.
-#[allow(dead_code)] // used by the endpoints of the next slices
 pub(crate) fn require(
     peer: &Peer,
     organization: &str,
@@ -178,9 +233,9 @@ pub(crate) async fn serve(
                         app.oneshot(request.map(axum::body::Body::new)).await
                     }
                 });
-            let _ = hyper::server::conn::http1::Builder::new()
-                .serve_connection(hyper_util::rt::TokioIo::new(stream), service)
-                .await;
+            let connection = hyper::server::conn::http1::Builder::new()
+                .serve_connection(hyper_util::rt::TokioIo::new(stream), service);
+            let _ = tokio::time::timeout(CONNECTION_LIMIT, connection).await;
         });
     }
 }
@@ -253,12 +308,24 @@ mod tests {
         std::thread::JoinHandle<()>,
     ) {
         let registry_path = server.dir.join("registry.toml");
-        let tls = server_config(&server.identity, &registry_path).expect("tls");
-        let state = PeerState {
-            registry_path,
-            node: "server".to_owned(),
-            audit: server.dir.join("node/audit.log"),
-        };
+        let state = PeerState::new(
+            registry_path.clone(),
+            "server".to_owned(),
+            server.dir.join("node/audit.log"),
+            None,
+            Vec::new(),
+        );
+        serve_state(&server.identity, &registry_path, state)
+    }
+
+    type Serving = (
+        String,
+        Arc<tokio::sync::Notify>,
+        std::thread::JoinHandle<()>,
+    );
+
+    fn serve_state(identity: &Identity, registry_path: &Path, state: PeerState) -> Serving {
+        let tls = server_config(identity, registry_path).expect("tls");
         let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
         listener.set_nonblocking(true).expect("nonblocking");
         let address = listener.local_addr().expect("address").to_string();
@@ -351,5 +418,181 @@ mod tests {
         assert!(require(&peer, "Gurren", Capability::Tasks).is_ok());
         let refused = require(&peer, "OBAAS", Capability::Tasks).expect_err("refused");
         assert_eq!(refused.status(), StatusCode::FORBIDDEN);
+    }
+
+    /// A node with project `app` of `acme` and a fake executor, serving its
+    /// peer API to `client` with `capabilities` for `acme`.
+    fn task_node(
+        name: &str,
+        client: &Node,
+        capabilities: &str,
+    ) -> (crate::tasks::testing::Scratch, Identity, Serving) {
+        use crate::tasks::testing::{fake, scratch};
+        let peers = format!(
+            "[[peers]]\nid = \"laptop\"\naddress = \"127.0.0.1:1\"\nfingerprint = \"{}\"\n[[peers.grants]]\norganization = \"acme\"\ncapabilities = [{capabilities}]\n",
+            client.identity.fingerprint()
+        );
+        let (scratch, _) = scratch(name, &peers);
+        let identity = Identity::create(&scratch.dir.join("node"), "server").expect("identity");
+        let executor = fake(
+            &scratch.dir,
+            ":loop\nping -n 2 127.0.0.1 >nul\ngoto loop",
+            "while true; do sleep 0.2; done",
+            igris::domain::task::Output::Text,
+        );
+        let mut executor = executor;
+        executor.harness = "fake".to_owned();
+        let registry_path = scratch.dir.join("registry.toml");
+        let tasks =
+            crate::tasks::Tasks::open(scratch.dir.join("tasks"), scratch.dir.join("signals"))
+                .expect("tasks");
+        let state = PeerState::new(
+            registry_path.clone(),
+            "server".to_owned(),
+            scratch.dir.join("node/audit.log"),
+            Some(Arc::new(tasks)),
+            vec![executor],
+        );
+        let serving = serve_state(&identity, &registry_path, state);
+        (scratch, identity, serving)
+    }
+
+    fn call(
+        client: &Node,
+        server: &Peer,
+        method: &str,
+        path: &str,
+        body: Option<&str>,
+    ) -> (u16, Value) {
+        let (status, body) =
+            request(&client.identity, server, method, path, body).expect("request");
+        (status, serde_json::from_str(&body).expect("json"))
+    }
+
+    const SPAWN: &str = r#"{"harness":"fake","project":"app","title":"Remote","instruction":"go"}"#;
+
+    #[test]
+    fn a_peer_with_tasks_launches_and_reads_but_needs_control_to_cancel() {
+        let client = Node::new("client-t");
+        let (_scratch, identity, (address, shutdown, handle)) =
+            task_node("peer-tasks", &client, "\"tasks\"");
+        let server = Peer {
+            id: "server".to_owned(),
+            address,
+            fingerprint: identity.fingerprint(),
+            grants: Vec::new(),
+        };
+        let (status, task) = call(&client, &server, "POST", "/peer/v1/tasks", Some(SPAWN));
+        assert_eq!(status, 201, "{task}");
+        assert_eq!(task["created_by"], "peer:laptop");
+        let id = task["id"].as_str().expect("id").to_owned();
+        let (status, listed) = call(&client, &server, "GET", "/peer/v1/tasks", None);
+        assert_eq!(status, 200);
+        assert_eq!(listed["tasks"][0]["id"], id.as_str());
+        assert_eq!(
+            call(
+                &client,
+                &server,
+                "GET",
+                &format!("/peer/v1/tasks/{id}"),
+                None
+            )
+            .0,
+            200
+        );
+        let (status, _) = call(
+            &client,
+            &server,
+            "DELETE",
+            &format!("/peer/v1/tasks/{id}"),
+            None,
+        );
+        assert_eq!(status, 403, "cancelled without a control grant");
+        let elsewhere = SPAWN.replace("\"go\"", "\"go\",\"organization\":\"OBAAS\"");
+        assert_eq!(
+            call(&client, &server, "POST", "/peer/v1/tasks", Some(&elsewhere)).0,
+            404
+        );
+        shutdown.notify_one();
+        handle.join().expect("join");
+    }
+
+    #[test]
+    fn a_peer_with_control_cancels_and_one_without_a_grant_sees_nothing() {
+        let client = Node::new("client-c2");
+        let (_scratch, identity, (address, shutdown, handle)) =
+            task_node("peer-control", &client, "\"tasks\", \"control\"");
+        let server = Peer {
+            id: "server".to_owned(),
+            address,
+            fingerprint: identity.fingerprint(),
+            grants: Vec::new(),
+        };
+        let (_, task) = call(&client, &server, "POST", "/peer/v1/tasks", Some(SPAWN));
+        let id = task["id"].as_str().expect("id").to_owned();
+        let (status, answer) = call(
+            &client,
+            &server,
+            "DELETE",
+            &format!("/peer/v1/tasks/{id}?by=session:x"),
+            None,
+        );
+        assert_eq!(status, 200, "{answer}");
+        assert_eq!(answer["cancel"], "stopping");
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            let (_, task) = call(
+                &client,
+                &server,
+                "GET",
+                &format!("/peer/v1/tasks/{id}"),
+                None,
+            );
+            if task["status"] == "cancelled" {
+                break;
+            }
+            assert!(Instant::now() < deadline, "not cancelled: {task}");
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        shutdown.notify_one();
+        handle.join().expect("join");
+        drop(_scratch);
+        let outsider = Node::new("client-o");
+        let (_scratch, identity, (address, shutdown, handle)) =
+            task_node("peer-none", &client, "\"context\"");
+        let server = Peer {
+            id: "server".to_owned(),
+            address,
+            fingerprint: identity.fingerprint(),
+            grants: Vec::new(),
+        };
+        assert_eq!(
+            call(&client, &server, "POST", "/peer/v1/tasks", Some(SPAWN)).0,
+            404
+        );
+        let (_, listed) = call(&client, &server, "GET", "/peer/v1/tasks", None);
+        assert_eq!(listed["tasks"], json!([]));
+        assert!(request(&outsider.identity, &server, "GET", "/peer/v1/tasks", None).is_err());
+        shutdown.notify_one();
+        handle.join().expect("join");
+    }
+
+    #[test]
+    fn each_peer_has_its_own_request_budget_per_minute() {
+        let state = PeerState::new(
+            PathBuf::new(),
+            "n".to_owned(),
+            PathBuf::new(),
+            None,
+            Vec::new(),
+        );
+        for _ in 0..RATE_LIMIT {
+            assert!(state.admit_rate("laptop"));
+        }
+        assert!(!state.admit_rate("laptop"), "the budget was not enforced");
+        assert!(
+            state.admit_rate("cloud-1"),
+            "one peer's budget limited another"
+        );
     }
 }

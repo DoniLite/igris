@@ -23,6 +23,11 @@ Errors are JSON objects `{"error": "<message>"}` with a 4xx or 5xx status: `401`
 When `[node] listen` is set, the daemon also serves `/peer/v1` on that address to paired nodes only: TLS 1.3, mutual authentication, certificates pinned by fingerprint. Each request is checked against the grants of the calling peer and recorded in `node/audit.log`.
 
 - `GET /peer/v1/health`: `{"status", "node", "version", "api", "peer", "grants"}`, where `peer` is the caller as this node knows it and `grants` what it may do here.
+- `POST /peer/v1/tasks`: launches a task here, like `POST /v1/tasks`. Needs the `tasks` grant for the project's organization; `created_by` becomes `peer:<id>`.
+- `GET /peer/v1/tasks?organization=`, `GET /peer/v1/tasks/{id}?organization=`: tasks of the organizations the caller holds `tasks` for.
+- `DELETE /peer/v1/tasks/{id}?organization=&by=`: needs `control` as well (`403` without it). A protected task stays pending; no peer can confirm.
+
+Without the `tasks` grant for an organization, its projects and tasks answer `404`: a peer learns nothing of what it may not use. Bodies are limited to 256 KB, each peer to 120 requests a minute (`429` beyond), and a connection to two minutes.
 
 ## Endpoints
 
@@ -85,6 +90,8 @@ Every task endpoint takes an optional `organization`: with it, the request sees 
 
 - `POST /v1/tasks` with `{"harness", "project", "title", "instruction", "base"?, "organization"?, "created_by"?}`: creates the worktree on branch `igris/task/<id>` from `base` (default `HEAD`) and starts the harness, `201` with the task. `400` for a malformed request, an unknown harness, an empty instruction, or one over 64 KB; `404` for an unknown project. The request cannot add harness arguments: those come only from `[executors.<harness>] args` in the registry.
 - `GET /v1/tasks?organization=`: the tasks, oldest first.
+- With `node=<peer id>`, `POST /v1/tasks`, `GET /v1/tasks`, `GET /v1/tasks/{id}`, and `DELETE /v1/tasks/{id}` are relayed to that peer's API with this node's identity, carrying `organization` and `by`; the answer is the peer's, each task marked with `"node"`. Confirm, resume, and protect act on this node only.
+- `GET /v1/peers?organization=`: `{"peers": [{"id", "reachable", "grants_given"}]}`, where `grants_given` is what each peer lets this node do there, limited to `organization` when given.
 - `GET /v1/tasks/{id}?organization=`: the task with its `log` (last 500 lines, standard output and error) and `log_dropped`.
 - `DELETE /v1/tasks/{id}?organization=&by=`: asks the task to stop; `by` names who asks, for the audit log. The answer is the task with `cancel`: `stopping` (a launched task: on Unix the process group gets SIGTERM, then SIGKILL after 10 s; on Windows the Job Object is terminated at once; the task ends as `cancelled`, its worktree and branch stay), `signalled` (an observed session or subagent: a stop signal is written, see below), `pending` (a protected task: the request is recorded in `cancel_request` and the task keeps running), or `finished`. A `note` says when a stop reaches further than asked.
 - `POST /v1/tasks/{id}/protect?organization=&by=`: protects the task.

@@ -139,7 +139,51 @@ fn scope(params: &HashMap<String, String>) -> Option<&str> {
     params.get("organization").map(String::as_str)
 }
 
-async fn create_task(State(state): State<AppState>, body: axum::body::Bytes) -> Response {
+/// The query string a relayed request carries: the scope and the actor.
+fn relayed_query(params: &HashMap<String, String>) -> String {
+    let mut query = Vec::new();
+    for key in ["organization", "by"] {
+        if let Some(value) = params.get(key) {
+            query.push(format!("{key}={}", encode(value)));
+        }
+    }
+    if query.is_empty() {
+        String::new()
+    } else {
+        format!("?{}", query.join("&"))
+    }
+}
+
+/// Percent-encodes a query value.
+fn encode(value: &str) -> String {
+    value
+        .bytes()
+        .map(|byte| {
+            if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
+                (byte as char).to_string()
+            } else {
+                format!("%{byte:02X}")
+            }
+        })
+        .collect()
+}
+
+async fn create_task(
+    State(state): State<AppState>,
+    Query(params): Query<HashMap<String, String>>,
+    body: axum::body::Bytes,
+) -> Response {
+    if let Some(node) = params.get("node") {
+        let body = String::from_utf8_lossy(&body).into_owned();
+        return super::peers::forward(
+            state,
+            node.clone(),
+            "POST",
+            "/peer/v1/tasks".to_owned(),
+            Some(body),
+        )
+        .await;
+    }
     let request: crate::tasks::Request = match serde_json::from_slice(&body) {
         Ok(request) => request,
         Err(problem) => {
@@ -186,39 +230,56 @@ async fn create_task(State(state): State<AppState>, body: axum::body::Bytes) -> 
 async fn list_tasks(
     State(state): State<AppState>,
     Query(params): Query<HashMap<String, String>>,
-) -> Answer {
+) -> Response {
+    if let Some(node) = params.get("node") {
+        let path = format!("/peer/v1/tasks{}", relayed_query(&params));
+        return super::peers::forward(state, node.clone(), "GET", path, None).await;
+    }
     let tasks: Vec<Value> = state
         .tasks
         .list(scope(&params))
         .iter()
         .map(|entry| entry.describe(false))
         .collect();
-    Ok(Json(json!({ "tasks": tasks })))
+    Json(json!({ "tasks": tasks })).into_response()
 }
 
 async fn one_task(
     State(state): State<AppState>,
     Path(id): Path<String>,
     Query(params): Query<HashMap<String, String>>,
-) -> Answer {
+) -> Response {
+    if let Err(failure) = valid_id(&id) {
+        return failure.into_response();
+    }
+    if let Some(node) = params.get("node") {
+        let path = format!("/peer/v1/tasks/{id}{}", relayed_query(&params));
+        return super::peers::forward(state, node.clone(), "GET", path, None).await;
+    }
     state
         .tasks
         .get(&id, scope(&params))
-        .map(|entry| Json(entry.describe(true)))
-        .ok_or_else(|| Failure(StatusCode::NOT_FOUND, format!("no task `{id}`")))
+        .map(|entry| Json(entry.describe(true)).into_response())
+        .unwrap_or_else(|| error(StatusCode::NOT_FOUND, &format!("no task `{id}`")))
 }
 
 async fn cancel_task(
     State(state): State<AppState>,
     Path(id): Path<String>,
     Query(params): Query<HashMap<String, String>>,
-) -> Answer {
-    valid_id(&id)?;
+) -> Response {
+    if let Err(failure) = valid_id(&id) {
+        return failure.into_response();
+    }
+    if let Some(node) = params.get("node") {
+        let path = format!("/peer/v1/tasks/{id}{}", relayed_query(&params));
+        return super::peers::forward(state, node.clone(), "DELETE", path, None).await;
+    }
     state
         .tasks
         .cancel(&id, scope(&params), &actor(&params))
-        .map(|(entry, outcome)| Json(cancelled(&entry, outcome)))
-        .ok_or_else(|| Failure(StatusCode::NOT_FOUND, format!("no task `{id}`")))
+        .map(|(entry, outcome)| Json(cancelled(&entry, outcome)).into_response())
+        .unwrap_or_else(|| error(StatusCode::NOT_FOUND, &format!("no task `{id}`")))
 }
 
 #[cfg(test)]

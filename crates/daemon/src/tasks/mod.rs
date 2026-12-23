@@ -11,7 +11,7 @@ mod supervise;
 mod tree;
 
 #[cfg(test)]
-mod testing;
+pub(crate) mod testing;
 
 pub use control::{Cancelled, Observation};
 pub use launch::{Launch, Refusal, Request, prepare};

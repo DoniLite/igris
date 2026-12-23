@@ -5,6 +5,7 @@
 mod doctor;
 mod jobs;
 mod memory;
+mod peers;
 mod policy;
 mod projects;
 mod tasks;
@@ -31,6 +32,7 @@ pub(crate) fn routes() -> Router<AppState> {
         .merge(jobs::routes())
         .merge(memory::routes())
         .merge(tasks::routes())
+        .merge(peers::routes())
 }
 
 /// A failure an endpoint answers with.
