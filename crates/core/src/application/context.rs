@@ -75,9 +75,9 @@ pub fn resolve(inputs: &Inputs<'_>) -> Result<ContextPackage, String> {
             path,
         })
         .collect();
-    let (workspace_rules, documents) = match inputs.space {
+    let (workspace_rules, documents, ideas_waiting) = match inputs.space {
         Some(space_root) => workspace_layers(space_root, project)?,
-        None => (Vec::new(), Vec::new()),
+        None => (Vec::new(), Vec::new(), 0),
     };
     Ok(context::package(&Sources {
         project,
@@ -86,6 +86,7 @@ pub fn resolve(inputs: &Inputs<'_>) -> Result<ContextPackage, String> {
         instructions: &instructions,
         workspace_rules: &workspace_rules,
         documents: &documents,
+        ideas_waiting,
         records: &records,
         limit: inputs.limit,
     }))
@@ -105,14 +106,16 @@ fn rank(scope: &Scope, project: &Project) -> Option<(u8, String)> {
     }
 }
 
-/// The workspace rules (verbatim, narrowest scope first) and documents
-/// (listed with their title) that apply to `project`.
+/// The workspace rules (verbatim, narrowest scope first), documents
+/// (listed with their title), and the number of ideas waiting for review
+/// that apply to `project`.
 fn workspace_layers(
     root: &Path,
     project: &Project,
-) -> Result<(Vec<Instruction>, Vec<String>), String> {
+) -> Result<(Vec<Instruction>, Vec<String>, usize), String> {
     let mut rules = Vec::new();
     let mut documents = Vec::new();
+    let mut ideas_waiting = 0;
     for entry in space::entries(root)? {
         let Entry {
             file_type,
@@ -146,6 +149,14 @@ fn workspace_layers(
                     .unwrap_or_default();
                 documents.push((order, format!("- `{path}`{title}")));
             }
+            FileType::Idea => {
+                let text = read_bounded(&file).unwrap_or_default();
+                if crate::application::ideas::status_of(&text).is_some_and(|status| {
+                    crate::domain::space::IDEAS_WAITING.contains(&status.as_str())
+                }) {
+                    ideas_waiting += 1;
+                }
+            }
             _ => {}
         }
     }
@@ -154,6 +165,7 @@ fn workspace_layers(
     Ok((
         rules.into_iter().map(|(_, rule)| rule).collect(),
         documents.into_iter().map(|(_, line)| line).collect(),
+        ideas_waiting,
     ))
 }
 
@@ -496,6 +508,32 @@ mod tests {
             .expect("notes");
         }
         crate::application::space::check(&space).expect("check");
+        for context in ["Gurren", "Acme"] {
+            crate::application::ideas::add(
+                &space,
+                &format!("{context} idea"),
+                "later",
+                &Scope::Context(context.to_owned()),
+                "test",
+                "2026-12-23",
+            )
+            .expect("idea");
+        }
+        let done = crate::application::ideas::add(
+            &space,
+            "Old one",
+            "",
+            &Scope::All,
+            "test",
+            "2026-12-23",
+        )
+        .expect("idea");
+        crate::application::ideas::set_status(
+            &space,
+            &done.id,
+            crate::application::ideas::Status::Dropped("done".into()),
+        )
+        .expect("drop");
         fx.space = Some(space);
         let text = fx.resolve(&fx.checkout, None);
         let project_at = text
@@ -505,6 +543,14 @@ mod tests {
         let person_at = text.find("Answer in French.").expect("person rules");
         assert!(project_at < context_at && context_at < person_at, "{text}");
         assert!(text.contains("Gurren internal notes"), "{text}");
+        assert!(
+            text.contains("1 idea waits for review"),
+            "only this context's waiting ideas are counted: {text}"
+        );
+        assert!(
+            !text.contains("Gurren idea"),
+            "an idea's content reached the package: {text}"
+        );
         assert!(
             !text.contains("Acme"),
             "another context's rules or notes reached this package: {text}"

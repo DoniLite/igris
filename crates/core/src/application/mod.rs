@@ -1,4 +1,5 @@
 pub mod context;
+pub mod ideas;
 pub mod memory;
 pub mod model_profile;
 pub mod node;

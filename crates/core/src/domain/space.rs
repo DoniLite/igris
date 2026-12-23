@@ -33,7 +33,15 @@ pub enum FileType {
     Recipe,
     Share,
     Kit,
+    Idea,
 }
+
+/// The statuses of an idea (decision 0001 §12): captured and waiting for
+/// review, ripe for framing, promoted into a spec, or dropped.
+pub const IDEA_STATUSES: &[&str] = &["review", "ripe", "promoted", "dropped"];
+
+/// Statuses of ideas still waiting for the owner.
+pub const IDEAS_WAITING: &[&str] = &["review", "ripe"];
 
 impl FileType {
     pub fn parse(name: &str) -> Option<FileType> {
@@ -50,6 +58,7 @@ impl FileType {
             "recipe" => FileType::Recipe,
             "share" => FileType::Share,
             "kit" => FileType::Kit,
+            "idea" => FileType::Idea,
             _ => return None,
         })
     }
@@ -68,6 +77,7 @@ impl FileType {
             FileType::Recipe => "recipe",
             FileType::Share => "share",
             FileType::Kit => "kit",
+            FileType::Idea => "idea",
         }
     }
 
@@ -82,6 +92,7 @@ impl FileType {
                 | FileType::Recipe
                 | FileType::Share
                 | FileType::Kit
+                | FileType::Idea
         )
     }
 
@@ -89,7 +100,7 @@ impl FileType {
     fn scoped(self) -> bool {
         matches!(
             self,
-            FileType::Rules | FileType::Policy | FileType::Document
+            FileType::Rules | FileType::Policy | FileType::Document | FileType::Idea
         )
     }
 }
@@ -379,13 +390,18 @@ fn check_fields(
             _ => Err("a recipe names a `command` (a list) or a `kit`".to_owned()),
         },
         FileType::Share => required("audience"),
+        FileType::Idea => match text_of("status") {
+            Some(status) if IDEA_STATUSES.contains(&status) => Ok(()),
+            Some(status) => Err(format!(
+                "idea status `{status}`: use {}",
+                IDEA_STATUSES.join(", ")
+            )),
+            None => Err("an idea file needs `status`".to_owned()),
+        },
         _ => Ok(()),
     }
 }
 
-/// The front matter of a Markdown file: `---` lines around `key: value`
-/// pairs. `None` without front matter; an error with its line otherwise.
-#[allow(clippy::type_complexity)]
 /// The text of a Markdown file without its front matter.
 pub fn body(text: &str) -> &str {
     let Some(rest) = text.strip_prefix("---") else {
@@ -401,6 +417,9 @@ pub fn body(text: &str) -> &str {
     text
 }
 
+/// The front matter of a Markdown file: `---` lines around `key: value`
+/// pairs. `None` without front matter; an error with its line otherwise.
+#[allow(clippy::type_complexity)]
 fn front_matter(text: &str) -> Option<Result<BTreeMap<String, toml::Value>, (usize, String)>> {
     let mut lines = text.lines();
     if lines.next()?.trim_end() != "---" {
@@ -465,6 +484,17 @@ mod tests {
         assert_eq!(rules.scope, Some(Scope::Context("gurren".to_owned())));
         let note = typed("me/notes/x.md", "---\ntype: document\nschema: 1\n---\nbody");
         assert_eq!(note.scope, Some(Scope::All));
+        let idea = typed(
+            "contexts/gurren/ideas/kit.md",
+            "---\ntype: idea\nschema: 1\nid: kit\nstatus: review\nscope: context:gurren\n---\n# A kit\n",
+        );
+        assert_eq!(idea.file_type, FileType::Idea);
+        assert_eq!(idea.scope, Some(Scope::Context("gurren".to_owned())));
+        let wrong = problem(
+            "ideas/x.md",
+            "---\ntype: idea\nschema: 1\nid: x\nstatus: someday\n---\n",
+        );
+        assert!(wrong.message.contains("status"), "{wrong:?}");
         assert_eq!(body("---\ntype: rules\n---\n# Rules\n"), "# Rules\n");
         assert_eq!(body("# Plain\n---\n"), "# Plain\n---\n");
         assert_eq!(read("README.md", "# Hello"), Read::Untyped);

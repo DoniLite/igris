@@ -40,6 +40,7 @@ Files without a type are ignored: READMEs, notes, and assets can sit next to typ
 | `recipe` | TOML | `id`, `command` (a list) or `kit` | |
 | `share` | TOML | `id`, `audience` | |
 | `kit` | TOML | `id` (or `name`) | see spec 0009 |
+| `idea` | Markdown | `id`, `status` (`review`, `ripe`, `promoted`, `dropped`) | `scope` (default `all`), `captured`, `from`, `promoted_to`, `reason` |
 
 - Ids are plain names: letters, digits, `-`, `_`, `.`, at most 64 characters, not starting with a dot. An id is defined once per type.
 - A scope is `all`, `context:<id>`, `organization:<id>`, or `project:<id>`, and must name a file that exists.
@@ -50,6 +51,8 @@ The context package of a project carries, after the project's own instruction fi
 
 - the `rules` files whose scope is the project, its context or organization, or `all`, in that order, verbatim without front matter and labeled with their path;
 - the `document` files of the same scopes, listed with their path and first `# ` heading, not copied.
+
+- the number of `idea` files of the same scopes waiting for review (`review` or `ripe`), never their content.
 
 A file scoped to another context, organization, or project never reaches the package. A file without `scope` is `all`: it reaches every project, so give company material its scope. The package tells the agent to follow the project's own instructions where a workspace rule disagrees, and to say so.
 

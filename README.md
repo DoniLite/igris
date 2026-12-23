@@ -177,6 +177,10 @@ time_limit = 7200                         # seconds; the default is two hours
 
 An extension runs with the limits of a task: past its time limit its process tree is ended. It inherits your environment and gets `IGRIS_REGISTRY` (the registry path) and `IGRIS_EXE` (the `igris` program) to call back into Igris. Its arguments and exit code pass through unchanged.
 
+## Ideas
+
+An idea that comes while working is not a task: keep it for later instead of letting it into the current work. `igris idea add "TITLE" [--text TEXT] [--scope SCOPE]` saves it in the workspace with status `review`, in an `ideas/` folder next to its scope (by default the project of the current folder, else its context); `igris idea list` shows those waiting, grouped by scope; `igris idea show ID` reads one; `igris idea ripe ID`, `igris idea promote ID --to SPEC`, and `igris idea drop ID --reason TEXT` move it on. The context package only counts the ideas waiting in the project's scopes. Ideas are refused when they look like a secret, and hold at most 4 KB.
+
 ## Context package size
 
 The package is 16 KB at most by default, about 4,000 tokens. For a model with a small context window, ask for less; for a large one, more (4 to 64):

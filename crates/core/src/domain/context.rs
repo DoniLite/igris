@@ -209,6 +209,8 @@ pub struct Sources<'a> {
     pub workspace_rules: &'a [Instruction],
     /// Workspace documents in scope, one line each.
     pub documents: &'a [String],
+    /// Ideas in scope waiting for the owner's review; counted, never shown.
+    pub ideas_waiting: usize,
     /// The package size, in bytes; see `PACKAGE_LIMIT`.
     pub limit: usize,
     /// Records of this project, newest first.
@@ -245,6 +247,20 @@ pub fn package(sources: &Sources<'_>) -> ContextPackage {
             sources.documents.to_vec(),
             10,
             budget(400),
+        ));
+    }
+    if sources.ideas_waiting > 0 {
+        let count = match sources.ideas_waiting {
+            1 => "1 idea waits".to_owned(),
+            n => format!("{n} ideas wait"),
+        };
+        sections.push(section(
+            "Ideas",
+            vec![format!(
+                "{count} for review in this project's scopes: leads kept out of the current work, not tasks. The owner reviews them with `igris idea list`."
+            )],
+            1,
+            300,
         ));
     }
     sections.push(policy_section(sources.policy));
@@ -518,6 +534,7 @@ mod tests {
             instructions: &files,
             workspace_rules: &[],
             documents: &[],
+            ideas_waiting: 0,
             records: &[],
             limit: PACKAGE_LIMIT,
         });
@@ -558,6 +575,7 @@ mod tests {
             instructions: &[],
             workspace_rules: &[],
             documents: &[],
+            ideas_waiting: 0,
             records: &records,
             limit: PACKAGE_LIMIT,
         });
@@ -653,6 +671,7 @@ mod tests {
                 instructions: &files,
                 workspace_rules: &files,
                 documents: &documents,
+                ideas_waiting: 99,
                 records: &records,
                 limit,
             });
@@ -713,6 +732,7 @@ mod tests {
             instructions: &project_files,
             workspace_rules: &rules,
             documents: &documents,
+            ideas_waiting: 0,
             records: &[],
             limit: PACKAGE_LIMIT,
         });
@@ -755,6 +775,7 @@ mod tests {
             instructions: &files,
             workspace_rules: &[],
             documents: &[],
+            ideas_waiting: 0,
             records: &[],
             limit: PACKAGE_LIMIT,
         });

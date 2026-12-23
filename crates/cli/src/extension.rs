@@ -19,6 +19,7 @@ const BUILT_IN: &[&str] = &[
     "focus",
     "help",
     "hook",
+    "idea",
     "mcp",
     "memory",
     "models",
