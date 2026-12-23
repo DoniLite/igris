@@ -100,10 +100,28 @@ struct Indexed {
     env: Option<String>,
 }
 
-#[derive(Debug, Default, Serialize, Deserialize)]
+#[derive(Default, Serialize, Deserialize)]
 struct Values {
     #[serde(default)]
     values: BTreeMap<String, String>,
+}
+
+impl std::fmt::Debug for Values {
+    /// Never the values, even in a debug print.
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("Values")
+            .field("ids", &self.values.keys().collect::<Vec<_>>())
+            .finish()
+    }
+}
+
+/// Changes to this machine's secrets happen one at a time in a process:
+/// the daemon serves several requests at once.
+fn one_at_a_time() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    LOCK.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 /// The file store: values in this machine's state, readable only by the
@@ -124,7 +142,11 @@ impl FileStore {
             Ok(text) => toml::from_str(&text).map_err(|error| {
                 StoreError::Failed(format!("{}: {}", self.path.display(), error.message()))
             }),
-            Err(_) => Ok(Values::default()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Values::default()),
+            Err(error) => Err(StoreError::Failed(format!(
+                "cannot read {}: {error}",
+                self.path.display()
+            ))),
         }
     }
 
@@ -172,6 +194,30 @@ pub fn set(
     machine: &str,
 ) -> Result<Set, String> {
     let id = &wanted.id;
+    if !value.is_empty() {
+        let carries = |text: &str| {
+            text.contains(value)
+                || crate::domain::redact::Redactor::new(&[("v".to_owned(), value.to_owned())])
+                    .redact(text)
+                    != text
+        };
+        if carries(id)
+            || [&wanted.scope, &wanted.env]
+                .into_iter()
+                .flatten()
+                .any(|text| carries(text))
+        {
+            return Err(
+                "the id, scope, or variable holds the value: give the value only as the value"
+                    .to_owned(),
+            );
+        }
+        if wanted.description.as_deref().is_some_and(carries) {
+            return Err(
+                "the description holds the value: describe the secret without it".to_owned(),
+            );
+        }
+    }
     if !is_plain_name(id) {
         return Err(format!("id `{id}` must be a plain name"));
     }
@@ -189,13 +235,7 @@ pub fn set(
             "the value is longer than {VALUE_LIMIT} bytes: keep a file of that size outside Igris and give its path in a secret instead"
         ));
     }
-    if wanted
-        .description
-        .as_deref()
-        .is_some_and(|description| description.contains(value))
-    {
-        return Err("the description holds the value: describe the secret without it".to_owned());
-    }
+    let _alone = one_at_a_time();
     outside_workspace(root, state)?;
     space::check(root)?;
     let entries = space::entries(root)?;
@@ -215,6 +255,11 @@ pub fn set(
     if let Some((path, text)) = &new_description {
         let path = path.clone();
         let file = root.join(&path);
+        if !inside(&path) || !unlinked(root, &path) {
+            return Err(format!(
+                "{path}: its folder leads out of the workspace through a link"
+            ));
+        }
         if let Some(parent) = file.parent() {
             fs::create_dir_all(parent)
                 .map_err(|error| format!("cannot create {}: {error}", parent.display()))?;
@@ -239,15 +284,17 @@ pub fn set(
             space::check(root)?;
             return Err(format!("{path}: {}", problem.message));
         }
-        let agreed = read_description(root, &path).unwrap_or_default();
-        set.store = keep(state, os, id, value, agreed)?;
+        // The description first: a value is never kept for a secret whose
+        // description did not go in.
         set.commit = space_sync::commit_paths(
             root,
             machine,
             &[path.clone(), CATALOG.to_owned()],
             &format!("igris: describe secret {id}"),
         )?;
-        set.described = Some(path);
+        set.described = Some(path.clone());
+        let agreed = read_description(root, &path).unwrap_or_default();
+        set.store = keep(state, os, id, value, agreed)?;
     } else {
         let path = existing.map(|entry| entry.path.clone()).unwrap_or_default();
         let agreed = read_description(root, &path)
@@ -347,6 +394,20 @@ fn read_description(root: &Path, path: &str) -> Option<Read> {
         env: text_of("env"),
         description: text_of("description"),
     })
+}
+
+/// Whether no part of `path` under `root` that exists is a link.
+fn unlinked(root: &Path, path: &str) -> bool {
+    let mut current = root.to_path_buf();
+    for part in Path::new(path).components() {
+        current.push(part);
+        match fs::symlink_metadata(&current) {
+            Ok(metadata) if metadata.file_type().is_symlink() => return false,
+            Ok(_) => {}
+            Err(_) => return true,
+        }
+    }
+    true
 }
 
 /// The text of the workspace file at `path`, unless the path is not plain
@@ -481,9 +542,30 @@ pub fn remove(
     if !is_plain_name(id) {
         return Err(format!("id `{id}` must be a plain name"));
     }
+    let _alone = one_at_a_time();
     let mut index = load_index(state)?;
     let indexed = index.secrets.iter().find(|known| known.id == id).cloned();
     let had_value = indexed.is_some();
+    let described = if description {
+        space::entries(root)?.into_iter().find(|entry| {
+            entry.file_type == FileType::Secret
+                && entry.id.as_deref() == Some(id)
+                && inside(&entry.path)
+        })
+    } else {
+        None
+    };
+    if !had_value && described.is_none() {
+        return Err(format!("no secret `{id}` on this machine"));
+    }
+    if let Some(entry) = &described
+        && !unlinked(root, &entry.path)
+    {
+        return Err(format!(
+            "{}: a link on its way; Igris removes nothing through it",
+            entry.path
+        ));
+    }
     match os.remove(id) {
         Ok(()) => {}
         // A value the system's store keeps must not be forgotten while it
@@ -510,28 +592,16 @@ pub fn remove(
     index.secrets.retain(|known| known.id != id);
     save_index(state, &index)?;
     let mut commit = None;
-    let mut had_description = false;
-    if description {
-        let entries = space::entries(root)?;
-        if let Some(entry) = entries.iter().find(|entry| {
-            entry.file_type == FileType::Secret
-                && entry.id.as_deref() == Some(id)
-                && inside(&entry.path)
-        }) {
-            had_description = true;
-            fs::remove_file(root.join(&entry.path))
-                .map_err(|error| format!("cannot remove {}: {error}", entry.path))?;
-            space::check(root)?;
-            commit = space_sync::commit_paths(
-                root,
-                machine,
-                &[entry.path.clone(), CATALOG.to_owned()],
-                &format!("igris: remove secret {id}"),
-            )?;
-        }
-    }
-    if !had_value && !had_description {
-        return Err(format!("this machine holds no value for `{id}`"));
+    if let Some(entry) = described {
+        fs::remove_file(root.join(&entry.path))
+            .map_err(|error| format!("cannot remove {}: {error}", entry.path))?;
+        space::check(root)?;
+        commit = space_sync::commit_paths(
+            root,
+            machine,
+            &[entry.path.clone(), CATALOG.to_owned()],
+            &format!("igris: remove secret {id}"),
+        )?;
     }
     Ok(commit)
 }
@@ -632,7 +702,8 @@ fn load_index(state: &Path) -> Result<Index, String> {
     match fs::read_to_string(&path) {
         Ok(text) => toml::from_str(&text)
             .map_err(|error| format!("{}: {}", path.display(), error.message())),
-        Err(_) => Ok(Index::default()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Index::default()),
+        Err(error) => Err(format!("cannot read {}: {error}", path.display())),
     }
 }
 
@@ -659,13 +730,16 @@ fn write_private(path: &Path, text: &str) -> Result<(), String> {
             path.display()
         ));
     }
-    // A new file of this process alone, never one planted beforehand.
+    // A new file of this write alone, never one planted beforehand nor
+    // one another thread of this process is writing.
+    static WRITES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let temporary = parent.join(format!(
-        ".{}.{}.tmp",
+        ".{}.{}.{}.tmp",
         path.file_name()
             .and_then(|name| name.to_str())
             .unwrap_or("secrets"),
-        std::process::id()
+        std::process::id(),
+        WRITES.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
     ));
     let _ = fs::remove_file(&temporary);
     let mut options = fs::OpenOptions::new();
@@ -1127,6 +1201,121 @@ mod tests {
             .given;
         assert_eq!(mine.len(), 2);
         assert!(mine.iter().any(|secret| secret.value == "p3rs0nal-v4lue"));
+    }
+
+    /// A machine without a system store, usable from several threads.
+    struct NoStore;
+
+    impl Keystore for NoStore {
+        fn set(&self, _: &str, _: &str) -> Result<(), StoreError> {
+            Err(StoreError::Unavailable("no session bus".to_owned()))
+        }
+        fn get(&self, _: &str) -> Result<Option<String>, StoreError> {
+            Err(StoreError::Unavailable("no session bus".to_owned()))
+        }
+        fn remove(&self, _: &str) -> Result<(), StoreError> {
+            Err(StoreError::Unavailable("no session bus".to_owned()))
+        }
+    }
+
+    #[test]
+    fn simultaneous_sets_in_one_process_keep_every_secret() {
+        let m = machine("together");
+        std::thread::scope(|scope| {
+            for n in 0..6 {
+                let (space, state) = (&m.space, &m.state);
+                scope.spawn(move || {
+                    let wanted = Description {
+                        id: format!("acme.key{n}"),
+                        scope: Some("organization:acme".to_owned()),
+                        env: Some(format!("KEY_{n}")),
+                        description: None,
+                    };
+                    set(
+                        space,
+                        state,
+                        &NoStore,
+                        &wanted,
+                        &format!("v4lue-numb3r-{n}"),
+                        "laptop",
+                    )
+                    .expect("set");
+                });
+            }
+        });
+        let listed = list(&m.space, &m.state, &NoStore).expect("list");
+        assert_eq!(listed.len(), 6, "{listed:?}");
+        for n in 0..6 {
+            assert_eq!(
+                value(&m.state, &NoStore, &format!("acme.key{n}")).expect("value"),
+                Some(format!("v4lue-numb3r-{n}"))
+            );
+        }
+    }
+
+    #[test]
+    fn a_state_that_cannot_be_read_is_never_taken_for_an_empty_one() {
+        let m = machine("unreadable");
+        set(&m.space, &m.state, &NoStore, &coolify(), VALUE, "laptop").expect("set");
+        let values = folder(&m.state).join("values.toml");
+        let kept = std::fs::read_to_string(&values).expect("values");
+        // A folder in its place reads as an error, not as nothing.
+        std::fs::remove_file(&values).expect("remove");
+        std::fs::create_dir(&values).expect("dir");
+        let mut other = coolify();
+        other.id = "acme.other".to_owned();
+        assert!(
+            set(
+                &m.space,
+                &m.state,
+                &NoStore,
+                &other,
+                "an0ther-v4lue",
+                "laptop"
+            )
+            .is_err()
+        );
+        std::fs::remove_dir(&values).expect("rmdir");
+        std::fs::write(&values, &kept).expect("restore");
+        let index = folder(&m.state).join("index.toml");
+        let indexed = std::fs::read_to_string(&index).expect("index");
+        std::fs::remove_file(&index).expect("remove");
+        std::fs::create_dir(&index).expect("dir");
+        assert!(list(&m.space, &m.state, &NoStore).is_err());
+        std::fs::remove_dir(&index).expect("rmdir");
+        std::fs::write(&index, indexed).expect("restore");
+    }
+
+    #[test]
+    fn the_value_never_lands_in_an_id_a_scope_a_variable_or_an_encoded_description() {
+        let m = machine("smuggled");
+        let os = memory(true);
+        let value = "plainname-v4lue-42";
+        let mut as_id = coolify();
+        as_id.id = value.to_owned();
+        let mut as_env = coolify();
+        as_env.env = Some("TOKEN_plainname_v4lue".to_owned());
+        let env_value = "TOKEN_plainname_v4lue";
+        let mut encoded = coolify();
+        encoded.description = Some(format!(
+            "token {}",
+            base64::Engine::encode(&base64::engine::general_purpose::STANDARD, value)
+        ));
+        let mut padded = coolify();
+        padded.description = Some(format!("token {value}"));
+        for (wanted, secret) in [
+            (&as_id, value),
+            (&as_env, env_value),
+            (&encoded, value),
+            (&padded, value),
+        ] {
+            let refused = set(&m.space, &m.state, &os, wanted, secret, "laptop");
+            assert!(
+                refused.as_ref().is_err_and(|error| !error.contains(secret)),
+                "{refused:?}"
+            );
+        }
+        assert!(os.values.borrow().is_empty());
     }
 
     fn ids(gift: Gift) -> Vec<String> {

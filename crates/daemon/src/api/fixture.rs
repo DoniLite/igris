@@ -106,6 +106,10 @@ impl Fixture {
         }
     }
 
+    pub(crate) fn port(&self) -> u16 {
+        self.port
+    }
+
     pub(crate) fn keystore_is_empty(&self) -> bool {
         self.keystore.0.lock().expect("memory").is_empty()
     }

@@ -20,6 +20,8 @@ pub(super) fn routes() -> Router<AppState> {
     Router::new()
         .route("/v1/secrets", get(list))
         .route("/v1/secrets/{id}", post(set).delete(remove))
+        // A value is at most 1 KB: a body is never much more.
+        .layer(axum::extract::DefaultBodyLimit::max(16 * 1024))
 }
 
 /// A value to keep; `scope`, `env`, and `description` describe a new
@@ -42,10 +44,12 @@ fn places(registry: &Option<Registry>, state: &AppState) -> Result<(PathBuf, Pat
     let root = registry
         .as_ref()
         .and_then(Registry::space_root)
+        .filter(|root| root.join(igris::domain::space::MARKER).is_file())
         .ok_or_else(|| {
             Failure(
                 StatusCode::CONFLICT,
-                "this node has no workspace: run `igris space start` first".to_owned(),
+                "this node has no workspace (or it is gone): run `igris space start` first"
+                    .to_owned(),
             )
         })?;
     let machine_state = state
@@ -92,7 +96,14 @@ async fn set(
             &request.value,
             &machine,
         )
-        .map_err(|message| Failure(StatusCode::BAD_REQUEST, message))?;
+        .map_err(|message| {
+            // Whatever a refusal says, it never carries the value.
+            let hide = igris::domain::redact::Redactor::new(&[(
+                "value".to_owned(),
+                request.value.clone(),
+            )]);
+            Failure(StatusCode::BAD_REQUEST, hide.redact(&message))
+        })?;
         Ok(Json(json!({
             "id": id,
             "store": kept.store,
@@ -259,6 +270,39 @@ mod tests {
         assert_eq!(status, 200, "{removed}");
         assert_eq!(fixture.get("/v1/secrets").1["secrets"], json!([]));
         assert!(fixture.keystore_is_empty());
+    }
+
+    #[test]
+    fn a_value_sent_as_the_id_is_refused_without_coming_back() {
+        let fixture = Fixture::start("secrets-id", None);
+        with_workspace(&fixture);
+        let path = format!("/v1/secrets/{VALUE}");
+        let body = json!({"value": VALUE, "env": "X"}).to_string();
+        let (status, answer) = fixture.call("POST", &path, Some(&body));
+        assert_eq!(status, 400, "{answer}");
+        assert!(!answer.to_string().contains(VALUE), "{answer}");
+        assert!(fixture.keystore_is_empty());
+        let big = json!({"value": "x".repeat(64 * 1024), "env": "X"}).to_string();
+        let (status, _) = crate::client::request(
+            fixture.port(),
+            "POST",
+            "/v1/secrets/a.b",
+            Some(crate::api::fixture::TOKEN),
+            Some(&big),
+        )
+        .expect("request");
+        assert_eq!(status, 413);
+    }
+
+    #[test]
+    fn a_workspace_that_is_gone_is_refused_plainly() {
+        let fixture = Fixture::start("secrets-gone", None);
+        let space = with_workspace(&fixture);
+        fs::remove_dir_all(&space).expect("remove");
+        let (status, body) = fixture.get("/v1/secrets");
+        assert_eq!(status, 409, "{body}");
+        let deleted = fixture.call("DELETE", "/v1/secrets/a.b?description=true", None);
+        assert_eq!(deleted.0, 409, "{}", deleted.1);
     }
 
     #[test]

@@ -23,12 +23,24 @@ impl Os {
     /// another registry (a scratch machine, a test) gets a service of its
     /// own, so the two never share values.
     pub fn for_registry(registry_path: &Path) -> Self {
-        let default = crate::application::registry::default_path().ok();
-        let service = if default.as_deref() == Some(registry_path) {
+        // One registry reached by two spellings (relative, a link, other
+        // separators) keeps one service.
+        let plain = |path: &Path| {
+            let real = std::fs::canonicalize(path)
+                .or_else(|_| std::path::absolute(path))
+                .unwrap_or_else(|_| path.to_path_buf());
+            let text = real.display().to_string();
+            text.strip_prefix(r"\\?\").unwrap_or(&text).to_owned()
+        };
+        let path = plain(registry_path);
+        let default = crate::application::registry::default_path()
+            .ok()
+            .map(|default| plain(&default));
+        let service = if default.as_deref() == Some(path.as_str()) {
             "igris".to_owned()
         } else {
             use sha2::{Digest, Sha256};
-            let digest = Sha256::digest(registry_path.display().to_string().as_bytes());
+            let digest = Sha256::digest(path.as_bytes());
             let short: String = digest
                 .iter()
                 .take(4)

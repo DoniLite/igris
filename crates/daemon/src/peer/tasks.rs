@@ -100,8 +100,12 @@ async fn spawn(
             Refusal::Failed(message) => error(StatusCode::INTERNAL_SERVER_ERROR, &message),
         })?;
         // This node's own secrets, for its own task: never the requester's.
-        let keystore = igris::adapters::keystore::Os::for_registry(&state.registry_path);
-        crate::tasks::give_secrets(&mut launch, &registry, &state.registry_path, &keystore);
+        crate::tasks::give_secrets(
+            &mut launch,
+            &registry,
+            &state.registry_path,
+            state.keystore.as_ref(),
+        );
         let entry = tasks
             .start(launch)
             .map_err(|message| error(StatusCode::INTERNAL_SERVER_ERROR, &message))?;

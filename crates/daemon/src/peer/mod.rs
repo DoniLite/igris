@@ -57,6 +57,8 @@ pub(crate) struct PeerState {
     pub executors: Arc<Vec<igris::domain::task::Executor>>,
     /// Requests per peer in the current minute.
     pub rate: Arc<Mutex<HashMap<String, (Instant, u32)>>>,
+    /// Where this node's secret values are kept, as for the loopback API.
+    pub keystore: Arc<dyn igris::application::secrets::Keystore + Send + Sync>,
 }
 
 impl PeerState {
@@ -72,13 +74,14 @@ impl PeerState {
             .map(|dir| dir.join("policies"))
             .unwrap_or_else(|| PathBuf::from("policies"));
         PeerState {
-            registry_path,
             policies_dir,
             node,
             audit,
             tasks,
+            keystore: Arc::new(igris::adapters::keystore::Os::for_registry(&registry_path)),
             executors: Arc::new(executors),
             rate: Arc::default(),
+            registry_path,
         }
     }
 

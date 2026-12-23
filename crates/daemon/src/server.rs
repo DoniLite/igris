@@ -114,6 +114,7 @@ pub fn serve(listener: TcpListener, config: Config) -> Result<(), String> {
                 state.config.executors.clone(),
             );
             peer_state.policies_dir = state.config.policies_dir.clone();
+            peer_state.keystore = state.config.keystore.clone();
             let app = crate::peer::router(peer_state);
             tokio::spawn(crate::peer::serve(
                 listener,
