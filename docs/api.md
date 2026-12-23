@@ -22,7 +22,7 @@ Errors are JSON objects `{"error": "<message>"}` with a 4xx or 5xx status: `401`
 
 When `[node] listen` is set, the daemon also serves `/peer/v1` on that address to paired nodes only: TLS 1.3, mutual authentication, certificates pinned by fingerprint. Each request is checked against the grants of the calling peer and recorded in `node/audit.log`.
 
-- `GET /peer/v1/health`: `{"status", "node", "version", "api", "peer", "grants"}`, where `peer` is the caller as this node knows it and `grants` what it may do here.
+- `GET /peer/v1/health`: `{"status", "node", "version", "api", "peer", "grants"}`, where `peer` is the caller as this node knows it and `grants` what it may do here: its grants that have not expired, each with `expires` (a UTC time, or `null`).
 - `POST /peer/v1/tasks`: launches a task here, like `POST /v1/tasks`. Needs the `tasks` grant for the project's organization; `created_by` becomes `peer:<id>`.
 - `GET /peer/v1/tasks?organization=`, `GET /peer/v1/tasks/{id}?organization=`: tasks of the organizations the caller holds `tasks` for.
 - `DELETE /peer/v1/tasks/{id}?organization=&by=`: needs `control` as well (`403` without it). A protected task stays pending; no peer can confirm.

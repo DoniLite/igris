@@ -88,15 +88,18 @@ igris memory search "loopback token" --organization Gurren
 
 ## Nodes and peers
 
-Igris nodes on several machines (a laptop, a cloud instance) talk to each other directly, over a network you provide (LAN, VPN, tailnet). Each node has an identity: an Ed25519 key and a self-signed certificate in `node/` next to the registry. Peers connect with TLS 1.3 and mutual authentication, each pinning the other's certificate fingerprint; there is no certificate authority.
+Igris nodes on several machines (a laptop, a cloud instance) talk to each other directly, over a network you provide (LAN, VPN, tailnet). Each node has an identity: an Ed25519 key and a self-signed certificate in `node/` next to the registry. The key is encrypted for your Windows user with DPAPI, and readable only by you (mode 0600) elsewhere. Peers connect with TLS 1.3 and mutual authentication, each pinning the other's certificate fingerprint; there is no certificate authority.
 
 ```powershell
 igris node init --id laptop --listen 100.64.0.5:7843
 igris node pair                     # prints this node's pairing code
 igris node pair igris-pair:...      # records the other node, prints this node's code for it
-igris node grant cloud-1 --organization Gurren --capability context,tasks
-igris node peers                    # reachability and grants
+igris node grant cloud-1 --organization Gurren --capability context,tasks --expires 7d
+igris node peers                    # reachability, verification codes, and grants
+igris node audit                    # the latest peer requests
 ```
+
+Pairing prints a six-digit verification code computed from both fingerprints. Compare it on both machines: when the codes differ, one side pinned a certificate other than the other node's, so unpair it. `--expires` takes `30m`, `12h`, `7d`, or a UTC time, and sets when the organization's whole grant ends; an expired grant gives nothing. `igris node rotate --yes` replaces this node's key; it prints the command each peer runs to pin the new one, `igris node pair --replace <code>`, which keeps that peer's grants.
 
 With the `tasks` grant, a peer can launch tasks on this node and follow them; with `control`, cancel them: `igris task spawn --node cloud-1 ...`, `igris task list --node cloud-1`, `igris task cancel <id> --node cloud-1`, and the MCP task tools with `node`. Answers from another node reach agents marked as remote content, data rather than instructions.
 

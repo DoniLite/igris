@@ -11,6 +11,7 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Extension, Json, Router};
+use igris::adapters::clock;
 use igris::application::registry;
 use igris::domain::peer::{Capability, Peer};
 use igris::domain::task::is_task_id;
@@ -59,7 +60,7 @@ async fn spawn(
             .iter()
             .find(|project| project.id == request.project)
             .map(|project| project.organization.clone())
-            .filter(|organization| peer.allows(organization, Capability::Tasks))
+            .filter(|organization| peer.allows(organization, Capability::Tasks, &clock::now()))
             .ok_or_else(|| not_found(&format!("project `{}`", request.project)))?;
         // The requester may narrow the scope to its agent's organization;
         // what it may reach is decided here, by the grant.
@@ -120,7 +121,7 @@ async fn list(
         .iter()
         .filter(|entry| {
             let organization = entry.task().organization;
-            peer.allows(&organization, Capability::Tasks)
+            peer.allows(&organization, Capability::Tasks, &clock::now())
                 && scope.is_none_or(|scope| scope == &organization)
         })
         .map(|entry| entry.describe(false))
@@ -142,7 +143,7 @@ fn visible(
         .get(id, None)
         .filter(|entry| {
             let organization = entry.task().organization;
-            peer.allows(&organization, Capability::Tasks)
+            peer.allows(&organization, Capability::Tasks, &clock::now())
                 && scope.is_none_or(|scope| scope == &organization)
         })
         .ok_or_else(|| not_found(&format!("task `{id}`")))?;

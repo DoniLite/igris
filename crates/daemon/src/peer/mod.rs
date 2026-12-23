@@ -7,7 +7,7 @@ mod identity;
 mod tasks;
 mod tls;
 
-pub use identity::{Identity, fingerprint};
+pub use identity::{Identity, fingerprint, verification_code};
 pub use tls::{request, server_config};
 
 use axum::extract::{Request, State};
@@ -16,6 +16,7 @@ use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
+use igris::adapters::clock;
 use igris::application::registry;
 use igris::domain::peer::{Capability, Peer};
 use serde_json::{Value, json};
@@ -133,7 +134,7 @@ pub(crate) fn require(
     organization: &str,
     capability: Capability,
 ) -> Result<(), Response> {
-    if peer.allows(organization, capability) {
+    if peer.allows(organization, capability, &clock::now()) {
         Ok(())
     } else {
         Err(error(
@@ -151,12 +152,18 @@ async fn health(
     State(state): State<PeerState>,
     axum::Extension(peer): axum::Extension<Peer>,
 ) -> Json<Value> {
+    let now = clock::now();
     let grants: Vec<Value> = peer
         .grants
         .iter()
-        .map(
-            |grant| json!({"organization": grant.organization, "capabilities": grant.capabilities}),
-        )
+        .filter(|grant| grant.active(&now))
+        .map(|grant| {
+            json!({
+                "organization": grant.organization,
+                "capabilities": grant.capabilities,
+                "expires": grant.expires,
+            })
+        })
         .collect();
     Json(json!({
         "status": "ok",
@@ -351,6 +358,7 @@ mod tests {
         let grants = vec![Grant {
             organization: "Gurren".to_owned(),
             capabilities: vec![Capability::Context],
+            expires: None,
         }];
         server.write_registry(&[client.as_peer("laptop", "127.0.0.1:1", grants)]);
         let (address, shutdown, handle) = serve_node(&server);
@@ -413,10 +421,15 @@ mod tests {
             grants: vec![Grant {
                 organization: "Gurren".to_owned(),
                 capabilities: vec![Capability::Tasks],
+                expires: None,
             }],
         };
         assert!(require(&peer, "Gurren", Capability::Tasks).is_ok());
         let refused = require(&peer, "OBAAS", Capability::Tasks).expect_err("refused");
+        assert_eq!(refused.status(), StatusCode::FORBIDDEN);
+        let mut expired = peer.clone();
+        expired.grants[0].expires = Some("2020-01-01T00:00:00Z".to_owned());
+        let refused = require(&expired, "Gurren", Capability::Tasks).expect_err("expired");
         assert_eq!(refused.status(), StatusCode::FORBIDDEN);
     }
 

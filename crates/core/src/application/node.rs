@@ -23,9 +23,10 @@ pub fn set_node(registry_path: &Path, id: &str, listen: Option<&str>) -> Result<
 }
 
 /// Records `peer` without grants, or updates the address of a peer already
-/// known with the same fingerprint. A different peer under the same id is
-/// refused: unpair it first.
-pub fn add_peer(registry_path: &Path, peer: &Peer) -> Result<(), String> {
+/// known with the same fingerprint. A different certificate under the same
+/// id is refused unless `replace`: after the other node rotated its key,
+/// the person pairing again says so, and its grants are kept.
+pub fn add_peer(registry_path: &Path, peer: &Peer, replace: bool) -> Result<(), String> {
     registry_file::update(registry_path, |document| {
         let peers = peers(document)?;
         if let Some(existing) = peers
@@ -34,10 +35,13 @@ pub fn add_peer(registry_path: &Path, peer: &Peer) -> Result<(), String> {
         {
             if existing.get("fingerprint").and_then(Item::as_str) != Some(peer.fingerprint.as_str())
             {
-                return Err(format!(
-                    "peer {} is already paired with another certificate; run `igris node unpair {}` first",
-                    peer.id, peer.id
-                ));
+                if !replace {
+                    return Err(format!(
+                        "peer {} is already paired with another certificate; if it rotated its key, pair again with --replace after comparing the verification code",
+                        peer.id
+                    ));
+                }
+                existing["fingerprint"] = value(&peer.fingerprint);
             }
             existing["address"] = value(&peer.address);
             return Ok(());
@@ -52,11 +56,13 @@ pub fn add_peer(registry_path: &Path, peer: &Peer) -> Result<(), String> {
 }
 
 /// Adds `capabilities` for `organization` to a peer's grants.
+/// `expires`, when given, replaces when the organization's grant ends.
 pub fn grant(
     registry_path: &Path,
     peer_id: &str,
     organization: &str,
     capabilities: &[Capability],
+    expires: Option<&str>,
 ) -> Result<(), String> {
     registry_file::update(registry_path, |document| {
         let peer = peer_table(document, peer_id)?;
@@ -68,11 +74,17 @@ pub fn grant(
             let mut current = capabilities_of(grant);
             current.extend_from_slice(capabilities);
             grant["capabilities"] = capability_array(current);
+            if let Some(expires) = expires {
+                grant["expires"] = value(expires);
+            }
             return Ok(());
         }
         let mut grant = Table::new();
         grant["organization"] = value(organization);
         grant["capabilities"] = capability_array(capabilities.to_vec());
+        if let Some(expires) = expires {
+            grant["expires"] = value(expires);
+        }
         grants.push(grant);
         Ok(())
     })
@@ -220,15 +232,23 @@ mod tests {
     fn pairing_and_grants_edit_the_registry_keeping_comments() {
         let fixture = Fixture::new("grants");
         set_node(&fixture.path(), "laptop", Some("127.0.0.1:7843")).expect("node");
-        add_peer(&fixture.path(), &cloud()).expect("pair");
+        add_peer(&fixture.path(), &cloud(), false).expect("pair");
         grant(
             &fixture.path(),
             "cloud-1",
             "Gurren",
             &[Capability::Tasks, Capability::Context],
+            None,
         )
         .expect("grant");
-        grant(&fixture.path(), "cloud-1", "Gurren", &[Capability::Control]).expect("grant");
+        grant(
+            &fixture.path(),
+            "cloud-1",
+            "Gurren",
+            &[Capability::Control],
+            None,
+        )
+        .expect("grant");
         let text = fs::read_to_string(fixture.path()).expect("read");
         assert!(text.starts_with("# my registry\n"), "{text}");
         let loaded = registry::load(&fixture.path()).expect("valid");
@@ -237,18 +257,25 @@ mod tests {
             Some("laptop")
         );
         let peer = loaded.peer("cloud-1").expect("peer");
-        assert!(peer.allows("Gurren", Capability::Control));
-        assert!(peer.allows("Gurren", Capability::Context));
-        assert!(!peer.allows("Gurren", Capability::Workspace));
-        assert!(!peer.allows("OBAAS", Capability::Tasks));
+        assert!(peer.allows("Gurren", Capability::Control, "2026-01-01T00:00:00Z"));
+        assert!(peer.allows("Gurren", Capability::Context, "2026-01-01T00:00:00Z"));
+        assert!(!peer.allows("Gurren", Capability::Workspace, "2026-01-01T00:00:00Z"));
+        assert!(!peer.allows("OBAAS", Capability::Tasks, "2026-01-01T00:00:00Z"));
     }
 
     #[test]
     fn revoking_takes_back_capabilities_then_organizations() {
         let fixture = Fixture::new("revoke");
-        add_peer(&fixture.path(), &cloud()).expect("pair");
-        grant(&fixture.path(), "cloud-1", "Gurren", &Capability::ALL).expect("grant");
-        grant(&fixture.path(), "cloud-1", "OBAAS", &[Capability::Context]).expect("grant");
+        add_peer(&fixture.path(), &cloud(), false).expect("pair");
+        grant(&fixture.path(), "cloud-1", "Gurren", &Capability::ALL, None).expect("grant");
+        grant(
+            &fixture.path(),
+            "cloud-1",
+            "OBAAS",
+            &[Capability::Context],
+            None,
+        )
+        .expect("grant");
         revoke(
             &fixture.path(),
             "cloud-1",
@@ -261,8 +288,8 @@ mod tests {
             .peer("cloud-1")
             .cloned()
             .expect("peer");
-        assert!(!peer.allows("Gurren", Capability::Control));
-        assert!(peer.allows("Gurren", Capability::Tasks));
+        assert!(!peer.allows("Gurren", Capability::Control, "2026-01-01T00:00:00Z"));
+        assert!(peer.allows("Gurren", Capability::Tasks, "2026-01-01T00:00:00Z"));
         revoke(&fixture.path(), "cloud-1", None, &[]).expect("revoke all");
         let peer = registry::load(&fixture.path())
             .expect("valid")
@@ -275,17 +302,17 @@ mod tests {
     #[test]
     fn a_different_certificate_under_a_known_id_is_refused() {
         let fixture = Fixture::new("conflict");
-        add_peer(&fixture.path(), &cloud()).expect("pair");
+        add_peer(&fixture.path(), &cloud(), false).expect("pair");
         let mut moved = cloud();
         moved.address = "10.0.0.2:7843".to_owned();
-        add_peer(&fixture.path(), &moved).expect("same certificate, new address");
+        add_peer(&fixture.path(), &moved, false).expect("same certificate, new address");
         assert_eq!(
             registry::load(&fixture.path()).expect("valid").peers[0].address,
             "10.0.0.2:7843"
         );
         let mut other = cloud();
         other.fingerprint = format!("sha256:{}", "cd".repeat(32));
-        assert!(add_peer(&fixture.path(), &other).is_err());
+        assert!(add_peer(&fixture.path(), &other, false).is_err());
         unpair(&fixture.path(), "cloud-1").expect("unpair");
         assert!(
             registry::load(&fixture.path())
@@ -297,11 +324,37 @@ mod tests {
     }
 
     #[test]
+    fn a_rotated_peer_is_replaced_keeping_its_grants() {
+        let fixture = Fixture::new("rotated");
+        add_peer(&fixture.path(), &cloud(), false).expect("pair");
+        grant(
+            &fixture.path(),
+            "cloud-1",
+            "Gurren",
+            &[Capability::Tasks],
+            Some("2027-01-01T00:00:00Z"),
+        )
+        .expect("grant");
+        let mut rotated = cloud();
+        rotated.fingerprint = format!("sha256:{}", "cd".repeat(32));
+        add_peer(&fixture.path(), &rotated, true).expect("replace");
+        let loaded = registry::load(&fixture.path()).expect("valid");
+        let peer = loaded.peer("cloud-1").expect("peer");
+        assert_eq!(peer.fingerprint, rotated.fingerprint);
+        assert_eq!(
+            peer.grants[0].expires.as_deref(),
+            Some("2027-01-01T00:00:00Z")
+        );
+        assert!(peer.allows("Gurren", Capability::Tasks, "2026-12-31T00:00:00Z"));
+        assert!(!peer.allows("Gurren", Capability::Tasks, "2027-01-02T00:00:00Z"));
+    }
+
+    #[test]
     fn an_edit_that_breaks_the_registry_is_not_written() {
         let fixture = Fixture::new("invalid");
         let mut bad = cloud();
         bad.fingerprint = "md5:nope".to_owned();
-        assert!(add_peer(&fixture.path(), &bad).is_err());
+        assert!(add_peer(&fixture.path(), &bad, false).is_err());
         assert!(
             registry::load(&fixture.path())
                 .expect("unchanged")

@@ -4,13 +4,18 @@ use ::daemon::peer;
 use ::daemon::peer::Identity;
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use igris::adapters::clock;
 use igris::application::{node, registry};
-use igris::domain::peer::{Capability, Peer, is_fingerprint, is_plain_name};
+use igris::domain::peer::{Capability, Peer, expiry_seconds, is_fingerprint, is_plain_name};
 use serde_json::{Value, json};
 
 use crate::{option_value, parse_path};
 
 const CODE_PREFIX: &str = "igris-pair:";
+/// Options that take no value.
+const FLAGS: [&str; 2] = ["--replace", "--yes"];
+/// Audit lines `igris node audit` prints by default.
+const AUDIT_LINES: usize = 50;
 
 pub(crate) fn run(command: &str, args: &[String]) -> Result<(), String> {
     let registry_path = parse_path(args)?;
@@ -58,25 +63,37 @@ pub(crate) fn run(command: &str, args: &[String]) -> Result<(), String> {
                 println!("no peers; pair one with `igris node pair`");
             }
             let identity = Identity::load(&identity_dir).ok();
+            let now = clock::now();
             for peer in &registry.peers {
                 let reach = match &identity {
                     Some(identity) => reachability(identity, peer),
                     None => "unknown (no node identity)".to_owned(),
                 };
                 println!("{} {} — {reach}", peer.id, peer.address);
+                if let Some(identity) = &identity {
+                    println!(
+                        "  verification code {}",
+                        peer::verification_code(&identity.fingerprint(), &peer.fingerprint)
+                    );
+                }
                 if peer.grants.is_empty() {
                     println!("  no grants");
                 }
                 for grant in &peer.grants {
                     let names: Vec<_> = grant.capabilities.iter().map(|c| c.name()).collect();
-                    println!("  {}: {}", grant.organization, names.join(", "));
+                    let until = match &grant.expires {
+                        Some(expires) if !grant.active(&now) => format!(" (expired {expires})"),
+                        Some(expires) => format!(" (until {expires})"),
+                        None => String::new(),
+                    };
+                    println!("  {}: {}{until}", grant.organization, names.join(", "));
                 }
             }
             Ok(())
         }
         "grant" => {
             let peer = positional(args).ok_or(
-                "usage: igris node grant PEER --organization ORG --capability NAME[,NAME] | all",
+                "usage: igris node grant PEER --organization ORG --capability NAME[,NAME] | all [--expires 7d]",
             )?;
             let organization =
                 option_value(args, "--organization").ok_or("--organization is required")?;
@@ -87,9 +104,21 @@ pub(crate) fn run(command: &str, args: &[String]) -> Result<(), String> {
                         .to_owned(),
                 );
             }
-            node::grant(&registry_path, &peer, &organization, &capabilities)?;
+            let expires = option_value(args, "--expires")
+                .map(|spec| expiry_seconds(&spec, unix_now()).map(clock::format_utc))
+                .transpose()?;
+            node::grant(
+                &registry_path,
+                &peer,
+                &organization,
+                &capabilities,
+                expires.as_deref(),
+            )?;
+            let until = expires
+                .map(|expires| format!(" until {expires}"))
+                .unwrap_or_default();
             println!(
-                "granted {} to {peer} for {organization}",
+                "granted {} to {peer} for {organization}{until}",
                 names(&capabilities)
             );
             Ok(())
@@ -115,8 +144,10 @@ pub(crate) fn run(command: &str, args: &[String]) -> Result<(), String> {
             println!("unpaired {peer}");
             Ok(())
         }
+        "rotate" => rotate(args, &registry_path, &identity_dir),
+        "audit" => audit(args, &identity_dir),
         _ => Err(format!(
-            "unknown node command `{command}`; use init, show, pair, peers, grant, revoke, or unpair"
+            "unknown node command `{command}`; use init, show, pair, peers, grant, revoke, unpair, rotate, or audit"
         )),
     }
 }
@@ -150,15 +181,27 @@ fn pair(
         if peer.fingerprint == identity.fingerprint() {
             return Err("this is this node's own code".to_owned());
         }
-        node::add_peer(registry_path, &peer)?;
+        let replace = args.iter().any(|arg| arg == "--replace");
+        node::add_peer(registry_path, &peer, replace)?;
         println!(
             "paired with {} at {} ({})",
             peer.id, peer.address, peer.fingerprint
         );
         println!(
-            "it has no grants yet: `igris node grant {} --organization ORG --capability ...`",
+            "verification code {} — check that {} shows the same code; if not, run `igris node unpair {}`",
+            peer::verification_code(&identity.fingerprint(), &peer.fingerprint),
+            peer.id,
             peer.id
         );
+        let granted = registry::load(registry_path)?
+            .peer(&peer.id)
+            .is_some_and(|known| !known.grants.is_empty());
+        if !granted {
+            println!(
+                "it has no grants yet: `igris node grant {} --organization ORG --capability ...`",
+                peer.id
+            );
+        }
         println!(
             "\nOn {}, if not done yet, run:\n  igris node pair {}",
             peer.id,
@@ -173,6 +216,98 @@ fn pair(
         println!("Then run `igris node pair <its code>` here with the code it prints.");
     }
     Ok(())
+}
+
+/// Replaces this node's key and certificate. Every peer must pair again.
+fn rotate(
+    args: &[String],
+    registry_path: &std::path::Path,
+    identity_dir: &std::path::Path,
+) -> Result<(), String> {
+    let registry = registry::load(registry_path)?;
+    let node = registry
+        .node
+        .as_ref()
+        .ok_or("no node yet; run `igris node init`")?;
+    if !args.iter().any(|arg| arg == "--yes") {
+        return Err(format!(
+            "rotating replaces this node's key: its {} peer(s) refuse it until each pairs again; run `igris node rotate --yes` to go on",
+            registry.peers.len()
+        ));
+    }
+    let identity = Identity::rotate(identity_dir, &node.id)?;
+    println!(
+        "node {} has a new key
+fingerprint {}",
+        node.id,
+        identity.fingerprint()
+    );
+    println!("restart the daemon if it runs: `igris daemon stop` then `igris daemon start`");
+    let Some(address) = option_value(args, "--address").or_else(|| node.listen.clone()) else {
+        return Ok(());
+    };
+    let code = encode(&node.id, &address, &identity.fingerprint());
+    for peer in &registry.peers {
+        println!(
+            "\nOn {}, run:\n  igris node pair --replace {code}\nverification code {}",
+            peer.id,
+            peer::verification_code(&identity.fingerprint(), &peer.fingerprint)
+        );
+    }
+    Ok(())
+}
+
+/// Prints the last peer requests from the audit log, oldest first.
+fn audit(args: &[String], identity_dir: &std::path::Path) -> Result<(), String> {
+    let limit = match option_value(args, "--limit") {
+        Some(text) => text
+            .parse::<usize>()
+            .ok()
+            .filter(|limit| *limit > 0)
+            .ok_or("--limit takes a positive number")?,
+        None => AUDIT_LINES,
+    };
+    let peer_filter = option_value(args, "--peer");
+    let mut lines = Vec::new();
+    for name in ["audit.log.1", "audit.log"] {
+        if let Ok(text) = std::fs::read_to_string(identity_dir.join(name)) {
+            lines.extend(text.lines().map(str::to_owned));
+        }
+    }
+    let entries: Vec<String> = lines
+        .iter()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .filter(|entry| {
+            peer_filter
+                .as_deref()
+                .is_none_or(|peer| entry["peer"].as_str() == Some(peer))
+        })
+        .map(|entry| audit_line(&entry))
+        .collect();
+    if entries.is_empty() {
+        println!("no peer requests recorded");
+    }
+    for line in &entries[entries.len().saturating_sub(limit)..] {
+        println!("{line}");
+    }
+    Ok(())
+}
+
+fn audit_line(entry: &Value) -> String {
+    format!(
+        "{} {} {} {}",
+        entry["time"].as_str().unwrap_or("?"),
+        entry["peer"].as_str().unwrap_or("?"),
+        entry["status"].as_u64().unwrap_or(0),
+        entry["request"].as_str().unwrap_or("?")
+    )
+}
+
+fn unix_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_secs())
+        .unwrap_or_default()
 }
 
 fn encode(id: &str, address: &str, fingerprint: &str) -> String {
@@ -243,6 +378,8 @@ fn positional(args: &[String]) -> Option<String> {
     for arg in args {
         if skip {
             skip = false;
+        } else if FLAGS.contains(&arg.as_str()) {
+            continue;
         } else if arg.starts_with("--") {
             skip = true;
         } else {
@@ -283,6 +420,14 @@ mod tests {
         assert!(decode("igris-pair:%%%").is_err());
         assert!(decode(&encode("../x", "a:1", &fingerprint)).is_err());
         assert!(decode(&encode("x", "a:1", "sha256:short")).is_err());
+    }
+
+    #[test]
+    fn flags_take_no_value() {
+        let args: Vec<String> = ["--replace", "igris-pair:x", "--address", "a:1"]
+            .map(str::to_owned)
+            .to_vec();
+        assert_eq!(positional(&args).as_deref(), Some("igris-pair:x"));
     }
 
     #[test]

@@ -31,6 +31,77 @@ pub struct Peer {
 pub struct Grant {
     pub organization: String,
     pub capabilities: Vec<Capability>,
+    /// When the grant stops applying, `YYYY-MM-DDTHH:MM:SSZ`; never when
+    /// unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires: Option<String>,
+}
+
+impl Grant {
+    /// Whether the grant still applies at `now` (same format as
+    /// `expires`, so the text compares in time order).
+    pub fn active(&self, now: &str) -> bool {
+        self.expires.as_deref().is_none_or(|expires| expires > now)
+    }
+}
+
+/// When a grant given at `now_seconds` (Unix time) for `spec` ends: a
+/// duration such as `30m`, `12h`, or `7d`, or a time
+/// `YYYY-MM-DDTHH:MM:SSZ`. Returns the time as seconds for the caller to
+/// format.
+pub fn expiry_seconds(spec: &str, now_seconds: u64) -> Result<u64, String> {
+    let invalid = || format!("invalid expiry `{spec}`; use 30m, 12h, 7d, or YYYY-MM-DDTHH:MM:SSZ");
+    let spec = spec.trim();
+    let (number, unit) = spec.split_at(spec.len().saturating_sub(1));
+    let factor = match unit {
+        "m" => 60,
+        "h" => 3600,
+        "d" => 86_400,
+        _ => return parse_utc(spec).ok_or_else(invalid),
+    };
+    let count: u64 = number.parse().map_err(|_| invalid())?;
+    if count == 0 {
+        return Err(invalid());
+    }
+    count
+        .checked_mul(factor)
+        .and_then(|duration| now_seconds.checked_add(duration))
+        .ok_or_else(invalid)
+}
+
+/// Seconds since the Unix epoch of `YYYY-MM-DDTHH:MM:SSZ`.
+fn parse_utc(text: &str) -> Option<u64> {
+    let bytes = text.as_bytes();
+    if bytes.len() != 20
+        || bytes[4] != b'-'
+        || bytes[7] != b'-'
+        || bytes[10] != b'T'
+        || bytes[13] != b':'
+        || bytes[16] != b':'
+        || bytes[19] != b'Z'
+    {
+        return None;
+    }
+    let number = |range: std::ops::Range<usize>| text.get(range)?.parse::<i64>().ok();
+    let (year, month, day) = (number(0..4)?, number(5..7)?, number(8..10)?);
+    let (hour, minute, second) = (number(11..13)?, number(14..16)?, number(17..19)?);
+    if !(1..=12).contains(&month)
+        || !(1..=31).contains(&day)
+        || hour > 23
+        || minute > 59
+        || second > 59
+    {
+        return None;
+    }
+    // Days from civil date (Howard Hinnant's algorithm).
+    let year = if month <= 2 { year - 1 } else { year };
+    let era = year.div_euclid(400);
+    let year_of_era = year - era * 400;
+    let month_index = (month + 9) % 12;
+    let day_of_year = (153 * month_index + 2) / 5 + day - 1;
+    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
+    let days = era * 146_097 + day_of_era - 719_468;
+    u64::try_from(days * 86_400 + hour * 3600 + minute * 60 + second).ok()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
@@ -75,18 +146,21 @@ impl Capability {
 }
 
 impl Peer {
-    /// Whether this peer may use `capability` for `organization`.
-    pub fn allows(&self, organization: &str, capability: Capability) -> bool {
+    /// Whether this peer may use `capability` for `organization` at `now`
+    /// (`YYYY-MM-DDTHH:MM:SSZ`): expired grants give nothing.
+    pub fn allows(&self, organization: &str, capability: Capability, now: &str) -> bool {
         self.grants.iter().any(|grant| {
-            grant.organization == organization && grant.capabilities.contains(&capability)
+            grant.organization == organization
+                && grant.capabilities.contains(&capability)
+                && grant.active(now)
         })
     }
 
-    /// The organizations this peer may use `capability` for.
-    pub fn organizations(&self, capability: Capability) -> Vec<&str> {
+    /// The organizations this peer may use `capability` for at `now`.
+    pub fn organizations(&self, capability: Capability, now: &str) -> Vec<&str> {
         self.grants
             .iter()
-            .filter(|grant| grant.capabilities.contains(&capability))
+            .filter(|grant| grant.capabilities.contains(&capability) && grant.active(now))
             .map(|grant| grant.organization.as_str())
             .collect()
     }
@@ -116,6 +190,8 @@ pub fn is_plain_name(text: &str) -> bool {
 mod tests {
     use super::*;
 
+    const NOW: &str = "2026-12-22T12:00:00Z";
+
     fn peer(grants: Vec<Grant>) -> Peer {
         Peer {
             id: "cloud-1".to_owned(),
@@ -128,7 +204,11 @@ mod tests {
     #[test]
     fn a_peer_without_grants_may_do_nothing() {
         let peer = peer(Vec::new());
-        assert!(Capability::ALL.iter().all(|c| !peer.allows("Gurren", *c)));
+        assert!(
+            Capability::ALL
+                .iter()
+                .all(|c| !peer.allows("Gurren", *c, NOW))
+        );
     }
 
     #[test]
@@ -136,11 +216,43 @@ mod tests {
         let peer = peer(vec![Grant {
             organization: "Gurren".to_owned(),
             capabilities: vec![Capability::Context, Capability::Tasks],
+            expires: None,
         }]);
-        assert!(peer.allows("Gurren", Capability::Context));
-        assert!(!peer.allows("Gurren", Capability::Control));
-        assert!(!peer.allows("OBAAS", Capability::Context));
-        assert_eq!(peer.organizations(Capability::Tasks), ["Gurren"]);
+        assert!(peer.allows("Gurren", Capability::Context, NOW));
+        assert!(!peer.allows("Gurren", Capability::Control, NOW));
+        assert!(!peer.allows("OBAAS", Capability::Context, NOW));
+        assert_eq!(peer.organizations(Capability::Tasks, NOW), ["Gurren"]);
+    }
+
+    #[test]
+    fn an_expired_grant_gives_nothing() {
+        let peer = peer(vec![Grant {
+            organization: "Gurren".to_owned(),
+            capabilities: vec![Capability::Tasks],
+            expires: Some("2026-12-22T12:00:00Z".to_owned()),
+        }]);
+        assert!(peer.allows("Gurren", Capability::Tasks, "2026-12-22T11:59:59Z"));
+        assert!(
+            !peer.allows("Gurren", Capability::Tasks, NOW),
+            "valid at its expiry time"
+        );
+        assert!(
+            peer.organizations(Capability::Tasks, "2027-01-01T00:00:00Z")
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn expiries_are_durations_or_times() {
+        let now = 1_766_404_800; // 2025-12-22T12:00:00Z
+        assert_eq!(expiry_seconds("30m", now), Ok(now + 1800));
+        assert_eq!(expiry_seconds("12h", now), Ok(now + 43_200));
+        assert_eq!(expiry_seconds("7d", now), Ok(now + 604_800));
+        assert_eq!(expiry_seconds("2025-12-22T12:00:00Z", 0), Ok(now));
+        assert_eq!(expiry_seconds("1970-01-01T00:00:00Z", 5), Ok(0));
+        for bad in ["", "0d", "7w", "d", "2025-13-01T00:00:00Z", "tomorrow"] {
+            assert!(expiry_seconds(bad, now).is_err(), "{bad}");
+        }
     }
 
     #[test]
