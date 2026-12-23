@@ -281,7 +281,17 @@ pub fn check(checkout: &Path) -> Result<Vec<Problem>, String> {
 /// checkout. An invalid file is left out (`check` reports it) so the
 /// others still apply.
 pub fn policies(checkout: &Path) -> Result<Vec<Policy>, String> {
-    let mut policies = Vec::new();
+    Ok(policy_rules(checkout, checkout)
+        .iter()
+        .filter_map(|rules| Policy::compile(rules).ok())
+        .collect())
+}
+
+/// The valid policies of the project in `checkout`, their path patterns
+/// anchored at `root` (the checkout, or a task's worktree of it), for
+/// harnesses that translate rules into their own configuration.
+pub fn policy_rules(checkout: &Path, root: &Path) -> Vec<PolicyRules> {
+    let mut all = Vec::new();
     for (path, file) in files(checkout) {
         if !(path.starts_with(&format!("{DIR}/policies/")) && path.ends_with(".toml")) {
             continue;
@@ -289,17 +299,23 @@ pub fn policies(checkout: &Path) -> Result<Vec<Policy>, String> {
         let Some(text) = regular(&file).then(|| read_file(&file)).flatten() else {
             continue;
         };
-        if let Ok(compiled) = policy(checkout, &text) {
-            policies.push(compiled);
+        if let Ok(rules) = anchored(root, &text)
+            && Policy::compile(&rules).is_ok()
+        {
+            all.push(rules);
         }
     }
-    Ok(policies)
+    all
 }
 
 fn policy(checkout: &Path, text: &str) -> Result<Policy, String> {
+    Policy::compile(&anchored(checkout, text)?)
+}
+
+fn anchored(root: &Path, text: &str) -> Result<PolicyRules, String> {
     let mut rules: PolicyRules =
         toml::from_str(text).map_err(|error| error.message().to_owned())?;
-    let root = globset::escape(&normalize(&checkout.display().to_string()));
+    let root = globset::escape(&normalize(&root.display().to_string()));
     for pattern in &mut rules.paths.deny {
         let clean = pattern.replace('\\', "/");
         if clean.starts_with('/') || clean.as_bytes().get(1) == Some(&b':') {
@@ -310,7 +326,7 @@ fn policy(checkout: &Path, text: &str) -> Result<Policy, String> {
         // `**/x` too stays inside the repository.
         *pattern = format!("{root}/{}", clean.trim_start_matches("./"));
     }
-    Policy::compile(&rules)
+    Ok(rules)
 }
 
 /// What the project carries for the context package: documents with their
@@ -636,6 +652,31 @@ mod tests {
             decide(Action::Command("terraform apply -auto-approve")),
             Decision::Ask(_)
         ));
+    }
+
+    #[test]
+    fn project_policy_rules_come_anchored_for_harnesses_that_translate_them() {
+        let dir = temp("policy-rules");
+        put(
+            &dir.0.join(".igris/policies/data.toml"),
+            "schema_version = 1\n[paths]\ndeny = [\"./data/prod/**\", \"**/*.sqlite\"]\n[commands]\nask = [\"terraform apply*\"]\n",
+        );
+        put(
+            &dir.0.join(".igris/policies/broken.toml"),
+            "schema_version = 1\n[paths]\ndeny = [\"/etc/**\"]\n",
+        );
+        let worktree = dir.0.join("tasks/t-1/worktree");
+        let rules = policy_rules(&dir.0, &worktree);
+        assert_eq!(rules.len(), 1, "only the valid file applies");
+        let root = normalize(&worktree.display().to_string());
+        assert_eq!(
+            rules[0].paths.deny,
+            [
+                format!("{root}/data/prod/**"),
+                format!("{root}/**/*.sqlite")
+            ]
+        );
+        assert_eq!(rules[0].commands.ask, ["terraform apply*"]);
     }
 
     #[test]

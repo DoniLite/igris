@@ -95,6 +95,7 @@ impl ExecutorConfig {
             output: self.output.unwrap_or(Output::Text),
             aliases: Vec::new(),
             refused: Vec::new(),
+            policy_args: None,
         })
     }
 

@@ -90,6 +90,7 @@ async fn spawn(
         let mut launch = prepare(
             &registry,
             tasks.dir(),
+            &state.policies_dir,
             &state.executors,
             request,
             u16::from_be_bytes(random),

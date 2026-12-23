@@ -176,6 +176,7 @@ async fn create_task(
         let mut launch = prepare(
             &registry,
             state.tasks.dir(),
+            &state.config.policies_dir,
             &state.config.executors,
             request,
             u16::from_be_bytes(random),

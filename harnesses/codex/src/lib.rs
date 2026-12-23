@@ -229,6 +229,7 @@ pub fn executor() -> Executor {
         output: task::Output::ResultFile,
         aliases: Vec::new(),
         refused: Vec::new(),
+        policy_args: None,
     }
 }
 

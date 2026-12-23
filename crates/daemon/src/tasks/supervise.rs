@@ -134,6 +134,11 @@ fn run(entry: &Arc<Entry>, launch: &Launch, result_file: &Path) -> Result<Ended,
     if let Some(note) = &launch.secrets_note {
         entry.log(&format!("igris: no secret given: {note}"));
     }
+    for gap in &launch.policy_gaps {
+        entry.log(&format!(
+            "igris: policy rule not given to the harness: {gap}"
+        ));
+    }
     let redactor = Arc::new(redactor(launch));
     if let Some(mut stdin) = child.stdin.take() {
         let instruction = launch.instruction.clone();
@@ -335,8 +340,15 @@ mod tests {
         );
         let tasks =
             Tasks::open(scratch.dir.join("tasks"), scratch.dir.join("signals")).expect("open");
-        let launch =
-            prepare(&registry, tasks.dir(), &[executor], request(None), 7).expect("prepare");
+        let launch = prepare(
+            &registry,
+            tasks.dir(),
+            std::path::Path::new("no-policies"),
+            &[executor],
+            request(None),
+            7,
+        )
+        .expect("prepare");
         let workdir = launch.workdir.clone();
         let entry = tasks.start(launch).expect("start");
         let task = wait(&entry, |task| task.status.finished(), 30);
@@ -379,8 +391,15 @@ mod tests {
         executor.args = vec!["{result_file}".to_owned()];
         let tasks =
             Tasks::open(scratch.dir.join("tasks"), scratch.dir.join("signals")).expect("open");
-        let mut launch =
-            prepare(&registry, tasks.dir(), &[executor], request(None), 9).expect("prepare");
+        let mut launch = prepare(
+            &registry,
+            tasks.dir(),
+            std::path::Path::new("no-policies"),
+            &[executor],
+            request(None),
+            9,
+        )
+        .expect("prepare");
         let value = "c00l1fy-t4sk-v4lue";
         launch.secrets = vec![igris::application::secrets::Given {
             id: "acme.coolify".to_owned(),
@@ -415,8 +434,15 @@ mod tests {
         executor.args = vec!["{result_file}".to_owned()];
         let tasks =
             Tasks::open(scratch.dir.join("tasks"), scratch.dir.join("signals")).expect("open");
-        let mut launch =
-            prepare(&registry, tasks.dir(), &[executor], request(None), 11).expect("prepare");
+        let mut launch = prepare(
+            &registry,
+            tasks.dir(),
+            std::path::Path::new("no-policies"),
+            &[executor],
+            request(None),
+            11,
+        )
+        .expect("prepare");
         launch.secrets = vec![igris::application::secrets::Given {
             id: "acme.coolify".to_owned(),
             env: "COOLIFY_TOKEN".to_owned(),
@@ -445,8 +471,15 @@ mod tests {
         );
         let tasks =
             Tasks::open(scratch.dir.join("tasks"), scratch.dir.join("signals")).expect("open");
-        let mut launch =
-            prepare(&registry, tasks.dir(), &[executor], request(None), 12).expect("prepare");
+        let mut launch = prepare(
+            &registry,
+            tasks.dir(),
+            std::path::Path::new("no-policies"),
+            &[executor],
+            request(None),
+            12,
+        )
+        .expect("prepare");
         launch.secrets = vec![igris::application::secrets::Given {
             id: "acme.coolify".to_owned(),
             env: "COOLIFY_TOKEN".to_owned(),
@@ -494,8 +527,15 @@ mod tests {
         let (executor, ticks) = ticking(&scratch.dir);
         let tasks =
             Tasks::open(scratch.dir.join("tasks"), scratch.dir.join("signals")).expect("open");
-        let launch =
-            prepare(&registry, tasks.dir(), &[executor], request(None), 1).expect("prepare");
+        let launch = prepare(
+            &registry,
+            tasks.dir(),
+            std::path::Path::new("no-policies"),
+            &[executor],
+            request(None),
+            1,
+        )
+        .expect("prepare");
         let entry = tasks.start(launch).expect("start");
         let deadline = Instant::now() + Duration::from_secs(20);
         while size(&ticks) == 0 {
@@ -519,8 +559,15 @@ mod tests {
         let (executor, ticks) = ticking(&scratch.dir);
         let tasks =
             Tasks::open(scratch.dir.join("tasks"), scratch.dir.join("signals")).expect("open");
-        let mut launch =
-            prepare(&registry, tasks.dir(), &[executor], request(None), 2).expect("prepare");
+        let mut launch = prepare(
+            &registry,
+            tasks.dir(),
+            std::path::Path::new("no-policies"),
+            &[executor],
+            request(None),
+            2,
+        )
+        .expect("prepare");
         launch.time_limit = Duration::from_millis(1500);
         let entry = tasks.start(launch).expect("start");
         let task = wait(&entry, |task| task.status.finished(), 30);

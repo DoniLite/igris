@@ -885,6 +885,7 @@ dependencies = [
  "igris-core",
  "igris-harness",
  "serde_json",
+ "toml",
 ]
 
 [[package]]

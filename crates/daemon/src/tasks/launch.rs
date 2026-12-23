@@ -52,6 +52,8 @@ pub struct Launch {
     pub secrets: Vec<igris::application::secrets::Given>,
     /// Why no secret could be given, for the task's log.
     pub secrets_note: Option<String>,
+    /// Policy rules the harness could not take for this task.
+    pub policy_gaps: Vec<String>,
 }
 
 /// Gives the task the secrets of its project's scopes held on this node
@@ -88,10 +90,29 @@ pub fn give_secrets(
     }
 }
 
+/// The policies that hold in a task of `project`: its organization's, and
+/// the project's own with their paths anchored at the task's worktree.
+fn task_policies(
+    policies_dir: &Path,
+    project: &igris::domain::registry::Project,
+    workdir: &Path,
+) -> Result<Vec<igris::domain::policy::PolicyRules>, String> {
+    let mut rules: Vec<_> =
+        igris::application::policy::load_rules(policies_dir, &project.organization)?
+            .into_iter()
+            .collect();
+    rules.extend(igris::application::project_files::policy_rules(
+        Path::new(&project.path),
+        workdir,
+    ));
+    Ok(rules)
+}
+
 /// Checks a request against the registry and creates the task's worktree.
 pub fn prepare(
     registry: &Registry,
     tasks_dir: &Path,
+    policies_dir: &Path,
     executors: &[Executor],
     request: Request,
     random: u16,
@@ -201,6 +222,29 @@ pub fn prepare(
     fs::create_dir_all(&dir)
         .map_err(|error| Refusal::Failed(format!("cannot create {}: {error}", dir.display())))?;
     let workdir = dir.join("worktree");
+    let mut extra = settings
+        .map(|settings| settings.args.clone())
+        .unwrap_or_default();
+    let mut policy_gaps = Vec::new();
+    // A task runs outside the project's folder, where the harness's hooks
+    // see no project: the policies go to the harness with the task.
+    if let Some(policy_args) = built_in.and_then(|known| known.policy_args) {
+        let given = task_policies(policies_dir, project, &workdir)
+            .and_then(|rules| policy_args(&rules, &dir));
+        match given {
+            Ok(policy) => {
+                extra.extend(policy.args);
+                policy_gaps = policy.gaps;
+            }
+            Err(message) => {
+                let _ = fs::remove_dir_all(&dir);
+                return Err(Refusal::Failed(format!(
+                    "the policies of `{}` cannot reach {}: {message}",
+                    project.id, request.harness
+                )));
+            }
+        }
+    }
     let branch = format!("igris/task/{id}");
     let base = request.base.as_deref().unwrap_or("HEAD");
     worktree::add(Path::new(&project.path), &workdir, &branch, base).map_err(Refusal::Failed)?;
@@ -228,9 +272,7 @@ pub fn prepare(
         },
         executor,
         program,
-        extra: settings
-            .map(|settings| settings.args.clone())
-            .unwrap_or_default(),
+        extra,
         workdir,
         instruction: request.instruction,
         time_limit: Duration::from_secs(
@@ -240,6 +282,7 @@ pub fn prepare(
         ),
         secrets: Vec::new(),
         secrets_note: None,
+        policy_gaps,
     })
 }
 
@@ -259,23 +302,51 @@ mod tests {
         let tasks_dir = scratch.dir.join("tasks");
         let executors = [executor];
         assert!(matches!(
-            prepare(&registry, &tasks_dir, &executors, request(Some("other")), 3),
+            prepare(
+                &registry,
+                &tasks_dir,
+                &scratch.dir.join("policies"),
+                &executors,
+                request(Some("other")),
+                3
+            ),
             Err(Refusal::NotFound(_))
         ));
         let mut unknown = request(None);
         unknown.harness = "codex".to_owned();
         assert!(matches!(
-            prepare(&registry, &tasks_dir, &executors, unknown, 3),
+            prepare(
+                &registry,
+                &tasks_dir,
+                &scratch.dir.join("policies"),
+                &executors,
+                unknown,
+                3
+            ),
             Err(Refusal::Invalid(_))
         ));
         let mut empty = request(None);
         empty.instruction = " ".to_owned();
         assert!(matches!(
-            prepare(&registry, &tasks_dir, &executors, empty, 3),
+            prepare(
+                &registry,
+                &tasks_dir,
+                &scratch.dir.join("policies"),
+                &executors,
+                empty,
+                3
+            ),
             Err(Refusal::Invalid(_))
         ));
-        let launch =
-            prepare(&registry, &tasks_dir, &executors, request(Some("acme")), 3).expect("prepare");
+        let launch = prepare(
+            &registry,
+            &tasks_dir,
+            &scratch.dir.join("policies"),
+            &executors,
+            request(Some("acme")),
+            3,
+        )
+        .expect("prepare");
         assert_eq!(launch.extra, ["--yolo"]);
         assert_eq!(launch.time_limit, Duration::from_secs(60));
         assert!(launch.workdir.join(".git").exists());
@@ -296,17 +367,188 @@ mod tests {
         let tasks_dir = scratch.dir.join("tasks");
         let mut asked = request(None);
         asked.harness = "scripted".to_owned();
-        let launch = prepare(&registry, &tasks_dir, &[], asked, 4).expect("prepare");
+        let launch = prepare(
+            &registry,
+            &tasks_dir,
+            &scratch.dir.join("policies"),
+            &[],
+            asked,
+            4,
+        )
+        .expect("prepare");
         assert_eq!(launch.executor.harness, "scripted");
         assert_eq!(launch.program, std::path::PathBuf::from(&script));
         assert_eq!(launch.executor.args, ["--flag"]);
         assert_eq!(launch.task.harness, "scripted");
         let mut unknown = request(None);
         unknown.harness = "nope".to_owned();
-        let Err(Refusal::Invalid(message)) = prepare(&registry, &tasks_dir, &[], unknown, 5) else {
+        let Err(Refusal::Invalid(message)) = prepare(
+            &registry,
+            &tasks_dir,
+            &scratch.dir.join("policies"),
+            &[],
+            unknown,
+            5,
+        ) else {
             panic!("an unknown executor was accepted");
         };
         assert!(message.contains("scripted"), "{message}");
+    }
+
+    /// A harness that receives policies as arguments: the denied paths and
+    /// commands, and the folder it may write into.
+    fn rules_as_args(
+        rules: &[igris::domain::policy::PolicyRules],
+        task_dir: &Path,
+    ) -> Result<task::TaskPolicy, String> {
+        let mut args = vec!["--rules".to_owned()];
+        for rules in rules {
+            args.extend(rules.paths.deny.iter().cloned());
+            args.extend(rules.commands.deny.iter().cloned());
+        }
+        args.push(task_dir.display().to_string());
+        Ok(task::TaskPolicy {
+            args,
+            gaps: vec!["one rule it cannot take".to_owned()],
+        })
+    }
+
+    fn refusing(
+        _rules: &[igris::domain::policy::PolicyRules],
+        _task_dir: &Path,
+    ) -> Result<task::TaskPolicy, String> {
+        Err("cannot read the person's rules".to_owned())
+    }
+
+    #[test]
+    fn a_task_carries_its_projects_policies_when_the_harness_takes_them() {
+        let (scratch, mut registry) = scratch("policies", "[executors.fake]\nargs = [\"--own\"]\n");
+        let policies = scratch.dir.join("policies");
+        fs::create_dir_all(&policies).expect("policies");
+        fs::write(
+            policies.join("acme.toml"),
+            "schema_version = 1\n[paths]\ndeny = [\"/srv/other/**\"]\n[commands]\ndeny = [\"rm -rf*\"]\n",
+        )
+        .expect("organization policy");
+        fs::write(
+            policies.join("beta.toml"),
+            "schema_version = 1\n[paths]\ndeny = [\"/beta/**\"]\n",
+        )
+        .expect("another organization's policy");
+        let checkout = PathBuf::from(&registry.projects[0].path);
+        fs::create_dir_all(checkout.join(".igris/policies")).expect("project policies");
+        fs::write(
+            checkout.join(".igris/policies/data.toml"),
+            "schema_version = 1\n[paths]\ndeny = [\"data/**\"]\n",
+        )
+        .expect("project policy");
+        let mut built_in = fake(&scratch.dir, "echo", "echo", Output::Text);
+        built_in.policy_args = Some(rules_as_args);
+        let launch = prepare(
+            &registry,
+            &scratch.dir.join("tasks"),
+            &policies,
+            std::slice::from_ref(&built_in),
+            request(None),
+            11,
+        )
+        .expect("prepare");
+        let task_dir = launch.workdir.parent().expect("task folder").to_path_buf();
+        let anchored = format!(
+            "{}/data/**",
+            igris::domain::path::normalize(&launch.workdir.display().to_string())
+        );
+        assert_eq!(
+            launch.extra,
+            [
+                "--own".to_owned(),
+                "--rules".to_owned(),
+                "/srv/other/**".to_owned(),
+                "rm -rf*".to_owned(),
+                anchored,
+                task_dir.display().to_string(),
+            ]
+        );
+        assert_eq!(launch.policy_gaps, ["one rule it cannot take"]);
+
+        // A command the owner puts in its place still gets the policies.
+        registry.executors.insert(
+            "fake".to_owned(),
+            igris::domain::registry::ExecutorConfig {
+                command: vec![built_in.program.clone()],
+                ..Default::default()
+            },
+        );
+        let replaced = prepare(
+            &registry,
+            &scratch.dir.join("tasks"),
+            &policies,
+            std::slice::from_ref(&built_in),
+            request(None),
+            12,
+        )
+        .expect("prepare");
+        assert_eq!(replaced.extra[0], "--rules");
+
+        // A harness without the seam gets nothing more.
+        built_in.policy_args = None;
+        registry.executors.clear();
+        let plain = prepare(
+            &registry,
+            &scratch.dir.join("tasks"),
+            &policies,
+            std::slice::from_ref(&built_in),
+            request(None),
+            13,
+        )
+        .expect("prepare");
+        assert!(plain.extra.is_empty(), "{:?}", plain.extra);
+    }
+
+    #[test]
+    fn a_task_whose_policies_cannot_reach_the_harness_is_refused() {
+        let (scratch, registry) = scratch("policies-refused", "");
+        let policies = scratch.dir.join("policies");
+        fs::create_dir_all(&policies).expect("policies");
+        fs::write(
+            policies.join("acme.toml"),
+            "schema_version = 1\n[commands]\ndeny = [\"rm*\"]\n",
+        )
+        .expect("policy");
+        let mut built_in = fake(&scratch.dir, "echo", "echo", Output::Text);
+        built_in.policy_args = Some(refusing);
+        let tasks_dir = scratch.dir.join("tasks");
+        let refused = prepare(
+            &registry,
+            &tasks_dir,
+            &policies,
+            &[built_in.clone()],
+            request(None),
+            14,
+        );
+        assert!(
+            matches!(refused, Err(Refusal::Failed(ref message)) if message.contains("person's rules")),
+            "the task was not refused"
+        );
+        assert_eq!(
+            fs::read_dir(&tasks_dir).map(|dir| dir.count()).unwrap_or(0),
+            0,
+            "a task folder was left"
+        );
+        // An invalid organization policy refuses too.
+        fs::write(policies.join("acme.toml"), "schema_version = [\n").expect("broken");
+        built_in.policy_args = Some(rules_as_args);
+        assert!(matches!(
+            prepare(
+                &registry,
+                &tasks_dir,
+                &policies,
+                &[built_in],
+                request(None),
+                15
+            ),
+            Err(Refusal::Failed(_))
+        ));
     }
 
     #[test]
@@ -324,6 +566,7 @@ mod tests {
         let launch = prepare(
             &registry,
             &scratch.dir.join("tasks"),
+            &scratch.dir.join("policies"),
             &[built_in],
             request(None),
             6,
@@ -347,6 +590,7 @@ mod tests {
         let launch = prepare(
             &registry,
             &tasks_dir,
+            &scratch.dir.join("policies"),
             std::slice::from_ref(&built_in),
             aliased,
             7,
@@ -365,6 +609,7 @@ mod tests {
         let refused = prepare(
             &registry,
             &tasks_dir,
+            &scratch.dir.join("policies"),
             std::slice::from_ref(&built_in),
             request(None),
             8,
@@ -388,6 +633,7 @@ mod tests {
         let refused = prepare(
             &registry,
             &tasks_dir,
+            &scratch.dir.join("policies"),
             std::slice::from_ref(&built_in),
             by_alias,
             9,
@@ -412,6 +658,7 @@ mod tests {
         let refused = prepare(
             &registry,
             &tasks_dir,
+            &scratch.dir.join("policies"),
             std::slice::from_ref(&built_in),
             renamed,
             10,

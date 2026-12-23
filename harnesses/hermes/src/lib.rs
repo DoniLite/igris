@@ -64,6 +64,7 @@ pub fn executor() -> Executor {
         output: task::Output::ResultEvent,
         aliases: Vec::new(),
         refused: Vec::new(),
+        policy_args: None,
     }
 }
 

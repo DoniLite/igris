@@ -151,6 +151,7 @@ pub fn executor() -> Executor {
         output: task::Output::Text,
         aliases: Vec::new(),
         refused: Vec::new(),
+        policy_args: None,
     }
 }
 

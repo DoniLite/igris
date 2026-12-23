@@ -10,3 +10,6 @@ description = "Antigravity CLI (agy) setup and task runs for Igris"
 igris = { package = "igris-core", path = "../../crates/core" }
 harness = { package = "igris-harness", path = "../../crates/harness" }
 serde_json = "1"
+
+[dev-dependencies]
+toml = "0.9"

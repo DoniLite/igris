@@ -7,6 +7,8 @@
 //! hook fails; Igris answers a block on its own errors, and says what it
 //! cannot cover.
 
+mod rules;
+
 use harness::setup::{Format, Setup, SetupFile};
 use harness::{Harness, ManagedKey, command_line};
 use igris::domain::task::{self, Executor, Input};
@@ -91,8 +93,28 @@ pub fn executor() -> Executor {
         refused: vec![
             "--dangerously-skip-permissions".to_owned(),
             "--mode=auto".to_owned(),
+            // Igris passes its own, carrying the person's rules too.
+            "--settings".to_owned(),
         ],
+        policy_args: Some(policy_args),
     }
+}
+
+/// The project's deny and ask rules for one task, with the person's own
+/// permissions from `~/.gemini/antigravity-cli/settings.json`.
+fn policy_args(
+    rules: &[igris::domain::policy::PolicyRules],
+    task_dir: &Path,
+) -> Result<task::TaskPolicy, String> {
+    let home = std::env::var_os("USERPROFILE")
+        .filter(|home| !home.is_empty())
+        .or_else(|| std::env::var_os("HOME"))
+        .ok_or("cannot find the home directory for Antigravity's settings.json")?;
+    rules::task_policy(
+        rules,
+        task_dir,
+        &Path::new(&home).join(".gemini/antigravity-cli/settings.json"),
+    )
 }
 
 #[cfg(test)]
@@ -150,10 +172,12 @@ mod tests {
         for bypass in [
             vec!["--dangerously-skip-permissions".to_owned()],
             vec!["--mode".to_owned(), "auto".to_owned()],
+            vec!["--settings".to_owned(), "{}".to_owned()],
         ] {
             assert!(task::refused_in(&executor.refused, &bypass).is_some());
         }
         assert_eq!(executor.aliases, ["agy"]);
         assert_eq!(HARNESS.aliases, ["agy"]);
+        assert!(executor.policy_args.is_some());
     }
 }

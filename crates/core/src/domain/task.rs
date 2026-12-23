@@ -237,8 +237,24 @@ pub fn validate_request(title: &str, instruction: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// What carries a project's policies to a harness for one task: the
+/// arguments to add, and the rules the harness cannot take.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct TaskPolicy {
+    pub args: Vec<String>,
+    pub gaps: Vec<String>,
+}
+
+/// Renders the policies that hold in a task's project for its harness,
+/// writing any file it needs into the task folder. Path patterns are
+/// absolute, the project's own ones anchored at the task's worktree.
+pub type PolicyArgs = fn(
+    rules: &[crate::domain::policy::PolicyRules],
+    task_dir: &std::path::Path,
+) -> Result<TaskPolicy, String>;
+
 /// How a harness runs one task without a person at the keyboard.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub struct Executor {
     pub harness: String,
     pub program: String,
@@ -253,6 +269,9 @@ pub struct Executor {
     /// registry, because they would bypass Igris's policies: a flag, or
     /// `flag=value` for a flag with that value.
     pub refused: Vec<String>,
+    /// How the project's policies reach the harness in a task, when its
+    /// hooks cannot see them (a task runs outside the project's folder).
+    pub policy_args: Option<PolicyArgs>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -453,6 +472,7 @@ mod tests {
             output: Output::ResultFile,
             aliases: Vec::new(),
             refused: Vec::new(),
+            policy_args: None,
         }
     }
 

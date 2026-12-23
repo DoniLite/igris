@@ -86,6 +86,7 @@ pub(crate) fn fake(dir: &Path, windows: &str, unix: &str, output: Output) -> Exe
         output,
         aliases: Vec::new(),
         refused: Vec::new(),
+        policy_args: None,
     }
 }
 
