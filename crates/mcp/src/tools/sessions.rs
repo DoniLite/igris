@@ -1,0 +1,241 @@
+//! Session tools: the context package and the living session record.
+
+use crate::Server;
+use igris::application::context;
+use igris::application::session::{self, ActiveSession};
+use igris::domain::session::{SessionUpdate, Status};
+use serde_json::{Map, Value, json};
+
+/// The sessions tools, as `tools/list` describes them.
+pub(crate) fn tools() -> Vec<Value> {
+    let list = json!({"type":"array","items":{"type":"string"}});
+    vec![
+        json!({"name":"igris_context","description":"Read where this project stands: branch, context policy, instruction files, the latest session handoff with the Git changes since, and earlier sessions. Call it at the start of a session. Bounded to about 8 KB.","inputSchema":{"type":"object","additionalProperties":false,"properties":{}}}),
+        json!({"name":"igris_session_save","description":"Update this session's living record in Igris memory so another harness can resume the work. Call it as work evolves, not only at the end: after a decision, when the plan or next steps change, and when something is done. Every field is optional; send only what changed. done and decisions are appended; the other fields replace their current value. Never include secrets, prompts, or tool output.","inputSchema":{"type":"object","additionalProperties":false,"properties":{
+            "title":{"type":"string","description":"Short name of the work (at most 80 characters)."},
+            "goal":{"type":"string","description":"What the session is trying to achieve."},
+            "status":{"type":"string","enum":["in_progress","blocked","done"]},
+            "done":{"type":list["type"],"items":list["items"],"description":"Steps finished since the last save; appended."},
+            "decisions":{"type":list["type"],"items":list["items"],"description":"Decisions taken since the last save, with their reason; appended."},
+            "next_steps":{"type":list["type"],"items":list["items"],"description":"The current plan; replaces the previous one."},
+            "open_questions":{"type":list["type"],"items":list["items"],"description":"Questions still open; replaces the previous list."},
+            "notes":{"type":"string","description":"Anything else a successor needs; replaces the previous notes."}
+        }}}),
+        json!({"name":"igris_session_read","description":"Read a session record of the current project by id, to resume work another session started.","inputSchema":{"type":"object","additionalProperties":false,"properties":{"id":{"type":"string"}},"required":["id"]}}),
+    ]
+}
+
+fn parse_update(args: &Value) -> Result<SessionUpdate, String> {
+    let fields = match args {
+        Value::Object(fields) => fields.clone(),
+        Value::Null => Map::new(),
+        _ => return Err("arguments must be an object".into()),
+    };
+    let mut update = SessionUpdate::default();
+    for (key, value) in &fields {
+        match key.as_str() {
+            "title" => update.title = Some(text(key, value)?),
+            "goal" => update.goal = Some(text(key, value)?),
+            "notes" => update.notes = Some(text(key, value)?),
+            "status" => update.status = Some(Status::parse(&text(key, value)?)?),
+            "done" => update.done = texts(key, value)?,
+            "decisions" => update.decisions = texts(key, value)?,
+            "next_steps" => update.next_steps = Some(texts(key, value)?),
+            "open_questions" => update.open_questions = Some(texts(key, value)?),
+            _ => return Err(format!("unknown field `{key}`")),
+        }
+    }
+    Ok(update)
+}
+
+fn text(key: &str, value: &Value) -> Result<String, String> {
+    value
+        .as_str()
+        .map(str::to_owned)
+        .ok_or_else(|| format!("`{key}` must be a string"))
+}
+
+fn texts(key: &str, value: &Value) -> Result<Vec<String>, String> {
+    value
+        .as_array()
+        .ok_or_else(|| format!("`{key}` must be a list of strings"))?
+        .iter()
+        .map(|item| text(key, item))
+        .collect()
+}
+
+impl Server {
+    pub(crate) fn context(&self) -> Result<String, String> {
+        let Some(project) = &self.context else {
+            return Ok(context::OUTSIDE_PROJECT.to_owned());
+        };
+        let package = context::resolve(&context::Inputs {
+            memory_root: &project.memory_root,
+            policies_dir: &project.policies_dir,
+            project: &project.project,
+            cwd: &project.root,
+            current_session: self.session.as_ref().map(|session| session.id.as_str()),
+        })?;
+        Ok(package.render())
+    }
+
+    pub(crate) fn save(&mut self, args: &Value) -> Result<String, String> {
+        let update = parse_update(args)?;
+        let session = self.session()?;
+        let record = session.save(&update)?;
+        Ok(format!(
+            "Saved session {} (update {}). Keep saving as the work evolves.",
+            record.id, record.updates
+        ))
+    }
+
+    pub(crate) fn read(&mut self, args: &Value) -> Result<String, String> {
+        let id = args
+            .get("id")
+            .and_then(Value::as_str)
+            .ok_or("id is required")?;
+        let session = self.session()?;
+        Ok(session::describe(&session.read(id)?))
+    }
+
+    /// The session record is named at the first call that needs it, once
+    /// the harness is known.
+    pub(crate) fn session(&mut self) -> Result<&ActiveSession, String> {
+        if self.session.is_none() {
+            let context = self.context.as_ref().ok_or(
+                "this workspace is not inside a project of the Igris registry; register it to keep session records",
+            )?;
+            let harness = self.harness.as_deref().unwrap_or("unknown");
+            self.session = Some(ActiveSession::new(
+                &context.memory_root,
+                &context.project,
+                harness,
+                context.start_commit.clone(),
+            ));
+        }
+        Ok(self.session.as_ref().expect("session was just set"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testing::*;
+    use std::fs;
+
+    #[test]
+    fn saves_are_partial_updates_of_one_record_named_after_the_client() {
+        let dir = TempDir::new("save");
+        let mut server = Server::new(Some(context(&dir.0, "app")), None);
+        initialize(&mut server, "claude-code");
+        let (error, first) = call(
+            &mut server,
+            "igris_session_save",
+            json!({"title":"Handoff","goal":"ship S2","next_steps":["wire MCP"]}),
+        );
+        assert!(!error, "{first}");
+        let id = saved_id(&first);
+        assert!(id.contains("-claude-code-"), "{id}");
+        let (error, second) = call(
+            &mut server,
+            "igris_session_save",
+            json!({"done":["wired MCP"],"status":"blocked"}),
+        );
+        assert!(!error, "{second}");
+        assert_eq!(saved_id(&second), id);
+        let (error, text) = call(&mut server, "igris_session_read", json!({"id":id}));
+        assert!(!error, "{text}");
+        assert!(
+            text.contains("ship S2") && text.contains("wired MCP") && text.contains("wire MCP"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn the_harness_option_overrides_the_client_name() {
+        let dir = TempDir::new("override");
+        let mut server = Server::new(Some(context(&dir.0, "app")), Some("hermes".into()));
+        initialize(&mut server, "some-client");
+        let (_, reply) = call(&mut server, "igris_session_save", json!({"goal":"g"}));
+        assert!(saved_id(&reply).contains("-hermes-"), "{reply}");
+    }
+
+    #[test]
+    fn invalid_updates_are_refused_without_creating_a_record() {
+        let dir = TempDir::new("invalid");
+        let mut server = Server::new(Some(context(&dir.0, "app")), None);
+        initialize(&mut server, "codex");
+        for arguments in [
+            json!({"status":"finished"}),
+            json!({"done":"not a list"}),
+            json!({"done":[1]}),
+            json!({"unknown":"x"}),
+            json!({"notes":"token = sk-ant-abcdefghijklmnopqrstuvwxyz0123456789"}),
+        ] {
+            let (error, text) = call(&mut server, "igris_session_save", arguments.clone());
+            assert!(error, "{arguments} accepted: {text}");
+        }
+        assert!(!dir.0.join("memory").exists());
+    }
+
+    #[test]
+    fn reading_is_limited_to_the_current_project() {
+        let dir = TempDir::new("scope");
+        let mut other = Server::new(Some(context(&dir.0, "api")), None);
+        initialize(&mut other, "codex");
+        let (_, reply) = call(
+            &mut other,
+            "igris_session_save",
+            json!({"goal":"other plans"}),
+        );
+        let other_id = saved_id(&reply);
+        let mut server = Server::new(Some(context(&dir.0, "app")), None);
+        initialize(&mut server, "codex");
+        let (error, _) = call(&mut server, "igris_session_read", json!({"id":other_id}));
+        assert!(error);
+        let (error, _) = call(&mut server, "igris_session_read", json!({"id":"../api"}));
+        assert!(error);
+    }
+
+    #[test]
+    fn context_shows_the_latest_other_session_but_not_this_one() {
+        let dir = TempDir::new("context");
+        fs::create_dir_all(dir.0.join("checkout")).expect("checkout");
+        let mut earlier = Server::new(Some(context(&dir.0, "app")), None);
+        initialize(&mut earlier, "codex");
+        call(
+            &mut earlier,
+            "igris_session_save",
+            json!({"goal":"handed over work"}),
+        );
+        let mut server = Server::new(Some(context(&dir.0, "app")), None);
+        initialize(&mut server, "claude-code");
+        call(
+            &mut server,
+            "igris_session_save",
+            json!({"goal":"my own work"}),
+        );
+        let (error, text) = call(&mut server, "igris_context", json!({}));
+        assert!(!error, "{text}");
+        assert!(
+            text.contains("handed over work") && !text.contains("my own work"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn context_outside_a_project_is_one_line() {
+        let mut server = Server::new(None, None);
+        initialize(&mut server, "codex");
+        let (error, text) = call(&mut server, "igris_context", json!({}));
+        assert!(!error && text.lines().count() == 1, "{text}");
+    }
+
+    #[test]
+    fn without_a_registered_project_session_tools_explain_why() {
+        let mut server = Server::new(None, None);
+        initialize(&mut server, "codex");
+        let (error, text) = call(&mut server, "igris_session_save", json!({"goal":"g"}));
+        assert!(error && text.contains("registry"), "{text}");
+    }
+}
