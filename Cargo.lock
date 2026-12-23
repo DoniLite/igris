@@ -879,6 +879,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "igris-antigravity"
+version = "0.1.0"
+dependencies = [
+ "igris-core",
+ "igris-harness",
+]
+
+[[package]]
 name = "igris-claude"
 version = "0.1.0"
 dependencies = [
@@ -892,6 +900,7 @@ name = "igris-cli"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
+ "igris-antigravity",
  "igris-claude",
  "igris-codex",
  "igris-core",

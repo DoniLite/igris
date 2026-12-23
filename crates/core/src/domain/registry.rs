@@ -93,6 +93,8 @@ impl ExecutorConfig {
             args: args.to_vec(),
             input: self.input.unwrap_or(Input::Stdin),
             output: self.output.unwrap_or(Output::Text),
+            aliases: Vec::new(),
+            refused: Vec::new(),
         })
     }
 

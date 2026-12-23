@@ -1,0 +1,11 @@
+[package]
+name = "igris-antigravity"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Antigravity CLI (agy) setup and task runs for Igris"
+
+[dependencies]
+igris = { package = "igris-core", path = "../../crates/core" }
+harness = { package = "igris-harness", path = "../../crates/harness" }

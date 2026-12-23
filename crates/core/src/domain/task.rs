@@ -247,6 +247,12 @@ pub struct Executor {
     pub args: Vec<String>,
     pub input: Input,
     pub output: Output,
+    /// Other names a request may give this harness (`agy`).
+    pub aliases: Vec<String>,
+    /// Arguments never passed to this harness, even from the owner's
+    /// registry, because they would bypass Igris's policies: a flag, or
+    /// `flag=value` for a flag with that value.
+    pub refused: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -266,7 +272,8 @@ pub enum Output {
     /// The `{result_file}` the harness writes.
     ResultFile,
     /// The `result` field (`text` for Hermes) of the last JSON line with
-    /// `"type": "result"`.
+    /// `"type": "result"`, or `result.response` of the last line with
+    /// `"event": "result"` (Antigravity).
     ResultEvent,
     /// The last non-empty lines of plain output.
     Text,
@@ -294,6 +301,33 @@ impl Executor {
     }
 }
 
+/// Whether an output line is a harness's final `result` event.
+pub fn is_result_line(line: &str) -> bool {
+    line.starts_with('{')
+        && serde_json::from_str::<serde_json::Value>(line)
+            .is_ok_and(|value| value["type"] == "result" || value["event"] == "result")
+}
+
+/// The first of `args` that `refused` names, as a flag or as
+/// `flag=value` whether written as one argument or two.
+pub fn refused_in(refused: &[String], args: &[String]) -> Option<String> {
+    for (index, arg) in args.iter().enumerate() {
+        let mut spellings = vec![arg.clone()];
+        if let Some(next) = args.get(index + 1) {
+            spellings.push(format!("{arg}={next}"));
+        }
+        for spelling in spellings {
+            if refused.iter().any(|flag| {
+                spelling == *flag
+                    || (!flag.contains('=') && spelling.starts_with(&format!("{flag}=")))
+            }) {
+                return Some(spelling);
+            }
+        }
+    }
+    None
+}
+
 /// Finds the final message in a harness's output.
 pub fn final_message(
     output: Output,
@@ -304,14 +338,16 @@ pub fn final_message(
         Output::ResultFile => result_file.map(str::to_owned),
         Output::ResultEvent => printed.iter().rev().find_map(|line| {
             let value: serde_json::Value = serde_json::from_str(line).ok()?;
-            (value["type"] == "result")
-                .then(|| {
-                    value["result"]
-                        .as_str()
-                        .or_else(|| value["text"].as_str())
-                        .map(str::to_owned)
-                })
-                .flatten()
+            if value["type"] == "result" {
+                value["result"]
+                    .as_str()
+                    .or_else(|| value["text"].as_str())
+                    .map(str::to_owned)
+            } else if value["event"] == "result" {
+                value["result"]["response"].as_str().map(str::to_owned)
+            } else {
+                None
+            }
         }),
         Output::Text => {
             let lines: Vec<&String> = printed
@@ -415,6 +451,8 @@ mod tests {
             ],
             input: Input::Stdin,
             output: Output::ResultFile,
+            aliases: Vec::new(),
+            refused: Vec::new(),
         }
     }
 
@@ -489,6 +527,42 @@ mod tests {
             Some("working\nfinished")
         );
         assert_eq!(final_message(Output::ResultEvent, &text, None), None);
+        // Antigravity names the event `event` and nests the answer.
+        let agy = vec![
+            r#"{"event":"init","init":{"cwd":"x"}}"#.to_owned(),
+            r#"{"event":"result","result":{"status":"SUCCESS","response":"Agy done.\n"}}"#
+                .to_owned(),
+        ];
+        assert_eq!(
+            final_message(Output::ResultEvent, &agy, None).as_deref(),
+            Some("Agy done.")
+        );
+        assert!(is_result_line(&agy[1]) && !is_result_line(&agy[0]));
+        assert!(is_result_line(&printed[1]) && !is_result_line(&printed[0]));
+    }
+
+    #[test]
+    fn arguments_a_harness_refuses_are_found_in_every_spelling() {
+        let refused = [
+            "--dangerously-skip-permissions".to_owned(),
+            "--mode=auto".to_owned(),
+        ];
+        let args = |list: &[&str]| list.iter().map(|arg| (*arg).to_owned()).collect::<Vec<_>>();
+        for bad in [
+            args(&["--dangerously-skip-permissions"]),
+            args(&["--model", "x", "--mode", "auto"]),
+            args(&["--mode=auto"]),
+            args(&["--dangerously-skip-permissions=true"]),
+        ] {
+            assert!(refused_in(&refused, &bad).is_some(), "{bad:?}");
+        }
+        for fine in [
+            args(&["--mode", "plan"]),
+            args(&["--model", "auto"]),
+            args(&[]),
+        ] {
+            assert_eq!(refused_in(&refused, &fine), None, "{fine:?}");
+        }
     }
 
     #[test]

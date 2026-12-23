@@ -20,6 +20,8 @@ use std::path::{Path, PathBuf};
 pub struct Harness {
     /// Harness id, as `--harness` names it.
     pub name: &'static str,
+    /// Other names `--harness` accepts for it.
+    pub aliases: &'static [&'static str],
     /// The variable that moves the configuration directory, if any.
     pub config_var: Option<&'static str>,
     /// The configuration directory, as folders under the home directory.

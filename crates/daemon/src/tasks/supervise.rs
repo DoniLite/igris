@@ -4,7 +4,6 @@
 use super::*;
 use igris::adapters::clock;
 use igris::domain::task::{self, Input, Output, TaskStatus};
-use serde_json::Value;
 use std::collections::VecDeque;
 use std::fs;
 use std::io::{Read, Write};
@@ -261,9 +260,7 @@ fn keep(entry: &Entry, seen: Option<&Seen>, line: &str) {
     entry.log(line);
     if let Some(seen) = seen {
         let mut seen = lock(seen);
-        if line.starts_with('{')
-            && serde_json::from_str::<Value>(line).is_ok_and(|value| value["type"] == "result")
-        {
+        if task::is_result_line(line) {
             seen.0 = Some(line.to_owned());
         }
         if !line.trim().is_empty() {
@@ -435,6 +432,33 @@ mod tests {
             fs::read_to_string(tasks.dir().join(&task.id).join("result.txt")).expect("result file");
         assert!(!on_disk.contains("c00l1fy-f1le-v4lue"), "{on_disk}");
         assert!(on_disk.contains("[secret acme.coolify]"), "{on_disk}");
+    }
+
+    #[test]
+    fn an_antigravity_stream_gives_its_result_with_secrets_redacted() {
+        let (scratch, registry) = scratch("agy-stream", "");
+        let executor = fake(
+            &scratch.dir,
+            "echo {\"event\":\"init\",\"init\":{\"cwd\":\"x\"}}\necho {\"event\":\"result\",\"result\":{\"status\":\"SUCCESS\",\"response\":\"deployed with %COOLIFY_TOKEN%\"}}",
+            "echo '{\"event\":\"init\",\"init\":{\"cwd\":\"x\"}}'\necho \"{\\\"event\\\":\\\"result\\\",\\\"result\\\":{\\\"status\\\":\\\"SUCCESS\\\",\\\"response\\\":\\\"deployed with $COOLIFY_TOKEN\\\"}}\"",
+            Output::ResultEvent,
+        );
+        let tasks =
+            Tasks::open(scratch.dir.join("tasks"), scratch.dir.join("signals")).expect("open");
+        let mut launch =
+            prepare(&registry, tasks.dir(), &[executor], request(None), 12).expect("prepare");
+        launch.secrets = vec![igris::application::secrets::Given {
+            id: "acme.coolify".to_owned(),
+            env: "COOLIFY_TOKEN".to_owned(),
+            value: "c00l1fy-agy-v4lue".to_owned(),
+        }];
+        let entry = tasks.start(launch).expect("start");
+        let task = wait(&entry, |task| task.status.finished(), 30);
+        assert_eq!(
+            task.result.as_deref(),
+            Some("deployed with [secret acme.coolify]"),
+            "{task:?}"
+        );
     }
 
     fn ticking(dir: &Path) -> (Executor, PathBuf) {

@@ -220,7 +220,7 @@ The context package of a checkout whose `.igris/project.toml` names the node the
 
 ## Tasks
 
-A task is a harness run without a person at the keyboard: Codex (`codex exec`), Claude Code (`claude -p`), Hermes Agent (`hermes chat`), or OpenCode (`opencode run`), started by the daemon on this machine with your own credentials.
+A task is a harness run without a person at the keyboard: Codex (`codex exec`), Claude Code (`claude -p`), Hermes Agent (`hermes chat`), OpenCode (`opencode run`), or Antigravity CLI (`agy`, alias of `--harness antigravity`), started by the daemon on this machine with your own credentials.
 
 ```powershell
 igris daemon start

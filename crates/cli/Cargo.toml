@@ -20,6 +20,7 @@ claude = { package = "igris-claude", path = "../../harnesses/claude" }
 opencode = { package = "igris-opencode", path = "../../harnesses/opencode" }
 codex = { package = "igris-codex", path = "../../harnesses/codex" }
 hermes = { package = "igris-hermes", path = "../../harnesses/hermes" }
+antigravity = { package = "igris-antigravity", path = "../../harnesses/antigravity" }
 update = { package = "igris-update", path = "../update" }
 daemon = { package = "igris-daemon", path = "../daemon" }
 harness = { package = "igris-harness", path = "../harness" }

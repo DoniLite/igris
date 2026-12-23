@@ -55,6 +55,16 @@ Add this server to `opencode.json` or `opencode.jsonc`:
 
 Keep native read, edit, write, patch, and shell tools enabled. Igris adds deny or ask rules for paths and commands that a context policy restricts, and never loosens a harness or organization rule. Organization-managed permissions remain authoritative.
 
+## Antigravity CLI
+
+`--harness antigravity`, or its alias `agy`. For now, register the MCP server yourself:
+
+```sh
+agy mcp add igris /path/to/igris mcp serve
+```
+
+Igris launches `agy` for tasks with the instruction on standard input, `--sandbox`, and `--output-format stream-json`, and reads the final `result` event. It passes no `--mode`: edits inside the task's worktree go through, and shell commands without an allow rule in your `settings.json` are denied, since nobody can answer a prompt. Igris refuses to run `agy` with `--dangerously-skip-permissions` or `--mode auto`, even from `[executors.antigravity]` or another executor that runs `agy`, because they would bypass Igris's policies. Igris's hooks, context at session start, and policies for Antigravity come next (spec 0013 A2, A3). Igris never reads Antigravity's credentials.
+
 ## Session records
 
 Igris tells the agent how to keep its record without any instruction file: the MCP server returns the guidance in the `instructions` of its `initialize` response (Claude Code adds server instructions to the system prompt), and the context package ends with it, so it also arrives through the session-start hook and every `igris_context` call. For a harness that ignores server instructions and has no session-start hook (Hermes, possibly OpenCode), add this line to the instructions it loads (AGENTS.md or its equivalent):

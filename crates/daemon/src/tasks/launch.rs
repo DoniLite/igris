@@ -112,6 +112,14 @@ pub fn prepare(
             request.project
         )));
     }
+    // An alias names the built-in harness it stands for.
+    let mut request = request;
+    if let Some(named) = executors
+        .iter()
+        .find(|executor| executor.aliases.contains(&request.harness))
+    {
+        request.harness = named.harness.clone();
+    }
     // An executor the owner defines in the registry, read at each request,
     // comes first: it adds a harness or replaces a built-in's command.
     let defined = registry
@@ -158,6 +166,35 @@ pub fn prepare(
         ))
     })?;
     let settings = registry.executors.get(&request.harness);
+    // What would bypass Igris's policies never passes, even from the owner,
+    // even under another name for the same program.
+    let stem = |program: &str| {
+        Path::new(program)
+            .file_stem()
+            .map(|stem| stem.to_string_lossy().to_lowercase())
+    };
+    let built_in = executors
+        .iter()
+        .find(|known| known.harness == request.harness)
+        .or_else(|| {
+            executors
+                .iter()
+                .find(|known| stem(&known.program) == stem(&executor.program))
+        });
+    if let Some(refused) = built_in.and_then(|built_in| {
+        let mut given = executor.args.clone();
+        given.extend(
+            settings
+                .map(|settings| settings.args.clone())
+                .unwrap_or_default(),
+        );
+        task::refused_in(&built_in.refused, &given)
+    }) {
+        return Err(Refusal::Invalid(format!(
+            "`{refused}` would bypass Igris's policies for {}: remove it from [executors.{}]",
+            request.harness, request.harness
+        )));
+    }
     let now = clock::now();
     let id = task::task_id(&now, &request.harness, random);
     let dir = tasks_dir.join(&id);
@@ -293,5 +330,95 @@ mod tests {
         )
         .expect("prepare");
         assert_eq!(launch.executor.args, ["--fixed"]);
+    }
+
+    #[test]
+    fn an_alias_names_the_harness_and_refused_arguments_never_pass() {
+        let (scratch, mut registry) = scratch("refused", "");
+        let mut built_in = fake(&scratch.dir, "echo", "echo", Output::Text);
+        built_in.aliases = vec!["fk".to_owned()];
+        built_in.refused = vec![
+            "--dangerously-skip-permissions".to_owned(),
+            "--mode=auto".to_owned(),
+        ];
+        let tasks_dir = scratch.dir.join("tasks");
+        let mut aliased = request(None);
+        aliased.harness = "fk".to_owned();
+        let launch = prepare(
+            &registry,
+            &tasks_dir,
+            std::slice::from_ref(&built_in),
+            aliased,
+            7,
+        )
+        .expect("alias");
+        assert_eq!(launch.task.harness, "fake");
+        assert!(launch.task.id.contains("-fake-"), "{}", launch.task.id);
+        // From the owner's extra arguments...
+        registry.executors.insert(
+            "fake".to_owned(),
+            igris::domain::registry::ExecutorConfig {
+                args: vec!["--mode".to_owned(), "auto".to_owned()],
+                ..Default::default()
+            },
+        );
+        let refused = prepare(
+            &registry,
+            &tasks_dir,
+            std::slice::from_ref(&built_in),
+            request(None),
+            8,
+        );
+        assert!(
+            matches!(refused, Err(Refusal::Invalid(ref message)) if message.contains("--mode=auto"))
+        );
+        // ...and from a command that replaces the built-in.
+        registry.executors.insert(
+            "fake".to_owned(),
+            igris::domain::registry::ExecutorConfig {
+                command: vec![
+                    built_in.program.clone(),
+                    "--dangerously-skip-permissions".to_owned(),
+                ],
+                ..Default::default()
+            },
+        );
+        let mut by_alias = request(None);
+        by_alias.harness = "fk".to_owned();
+        let refused = prepare(
+            &registry,
+            &tasks_dir,
+            std::slice::from_ref(&built_in),
+            by_alias,
+            9,
+        );
+        assert!(
+            matches!(refused, Err(Refusal::Invalid(_))),
+            "a replaced command bypassed the refusal"
+        );
+        // ...and from another name for the same program.
+        registry.executors.insert(
+            "mine".to_owned(),
+            igris::domain::registry::ExecutorConfig {
+                command: vec![
+                    built_in.program.clone(),
+                    "--dangerously-skip-permissions".to_owned(),
+                ],
+                ..Default::default()
+            },
+        );
+        let mut renamed = request(None);
+        renamed.harness = "mine".to_owned();
+        let refused = prepare(
+            &registry,
+            &tasks_dir,
+            std::slice::from_ref(&built_in),
+            renamed,
+            10,
+        );
+        assert!(
+            matches!(refused, Err(Refusal::Invalid(_))),
+            "a renamed executor bypassed the refusal"
+        );
     }
 }

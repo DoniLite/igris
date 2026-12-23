@@ -19,6 +19,7 @@ use std::path::Path;
 /// This harness, for the CLI's table of harnesses.
 pub const HARNESS: Harness = Harness {
     name: "codex",
+    aliases: &[],
     config_var: Some("CODEX_HOME"),
     config_home: &[".codex"],
     windows_local_data: None,
@@ -225,6 +226,8 @@ pub fn executor() -> Executor {
             .to_vec(),
         input: Input::Stdin,
         output: task::Output::ResultFile,
+        aliases: Vec::new(),
+        refused: Vec::new(),
     }
 }
 

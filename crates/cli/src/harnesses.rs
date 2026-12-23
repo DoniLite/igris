@@ -3,15 +3,18 @@
 
 use harness::{Adapter, Harness};
 
-pub(super) const ALL: [Harness; 4] = [
+pub(super) const ALL: [Harness; 5] = [
     claude::HARNESS,
     codex::HARNESS,
     opencode::HARNESS,
     hermes::HARNESS,
+    antigravity::HARNESS,
 ];
 
+/// The harness `name` or one of its aliases names.
 pub(super) fn find(name: &str) -> Option<&'static Harness> {
-    ALL.iter().find(|harness| harness.name == name)
+    ALL.iter()
+        .find(|harness| harness.name == name || harness.aliases.contains(&name))
 }
 
 pub(super) fn names() -> Vec<&'static str> {
@@ -46,6 +49,18 @@ mod tests {
             .expect("known harness")
             .config_dir(home, env)
             .expect("dir")
+    }
+
+    #[test]
+    fn antigravity_answers_to_agy_and_keeps_its_config_in_gemini() {
+        assert_eq!(find("agy").map(|harness| harness.name), Some("antigravity"));
+        assert_eq!(
+            find("antigravity").map(|harness| harness.name),
+            Some("antigravity")
+        );
+        let env = vars(&[("USERPROFILE", "C:/u")]);
+        assert_eq!(dir("agy", None, &env), Path::new("C:/u/.gemini"));
+        assert!(names().contains(&"antigravity"));
     }
 
     #[test]

@@ -12,6 +12,7 @@ members = [
     "harnesses/codex",
     "harnesses/opencode",
     "harnesses/hermes",
+    "harnesses/antigravity",
 ]
 resolver = "3"
 

@@ -18,6 +18,7 @@ use std::path::Path;
 /// This harness, for the CLI's table of harnesses.
 pub const HARNESS: Harness = Harness {
     name: "opencode",
+    aliases: &[],
     config_var: None,
     config_home: &[".config", "opencode"],
     windows_local_data: None,
@@ -147,6 +148,8 @@ pub fn executor() -> Executor {
         args: vec!["run".to_owned()],
         input: Input::LastArgument,
         output: task::Output::Text,
+        aliases: Vec::new(),
+        refused: Vec::new(),
     }
 }
 

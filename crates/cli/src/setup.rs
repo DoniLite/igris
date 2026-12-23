@@ -97,14 +97,16 @@ fn chosen_harnesses(args: &[String]) -> Result<Vec<String>, String> {
     let mut chosen = Vec::new();
     for pair in args.windows(2) {
         if pair[0] == "--harness" {
-            if !targets().contains(&pair[1].as_str()) {
+            // An alias stands for its harness.
+            let name = harnesses::find(&pair[1]).map_or(pair[1].as_str(), |harness| harness.name);
+            if !targets().contains(&name) {
                 return Err(format!(
                     "unsupported harness `{}`; supported: {}",
                     pair[1],
                     targets().join(", ")
                 ));
             }
-            chosen.push(pair[1].clone());
+            chosen.push(name.to_owned());
         }
     }
     Ok(chosen)
@@ -375,5 +377,7 @@ mod tests {
     fn unknown_harnesses_are_refused() {
         let args = ["--harness".to_owned(), "cursor".to_owned()];
         assert!(chosen_harnesses(&args).is_err());
+        let alias = ["--harness".to_owned(), "agy".to_owned()];
+        assert_eq!(chosen_harnesses(&alias), Ok(vec!["antigravity".to_owned()]));
     }
 }
