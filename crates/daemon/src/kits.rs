@@ -187,7 +187,20 @@ pub fn invoke(
                     "kit `{caller}` comes from {source} and may call only kits from the same source; `{name}` is not there{hint}"
                 )
             })?;
-        if chain.split(',').any(|called| called == local) {
+        // Every name this kit was added under is the same kit.
+        let mut names = vec![local.clone()];
+        if let Some(url) = source.strip_prefix("added:") {
+            names.extend(
+                igris::application::kit_sources::load(registry_path)
+                    .into_iter()
+                    .filter(|added| added.url == url && added.kit == name)
+                    .map(|added| added.name),
+            );
+        }
+        if chain
+            .split(',')
+            .any(|called| names.iter().any(|name| name == called))
+        {
             return Err(format!(
                 "kit `{local}` is already in this call chain ({chain})"
             ));
@@ -1786,6 +1799,27 @@ mod tests {
         // Calling itself by its name over there is a loop.
         let looped = from_relay("relay").expect_err("loop");
         assert!(looped.contains("already in this call chain"), "{looped}");
+        // The same kit added twice under two names is still one kit.
+        let alt = kit_sources::add(&registry, &cache, &url, "relay", None, Some("relay-alt"))
+            .expect("add again");
+        kits::accept(
+            &accepted,
+            &kit_sources::source(&alt),
+            "relay-alt",
+            &alt.digest,
+        )
+        .expect("accept");
+        let twice = invoke(
+            &registry,
+            "relay",
+            "say",
+            &serde_json::json!({}),
+            &scratch.0,
+            "relay-alt",
+            &source,
+        )
+        .expect_err("the same kit again");
+        assert!(twice.contains("already in this call chain"), "{twice}");
     }
 
     #[test]
