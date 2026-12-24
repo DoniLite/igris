@@ -3,6 +3,7 @@
 //! at once.
 
 mod doctor;
+mod fleet;
 mod grants;
 pub(crate) use grants::end_trust;
 mod jobs;
@@ -39,6 +40,7 @@ pub(crate) fn routes() -> Router<AppState> {
         .merge(jobs::routes())
         .merge(memory::routes())
         .merge(tasks::routes())
+        .merge(fleet::routes())
         .merge(peers::routes())
         .merge(grants::routes())
         .merge(workspace::routes())

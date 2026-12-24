@@ -1,0 +1,454 @@
+//! The fleet (spec 0014 M1): this node and every paired peer, each with
+//! the tasks it lets this node see, gathered from the nodes that answer
+//! within a short time; the others are reported unreachable. Nothing is
+//! copied: each node keeps its own tasks.
+
+use super::{AppState, error};
+use axum::extract::{Query, State};
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
+use axum::routing::get;
+use axum::{Json, Router};
+use igris::application::registry;
+use igris::domain::peer::Peer;
+use igris::domain::registry::Registry;
+use igris::domain::task::is_group_name;
+use serde_json::{Value, json};
+use std::collections::HashMap;
+use std::time::Duration;
+
+/// How long the fleet view waits for each peer.
+const PEER_TIMEOUT: Duration = Duration::from_secs(3);
+
+pub(super) fn routes() -> Router<AppState> {
+    Router::new().route("/v1/fleet", get(fleet))
+}
+
+/// This node's id in the fleet: its node id, else its machine id.
+pub(super) fn node_id(registry: &Registry) -> String {
+    registry
+        .node
+        .as_ref()
+        .map(|node| node.id.clone())
+        .unwrap_or_else(|| registry.machine.id.clone())
+}
+
+/// What one peer answered: its version and the tasks it lets this node
+/// see, or why it did not answer.
+pub(super) struct PeerView {
+    pub id: String,
+    pub reachable: bool,
+    pub version: Option<String>,
+    pub error: Option<String>,
+    pub tasks: Vec<Value>,
+}
+
+/// Asks every peer at once for its health and tasks (narrowed to
+/// `organization` when given), each within `PEER_TIMEOUT`.
+pub(super) fn peer_views(
+    state: &AppState,
+    registry: &Registry,
+    organization: Option<&str>,
+) -> Vec<PeerView> {
+    let identity = crate::peer::Identity::dir(&state.config.registry_path)
+        .and_then(|dir| crate::peer::Identity::load(&dir))
+        .ok();
+    let path = match organization {
+        Some(organization) => format!(
+            "/peer/v1/tasks?organization={}",
+            super::encode(organization)
+        ),
+        None => "/peer/v1/tasks".to_owned(),
+    };
+    let asks: Vec<_> = registry
+        .peers
+        .iter()
+        .cloned()
+        .map(|peer: Peer| {
+            let identity = identity.clone();
+            let path = path.clone();
+            std::thread::spawn(move || {
+                let Some(identity) = identity else {
+                    return PeerView {
+                        id: peer.id,
+                        reachable: false,
+                        version: None,
+                        error: Some("this machine has no node identity".to_owned()),
+                        tasks: Vec::new(),
+                    };
+                };
+                let ask = |path: &str| {
+                    crate::peer::request_within(&identity, &peer, "GET", path, PEER_TIMEOUT)
+                };
+                let version = match ask("/peer/v1/health") {
+                    Ok((200, body)) => serde_json::from_str::<Value>(&body)
+                        .ok()
+                        .and_then(|value| value["version"].as_str().map(str::to_owned)),
+                    Ok((status, _)) => {
+                        return PeerView {
+                            id: peer.id,
+                            reachable: false,
+                            version: None,
+                            error: Some(format!("it answered {status}")),
+                            tasks: Vec::new(),
+                        };
+                    }
+                    Err(problem) => {
+                        return PeerView {
+                            id: peer.id,
+                            reachable: false,
+                            version: None,
+                            error: Some(problem),
+                            tasks: Vec::new(),
+                        };
+                    }
+                };
+                let (tasks, error) = match ask(&path) {
+                    Ok((200, body)) => (
+                        serde_json::from_str::<Value>(&body)
+                            .ok()
+                            .and_then(|value| value["tasks"].as_array().cloned())
+                            .unwrap_or_default(),
+                        None,
+                    ),
+                    Ok((status, _)) => (Vec::new(), Some(format!("its tasks answered {status}"))),
+                    Err(problem) => (Vec::new(), Some(problem)),
+                };
+                PeerView {
+                    id: peer.id,
+                    reachable: true,
+                    version,
+                    error,
+                    tasks,
+                }
+            })
+        })
+        .collect();
+    asks.into_iter().filter_map(|ask| ask.join().ok()).collect()
+}
+
+/// Whether a described task is still queued or running.
+pub(super) fn is_active(task: &Value) -> bool {
+    matches!(task["status"].as_str(), Some("queued" | "running"))
+}
+
+async fn fleet(
+    State(state): State<AppState>,
+    Query(params): Query<HashMap<String, String>>,
+) -> Response {
+    let group = params.get("group").cloned();
+    if let Some(group) = &group
+        && !is_group_name(group)
+    {
+        return error(StatusCode::BAD_REQUEST, "invalid group name");
+    }
+    let organization = params.get("organization").cloned();
+    let answer = tokio::task::spawn_blocking(move || {
+        let registry = registry::load_if_exists(&state.config.registry_path)
+            .map_err(|message| error(StatusCode::INTERNAL_SERVER_ERROR, &message))?
+            .ok_or_else(|| error(StatusCode::NOT_FOUND, "no registry"))?;
+        let in_group = |task: &Value| {
+            group
+                .as_deref()
+                .is_none_or(|group| task["group"].as_str() == Some(group))
+        };
+        let here = node_id(&registry);
+        let local: Vec<Value> = state
+            .tasks
+            .list(organization.as_deref())
+            .iter()
+            .map(|entry| entry.describe(false))
+            .filter(|task| in_group(task))
+            .map(|mut task| {
+                task["node"] = json!(here);
+                task
+            })
+            .collect();
+        let mut nodes = vec![json!({
+            "id": here,
+            "here": true,
+            "reachable": true,
+            "version": env!("CARGO_PKG_VERSION"),
+            "tasks": local,
+        })];
+        for view in peer_views(&state, &registry, organization.as_deref()) {
+            let tasks: Vec<Value> = view
+                .tasks
+                .into_iter()
+                .filter(|task| in_group(task))
+                .map(|mut task| {
+                    task["node"] = json!(view.id);
+                    task
+                })
+                .collect();
+            nodes.push(json!({
+                "id": view.id,
+                "here": false,
+                "reachable": view.reachable,
+                "version": view.version,
+                "error": view.error,
+                "tasks": tasks,
+            }));
+        }
+        let active = nodes
+            .iter()
+            .flat_map(|node| node["tasks"].as_array().cloned().unwrap_or_default())
+            .filter(is_active)
+            .count();
+        Ok::<_, Response>(Json(json!({
+            "group": group,
+            "nodes": nodes,
+            "active": active,
+            "time": igris::adapters::clock::now(),
+        })))
+    })
+    .await;
+    match answer {
+        Ok(Ok(json)) => json.into_response(),
+        Ok(Err(response)) => response,
+        Err(problem) => error(StatusCode::INTERNAL_SERVER_ERROR, &problem.to_string()),
+    }
+}
+
+/// Starts a task on the node `--node auto` picks: among this node (when
+/// the project has a checkout here) and the peers that answer, the one
+/// with the fewest queued or running tasks it lets this node see, this
+/// node first on a tie; a node that refuses (no such project, harness, or
+/// grant) passes to the next. The choice and why are recorded on the task.
+pub(super) async fn spawn_auto(
+    state: AppState,
+    session: Option<String>,
+    body: axum::body::Bytes,
+) -> Response {
+    let request: crate::tasks::Request = match serde_json::from_slice(&body) {
+        Ok(request) => request,
+        Err(problem) => {
+            return error(
+                StatusCode::BAD_REQUEST,
+                &format!("invalid request: {problem}"),
+            );
+        }
+    };
+    if let Some(session) = &session
+        && !igris::domain::task::is_task_id(session)
+    {
+        return error(
+            StatusCode::BAD_REQUEST,
+            "`session` must be a task or session id",
+        );
+    }
+    let answer = tokio::task::spawn_blocking(move || {
+        let registry = registry::load_if_exists(&state.config.registry_path)
+            .map_err(|message| error(StatusCode::INTERNAL_SERVER_ERROR, &message))?
+            .ok_or_else(|| error(StatusCode::NOT_FOUND, "no registry"))?;
+        let here = node_id(&registry);
+        // (node, active tasks, this node)
+        let mut candidates: Vec<(String, usize, bool)> = Vec::new();
+        if registry
+            .projects
+            .iter()
+            .any(|project| project.id == request.project)
+        {
+            let active = state
+                .tasks
+                .list(None)
+                .iter()
+                .filter(|entry| is_active(&entry.describe(false)))
+                .count();
+            candidates.push((here.clone(), active, true));
+        }
+        let mut unreachable = Vec::new();
+        for view in peer_views(&state, &registry, request.organization.as_deref()) {
+            if view.reachable && view.error.is_none() {
+                let active = view.tasks.iter().filter(|task| is_active(task)).count();
+                candidates.push((view.id, active, false));
+            } else {
+                unreachable.push(view.id);
+            }
+        }
+        candidates.sort_by(|a, b| a.1.cmp(&b.1).then(b.2.cmp(&a.2)));
+        let considered: Vec<String> = candidates
+            .iter()
+            .map(|(id, active, _)| format!("{id} ({active} active)"))
+            .chain(unreachable.iter().map(|id| format!("{id} (unreachable)")))
+            .collect();
+        let mut refusals: Vec<String> = Vec::new();
+        for (id, active, local) in &candidates {
+            let mut attempt = request.clone();
+            let passed = if refusals.is_empty() {
+                String::new()
+            } else {
+                format!("; refused first: {}", refusals.join(", "))
+            };
+            attempt.route = Some(format!(
+                "auto: {id}, fewest active tasks ({active}) among {}{passed}",
+                considered.join(", ")
+            ));
+            if *local {
+                match super::tasks::start_here(&state, attempt) {
+                    Ok(task) => {
+                        return Ok::<_, Response>(
+                            (StatusCode::CREATED, Json(task)).into_response(),
+                        );
+                    }
+                    Err(failure) => refusals.push(format!("{id}: {}", first_line(&failure.1))),
+                }
+                continue;
+            }
+            let Some(peer) = registry.peer(id).cloned() else {
+                continue;
+            };
+            let identity = crate::peer::Identity::dir(&state.config.registry_path)
+                .and_then(|dir| crate::peer::Identity::load(&dir))
+                .map_err(|message| error(StatusCode::CONFLICT, &message))?;
+            let body = serde_json::to_string(&attempt).map_err(|problem| {
+                error(StatusCode::INTERNAL_SERVER_ERROR, &problem.to_string())
+            })?;
+            match crate::peer::request_as(
+                &identity,
+                &peer,
+                "POST",
+                "/peer/v1/tasks",
+                Some(&body),
+                session.as_deref(),
+            ) {
+                Ok((201, text)) => {
+                    let mut task: Value = serde_json::from_str(&text).unwrap_or_default();
+                    task["node"] = json!(id);
+                    return Ok((StatusCode::CREATED, Json(task)).into_response());
+                }
+                Ok((status, text)) => {
+                    let message = serde_json::from_str::<Value>(&text)
+                        .ok()
+                        .and_then(|value| value["error"].as_str().map(str::to_owned))
+                        .unwrap_or_else(|| format!("answered {status}"));
+                    refusals.push(format!("{id}: {}", first_line(&message)));
+                }
+                Err(problem) => refusals.push(format!("{id}: {}", first_line(&problem))),
+            }
+        }
+        Err(error(
+            StatusCode::CONFLICT,
+            &format!(
+                "no node took the task; considered {}{}",
+                if considered.is_empty() {
+                    "none".to_owned()
+                } else {
+                    considered.join(", ")
+                },
+                if refusals.is_empty() {
+                    String::new()
+                } else {
+                    format!("; refused: {}", refusals.join("; "))
+                }
+            ),
+        ))
+    })
+    .await;
+    match answer {
+        Ok(Ok(response) | Err(response)) => response,
+        Err(problem) => error(StatusCode::INTERNAL_SERVER_ERROR, &problem.to_string()),
+    }
+}
+
+fn first_line(text: &str) -> String {
+    igris::domain::task::clip_note(text.lines().next().unwrap_or_default())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::fixture::Fixture;
+    use crate::peer::testing::serve_state;
+    use crate::peer::{Identity, PeerState};
+    use crate::tasks::testing::{fake, scratch};
+    use std::fs::OpenOptions;
+    use std::io::Write as _;
+    use std::sync::Arc;
+
+    #[test]
+    fn auto_routes_past_a_refusing_node_and_the_fleet_names_the_silent_one() {
+        let fixture = Fixture::start("fleet", None);
+        let local = Identity::create(&fixture.dir.join("node"), "m").expect("identity");
+        // A peer with project `app` of `acme` and a `fake` harness, giving
+        // this node `tasks` there.
+        let peers = format!(
+            "[[peers]]\nid = \"m\"\naddress = \"127.0.0.1:1\"\nfingerprint = \"{}\"\n[[peers.grants]]\norganization = \"acme\"\ncapabilities = [\"tasks\"]\n",
+            local.fingerprint()
+        );
+        let (cloud, _) = scratch("fleet-cloud", &peers);
+        let cloud_identity = Identity::create(&cloud.dir.join("node"), "cloud").expect("identity");
+        let mut executor = fake(
+            &cloud.dir,
+            "echo done",
+            "echo done",
+            igris::domain::task::Output::Text,
+        );
+        executor.harness = "fake".to_owned();
+        let tasks = crate::tasks::Tasks::open(cloud.dir.join("tasks"), cloud.dir.join("signals"))
+            .expect("tasks");
+        let cloud_registry = cloud.dir.join("registry.toml");
+        let state = PeerState::new(
+            cloud_registry.clone(),
+            "cloud".to_owned(),
+            cloud.dir.join("node/audit.log"),
+            Some(Arc::new(tasks)),
+            vec![executor],
+        );
+        let (address, shutdown, handle) = serve_state(&cloud_identity, &cloud_registry, state);
+        let gone = Identity::create(&cloud.dir.join("gone"), "gone").expect("identity");
+        let mut registry = OpenOptions::new()
+            .append(true)
+            .open(fixture.dir.join("registry.toml"))
+            .expect("registry");
+        write!(
+            registry,
+            "[[peers]]\nid = \"cloud\"\naddress = \"{address}\"\nfingerprint = \"{}\"\n[[peers]]\nid = \"gone\"\naddress = \"127.0.0.1:1\"\nfingerprint = \"{}\"\n",
+            cloud_identity.fingerprint(),
+            gone.fingerprint()
+        )
+        .expect("peers");
+        drop(registry);
+
+        // This node has `app` but no `fake` harness: it refuses, the peer takes it.
+        let body =
+            r#"{"harness":"fake","project":"app","title":"Build","instruction":"go","group":"g1"}"#;
+        let (status, task) = fixture.call("POST", "/v1/tasks?node=auto", Some(body));
+        assert_eq!(status, 201, "{task}");
+        assert_eq!(task["node"], "cloud", "{task}");
+        assert_eq!(task["group"], "g1");
+        let route = task["route"].as_str().expect("route");
+        assert!(route.starts_with("auto: cloud"), "{route}");
+        assert!(route.contains("gone (unreachable)"), "{route}");
+        assert!(route.contains("refused first: m"), "{route}");
+
+        let (status, fleet) = fixture.get("/v1/fleet?group=g1");
+        assert_eq!(status, 200, "{fleet}");
+        let nodes = fleet["nodes"].as_array().expect("nodes");
+        let node = |id: &str| {
+            nodes
+                .iter()
+                .find(|node| node["id"] == id)
+                .expect("node")
+                .clone()
+        };
+        assert_eq!(node("m")["here"], true);
+        assert_eq!(node("m")["tasks"].as_array().map(Vec::len), Some(0));
+        assert_eq!(node("cloud")["reachable"], true);
+        assert_eq!(node("cloud")["tasks"][0]["id"], task["id"]);
+        assert_eq!(node("cloud")["tasks"][0]["node"], "cloud");
+        assert_eq!(node("gone")["reachable"], false);
+        assert!(node("gone")["error"].is_string());
+        let (_, other) = fixture.get("/v1/fleet?group=g2");
+        assert!(
+            other["nodes"]
+                .as_array()
+                .expect("nodes")
+                .iter()
+                .all(|node| node["tasks"].as_array().is_none_or(Vec::is_empty))
+        );
+        assert_eq!(fixture.get("/v1/fleet?group=bad%20name").0, 400);
+
+        shutdown.notify_one();
+        handle.join().expect("join");
+    }
+}

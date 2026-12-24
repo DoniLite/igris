@@ -80,6 +80,10 @@ impl Entry {
     /// The task as JSON, with its log when `with_log`.
     pub fn describe(&self, with_log: bool) -> Value {
         let mut value = json!(self.task());
+        // The last line of its log, for views that follow many tasks.
+        if let Some(last) = lock(&self.log).lines.back() {
+            value["last_line"] = json!(igris::domain::task::clip_note(last));
+        }
         if with_log {
             let log = lock(&self.log);
             value["log"] = json!(log.lines);
@@ -260,6 +264,8 @@ mod tests {
             exit_code: None,
             error: None,
             cancel_request: None,
+            group: None,
+            route: None,
         };
         fs::create_dir_all(dir.join("t-1")).expect("dir");
         save(&dir.join("t-1/task.json"), &task).expect("save");

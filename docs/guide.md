@@ -28,6 +28,7 @@ The MCP tools are:
 - `igris_space_show`, `igris_space_check`, `igris_space_sync`: help the user shape their workspace. The agent sees what is filled, what is still empty, and each file type's schema; it edits the files with its own tools; Igris validates them and, when the user agrees, commits and pushes them. See [Workspace](#workspace).
 - `igris_memory_search`: search session records and documents of the current project's organization and the `shared` scope, never another organization's.
 - `igris_task_spawn`, `igris_task_list`, `igris_task_read`, `igris_task_cancel`: start another harness on a task of the current project's organization, follow it, stop it. Listed only when the server can reach the daemon; never another organization's tasks.
+- `igris_fleet`: the tasks of every node at once, this one and the reachable peers, filtered by `group`; tasks from other nodes are marked as remote content, and nodes that do not answer are named. `igris_task_spawn` takes `nodes` (several nodes, one task each, in one group) and `node: "auto"`.
 - `igris_task_message`: send a short message to a running task of the organization, here or on a peer. The receiving session reads it, with its sender, in the result of its next Igris tool call and in its context package, as data rather than an instruction. Messages are limited to 2000 bytes, refused when they look like a secret, and a task holds at most 20 unread.
 - `igris_node_list`: the peer nodes and what they let this node do.
 - `igris_node_grant`, `igris_node_revoke`, `igris_trust_session`: ask for a peer grant, take one back, or ask the person to trust this session. See [Grants from the chat](#grants-from-the-chat).
@@ -257,6 +258,20 @@ Task records live in `tasks/<id>/` next to the registry, with the last 500 log l
 Sessions you start by hand show up too, as observed tasks, once the hooks `igris setup` installs see them (Claude Code, Codex, Hermes Agent), with their subagents as child tasks. `igris task cancel <id>` stops one: Igris writes a stop signal that the session's pre-tool hook reads at its next tool call and answers with the harness's deny; Claude Code then ends the turn, or only the subagent. Stopping a Codex subagent stops its whole session, since Codex hooks do not say which subagent makes a call. `igris task resume <id>` lifts the stop.
 
 `igris task message <id> "<text>"` (or `igris_task_message` from an agent) queues a message for a running task. Igris keeps it in `messages/` next to the registry until the task's own Igris MCP server returns it with its next tool result, or the session-start hook adds it to the context package; each message is delivered once, with its sender. The MCP server knows which session it serves from the harness: Claude Code gives it `CLAUDE_CODE_SESSION_ID`, Codex `CODEX_THREAD_ID`, and a launched task `IGRIS_TASK_ID`. A message to a subagent goes to its session, which shares one Igris server. Messages to a task that has ended are refused.
+
+### Fleet
+
+One instruction can go to several nodes at once, and `igris fleet` follows them together:
+
+```powershell
+igris task spawn --harness codex --project app --title "Port the parser" --instruction "..." --nodes here,cloud-1,auto
+igris fleet --group g-20261224-111338 --follow
+igris task spawn --harness codex --project app --title "Fix the build" --instruction "..." --node auto
+```
+
+Each node named in `--nodes` (or repeated `--node`) gets one task, in the order given; `here` is this machine. The tasks share a group, named after the time unless you give `--group NAME`, and the spawn prints the command that follows them. `--node auto` picks the node with the fewest active tasks among this machine (when the project is registered here) and the peers that answer, this machine first on a tie; when a node refuses, the next one is tried, and the task records in `route` why it landed where it did. When none accepts, the spawn fails with each node's reason.
+
+`igris fleet [--group NAME] [--json]` lists the tasks of this node and of every peer granting `tasks`, each with its last log line, and names the nodes that do not answer within three seconds. With `--follow` it then prints only what changes, every two seconds, until no task of the group is active: new tasks, status changes, new last lines, and nodes that stop or start answering. A node that stops answering is reported as unreachable; its tasks go on there.
 
 `igris task protect <id>` (or `--protected` at spawn) protects a task: a cancel then only records the request, and the task runs on until you confirm with `igris task cancel <id> --confirm` in an interactive terminal, typing the id back. No MCP tool can confirm or lift a stop. Every stop, request, confirmation, and resume is appended to `tasks/audit.log`. Agents run as your user: one with a shell can still reach the daemon's token, so your harness's own command approvals remain the barrier around the `igris` CLI.
 

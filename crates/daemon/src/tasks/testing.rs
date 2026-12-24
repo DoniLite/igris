@@ -100,6 +100,8 @@ pub(crate) fn request(organization: Option<&str>) -> Request {
         organization: organization.map(str::to_owned),
         created_by: None,
         protected: false,
+        group: None,
+        route: None,
     }
 }
 

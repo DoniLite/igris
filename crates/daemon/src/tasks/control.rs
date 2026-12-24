@@ -276,6 +276,8 @@ impl Tasks {
             exit_code: None,
             error: None,
             cancel_request: None,
+            group: None,
+            route: None,
         };
         let session = self.find_or_add(&session_id, || {
             blank(

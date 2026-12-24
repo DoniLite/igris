@@ -32,6 +32,7 @@ const TOOLS: &[&str] = &[
     "igris_space_check",
     "igris_space_sync",
     "igris_task_spawn",
+    "igris_fleet",
     "igris_task_list",
     "igris_task_read",
     "igris_task_cancel",
@@ -267,6 +268,7 @@ impl Server {
             "igris_space_sync" => self.space_sync()?,
             "igris_task_spawn" => self.task_spawn(&args)?,
             "igris_task_list" => self.task_list(&args)?,
+            "igris_fleet" => self.fleet(&args)?,
             "igris_node_list" => self.node_list()?,
             "igris_node_grant" => self.node_grant(&args)?,
             "igris_node_revoke" => self.node_revoke(&args)?,
@@ -318,8 +320,8 @@ fn send(out: &mut impl Write, message: Value) -> Result<(), String> {
     out.flush().map_err(|error| error.to_string())
 }
 
-/// Whether a tool goes through the daemon: the task, node, and workspace
-/// tools.
+/// Whether a tool goes through the daemon: the task, fleet, node, and
+/// workspace tools.
 fn needs_daemon(name: &str) -> bool {
     [
         "igris_task_",
@@ -328,6 +330,7 @@ fn needs_daemon(name: &str) -> bool {
         "igris_file_",
         "igris_kit_",
         "igris_trust_",
+        "igris_fleet",
     ]
     .iter()
     .any(|prefix| name.starts_with(prefix))

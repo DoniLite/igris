@@ -19,13 +19,13 @@ pub(crate) fn run(command: &str, args: &[String]) -> Result<(), String> {
     let by = scope
         .as_ref()
         .map_or_else(|| "person".to_owned(), |(chain, _)| format!("kit:{chain}"));
-    let on_node = |path: &str| {
+    let on = |node: Option<&str>, path: &str| {
         let mut path = path.to_owned();
         let mut add = |pair: String| {
             let separator = if path.contains('?') { '&' } else { '?' };
             path = format!("{path}{separator}{pair}");
         };
-        if let Some(node) = &node {
+        if let Some(node) = node.filter(|node| *node != "here") {
             add(format!("node={node}"));
         }
         if let Some((_, organization)) = &scope {
@@ -33,6 +33,7 @@ pub(crate) fn run(command: &str, args: &[String]) -> Result<(), String> {
         }
         path
     };
+    let on_node = |path: &str| on(node.as_deref(), path);
     let answer = match command {
         "spawn" => {
             let required = |option: &str| {
@@ -72,12 +73,63 @@ pub(crate) fn run(command: &str, args: &[String]) -> Result<(), String> {
                 body["organization"] = json!(organization);
                 body["created_by"] = json!(format!("kit:{chain}"));
             }
-            send(
-                &paths,
-                "POST",
-                &on_node("/v1/tasks"),
-                Some(&body.to_string()),
-            )?
+            // Several nodes: one task on each, gathered in one group
+            // (spec 0014 M1); `auto` lets the daemon choose, `here` is this node.
+            let nodes = spawn_nodes(args);
+            let mut group = option_value(args, "--group");
+            if group.is_none() && nodes.len() > 1 {
+                let named = format!(
+                    "g-{}",
+                    igris::adapters::clock::now()
+                        .replace(['-', ':'], "")
+                        .trim_end_matches('Z')
+                        .replace('T', "-")
+                );
+                println!("group {named}");
+                group = Some(named);
+            }
+            if let Some(group) = &group {
+                body["group"] = json!(group);
+            }
+            if nodes.len() <= 1 {
+                send(
+                    &paths,
+                    "POST",
+                    &on(nodes.first().map(String::as_str), "/v1/tasks"),
+                    Some(&body.to_string()),
+                )?
+            } else {
+                let mut started = Vec::new();
+                let mut failed = Vec::new();
+                for node in &nodes {
+                    match send(
+                        &paths,
+                        "POST",
+                        &on(Some(node), "/v1/tasks"),
+                        Some(&body.to_string()),
+                    ) {
+                        Ok(task) => started.push(task),
+                        Err(problem) => failed.push(format!("{node}: {problem}")),
+                    }
+                }
+                if !as_json {
+                    for task in &started {
+                        println!("started: {}", line(task));
+                    }
+                    for problem in &failed {
+                        println!("not started on {problem}");
+                    }
+                    if let Some(group) = &group {
+                        println!("follow them with `igris fleet --group {group} --follow`");
+                    }
+                    return if started.is_empty() {
+                        Err("no task started".to_owned())
+                    } else {
+                        Ok(())
+                    };
+                }
+                json!({ "group": group, "tasks": started, "failed": failed })
+            }
         }
         "list" => send(&paths, "GET", &on_node("/v1/tasks"), None)?,
         "message" => {
@@ -186,7 +238,12 @@ pub(crate) fn run(command: &str, args: &[String]) -> Result<(), String> {
             }
         }
         "protect" => println!("protected: {}", line(&answer)),
-        _ => println!("started: {}", line(&answer)),
+        _ => {
+            println!("started: {}", line(&answer));
+            if let Some(route) = answer["route"].as_str() {
+                println!("  {route}");
+            }
+        }
     }
     Ok(())
 }
@@ -226,11 +283,33 @@ fn send(paths: &Paths, method: &str, path: &str, body: Option<&str>) -> Result<V
     }
 }
 
-fn text<'a>(task: &'a Value, field: &str) -> &'a str {
+/// The nodes a spawn targets: each `--node`, and `--nodes a,b`, in order.
+fn spawn_nodes(args: &[String]) -> Vec<String> {
+    let mut nodes = Vec::new();
+    let mut words = args.iter();
+    while let Some(word) = words.next() {
+        match word.as_str() {
+            "--node" => nodes.extend(words.next().cloned()),
+            "--nodes" => nodes.extend(
+                words
+                    .next()
+                    .into_iter()
+                    .flat_map(|list| list.split(','))
+                    .map(str::trim)
+                    .filter(|node| !node.is_empty())
+                    .map(str::to_owned),
+            ),
+            _ => {}
+        }
+    }
+    nodes
+}
+
+pub(crate) fn text<'a>(task: &'a Value, field: &str) -> &'a str {
     task[field].as_str().unwrap_or("-")
 }
 
-fn line(task: &Value) -> String {
+pub(crate) fn line(task: &Value) -> String {
     let id = match task["node"].as_str() {
         Some(node) => format!("{node}/{}", text(task, "id")),
         None => text(task, "id").to_owned(),
@@ -289,6 +368,25 @@ fn details(task: &Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_spawn_targets_every_named_node_in_order() {
+        let args: Vec<String> = [
+            "--title",
+            "t",
+            "--node",
+            "here",
+            "--nodes",
+            "cloud, vps,",
+            "--node",
+            "auto",
+        ]
+        .iter()
+        .map(|arg| (*arg).to_owned())
+        .collect();
+        assert_eq!(spawn_nodes(&args), ["here", "cloud", "vps", "auto"]);
+        assert!(spawn_nodes(&["--title".to_owned(), "t".to_owned()]).is_empty());
+    }
 
     #[test]
     fn details_show_the_outcome_and_the_end_of_the_log() {

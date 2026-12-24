@@ -11,7 +11,7 @@ use std::time::Duration;
 
 /// What a requester asks for. `organization`, when given, is the scope the
 /// requester is limited to: an agent's own organization.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Request {
     pub harness: String,
@@ -27,6 +27,12 @@ pub struct Request {
     /// A cancel then waits for a person to confirm it.
     #[serde(default)]
     pub protected: bool,
+    /// The group of tasks launched together it belongs to (spec 0014 M1).
+    #[serde(default)]
+    pub group: Option<String>,
+    /// Why it was sent to this node, when a node was chosen for it.
+    #[serde(default)]
+    pub route: Option<String>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -113,6 +119,13 @@ pub fn prepare(
     random: u16,
 ) -> Result<Launch, Refusal> {
     task::validate_request(&request.title, &request.instruction).map_err(Refusal::Invalid)?;
+    if let Some(group) = &request.group
+        && !task::is_group_name(group)
+    {
+        return Err(Refusal::Invalid(format!(
+            "group `{group}` is not a plain name of at most 64 letters, digits, `-`, `_`, or `.`"
+        )));
+    }
     let project = registry
         .projects
         .iter()
@@ -280,6 +293,8 @@ pub fn prepare(
             exit_code: None,
             error: None,
             cancel_request: None,
+            group: request.group,
+            route: request.route.map(|route| task::clip_note(&route)),
         },
         executor,
         program,
@@ -302,6 +317,35 @@ mod tests {
     use super::*;
     use crate::tasks::testing::*;
     use igris::domain::task::Output;
+
+    #[test]
+    fn a_task_keeps_its_group_and_the_reason_it_was_routed_here() {
+        let (scratch, registry) = scratch("group", "");
+        let executors = [fake(&scratch.dir, "echo", "echo", Output::Text)];
+        let prepare_with = |group: Option<&str>, route: Option<String>, suffix: u16| {
+            let mut asked = request(None);
+            asked.group = group.map(str::to_owned);
+            asked.route = route;
+            prepare(
+                &registry,
+                &scratch.dir.join("tasks"),
+                &scratch.dir.join("policies"),
+                &executors,
+                asked,
+                suffix,
+            )
+        };
+        let launch = prepare_with(Some("release-1"), Some("auto: 0 running".to_owned()), 11)
+            .expect("prepare");
+        assert_eq!(launch.task.group.as_deref(), Some("release-1"));
+        assert_eq!(launch.task.route.as_deref(), Some("auto: 0 running"));
+        assert!(matches!(
+            prepare_with(Some("not a name"), None, 12),
+            Err(Refusal::Invalid(_))
+        ));
+        let long = prepare_with(None, Some("x".repeat(2000)), 13).expect("prepare");
+        assert!(long.task.route.expect("route").len() <= 300);
+    }
 
     #[test]
     fn owner_settings_apply_and_scoped_requests_stay_in_their_organization() {

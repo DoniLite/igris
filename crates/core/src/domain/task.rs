@@ -77,6 +77,12 @@ pub struct Task {
     /// a person to confirm it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cancel_request: Option<CancelRequest>,
+    /// The group of tasks launched together it belongs to (spec 0014 M1).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
+    /// Why it was sent to this node, when a node was chosen for it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub route: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -220,6 +226,27 @@ pub fn agent_id(parent: &str, agent: &str) -> Option<String> {
 }
 
 /// Checks what a requester gives for a new task.
+/// A group name: 1 to 64 ASCII letters, digits, `-`, `_`, or `.`, not
+/// starting with `.`.
+pub fn is_group_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 64
+        && !name.starts_with('.')
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+}
+
+/// A short note kept on a task (such as why it was routed), at most 300
+/// bytes, cut on a character boundary.
+pub fn clip_note(text: &str) -> String {
+    let mut end = text.len().min(300);
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    text[..end].to_owned()
+}
+
 pub fn validate_request(title: &str, instruction: &str) -> Result<(), String> {
     let title = title.trim();
     if title.is_empty() || title.chars().count() > TITLE_LIMIT {

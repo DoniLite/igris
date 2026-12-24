@@ -1,0 +1,233 @@
+//! `igris fleet [--group G] [--follow] [--json]`: this node and its peers,
+//! with the tasks each lets this node see (spec 0014 M1), through the
+//! daemon. `--follow` prints what changes until the tasks are done.
+
+use ::daemon::lifecycle;
+use ::daemon::runtime::Paths;
+use serde_json::Value;
+use std::collections::HashMap;
+use std::time::Duration;
+
+use super::{option_value, parse_path};
+
+pub(crate) fn run(args: &[String]) -> Result<(), String> {
+    let paths = Paths::for_registry(&parse_path(args)?)?;
+    let mut query = Vec::new();
+    if let Some(group) = option_value(args, "--group") {
+        query.push(format!("group={group}"));
+    }
+    // Inside a kit, the view stays in the caller's organization.
+    if let Some((_, organization)) = super::kit_scope()? {
+        query.push(format!("organization={organization}"));
+    }
+    let path = if query.is_empty() {
+        "/v1/fleet".to_owned()
+    } else {
+        format!("/v1/fleet?{}", query.join("&"))
+    };
+    let fetch = || -> Result<Value, String> {
+        let (status, text) = lifecycle::call(&paths, "GET", &path, None)?;
+        let value: Value = serde_json::from_str(&text)
+            .map_err(|error| format!("unexpected daemon answer ({status}): {error}"))?;
+        if (200..300).contains(&status) {
+            Ok(value)
+        } else {
+            Err(value["error"].as_str().unwrap_or(&text).to_owned())
+        }
+    };
+    let fleet = fetch()?;
+    if args.iter().any(|arg| arg == "--json") && !args.iter().any(|arg| arg == "--follow") {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&fleet).map_err(|error| error.to_string())?
+        );
+        return Ok(());
+    }
+    print!("{}", render(&fleet));
+    if !args.iter().any(|arg| arg == "--follow") {
+        return Ok(());
+    }
+    let mut seen = snapshot(&fleet);
+    let mut previous = fleet;
+    while previous["active"].as_u64().unwrap_or(0) > 0 {
+        std::thread::sleep(Duration::from_secs(2));
+        let fleet = match fetch() {
+            Ok(fleet) => fleet,
+            Err(problem) => {
+                println!("the daemon did not answer: {problem}");
+                continue;
+            }
+        };
+        let now = snapshot(&fleet);
+        for line in changes(&seen, &now, &previous, &fleet) {
+            println!("{line}");
+        }
+        seen = now;
+        previous = fleet;
+    }
+    println!("no task left running");
+    Ok(())
+}
+
+/// Each task's state and last line, by `node/id`.
+fn snapshot(fleet: &Value) -> HashMap<String, (String, String)> {
+    tasks(fleet)
+        .map(|task| {
+            (
+                key(&task),
+                (
+                    super::task::text(&task, "status").to_owned(),
+                    task["last_line"].as_str().unwrap_or_default().to_owned(),
+                ),
+            )
+        })
+        .collect()
+}
+
+fn tasks(fleet: &Value) -> impl Iterator<Item = Value> + '_ {
+    fleet["nodes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|node| node["tasks"].as_array().cloned().unwrap_or_default())
+}
+
+fn key(task: &Value) -> String {
+    format!(
+        "{}/{}",
+        super::task::text(task, "node"),
+        super::task::text(task, "id")
+    )
+}
+
+/// What changed between two views: new tasks, new states, new last lines,
+/// and nodes that stopped or started answering.
+fn changes(
+    seen: &HashMap<String, (String, String)>,
+    now: &HashMap<String, (String, String)>,
+    previous: &Value,
+    fleet: &Value,
+) -> Vec<String> {
+    let mut lines = Vec::new();
+    let reachable = |fleet: &Value| -> HashMap<String, bool> {
+        fleet["nodes"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|node| {
+                (
+                    node["id"].as_str().unwrap_or("?").to_owned(),
+                    node["reachable"] == true,
+                )
+            })
+            .collect()
+    };
+    let before = reachable(previous);
+    for (id, up) in reachable(fleet) {
+        if before.get(&id).is_some_and(|was| *was != up) {
+            lines.push(if up {
+                format!("{id}: answers again")
+            } else {
+                format!("{id}: unreachable; its tasks go on there")
+            });
+        }
+    }
+    for task in tasks(fleet) {
+        let id = key(&task);
+        let Some((status, last)) = now.get(&id) else {
+            continue;
+        };
+        match seen.get(&id) {
+            None => lines.push(format!("+ {}", super::task::line(&task))),
+            Some((was, _)) if was != status => lines.push(format!("{id}: {was} -> {status}")),
+            Some((_, was_last)) if was_last != last && !last.is_empty() => {
+                lines.push(format!("{id}: {last}"));
+            }
+            _ => {}
+        }
+    }
+    lines
+}
+
+/// The fleet as text: each node, then its tasks.
+fn render(fleet: &Value) -> String {
+    let mut out = String::new();
+    if let Some(group) = fleet["group"].as_str() {
+        out.push_str(&format!("group {group}\n"));
+    }
+    for node in fleet["nodes"].as_array().into_iter().flatten() {
+        let id = node["id"].as_str().unwrap_or("?");
+        if node["reachable"] != true {
+            out.push_str(&format!(
+                "{id}: unreachable ({})\n",
+                node["error"].as_str().unwrap_or("no answer")
+            ));
+            continue;
+        }
+        let here = if node["here"] == true { "here, " } else { "" };
+        out.push_str(&format!(
+            "{id} ({here}{})\n",
+            node["version"].as_str().unwrap_or("?")
+        ));
+        if let Some(problem) = node["error"].as_str() {
+            out.push_str(&format!("  tasks unavailable: {problem}\n"));
+        }
+        let tasks = node["tasks"].as_array().cloned().unwrap_or_default();
+        if tasks.is_empty() {
+            out.push_str("  no tasks\n");
+        }
+        for task in tasks {
+            out.push_str(&format!("  {}", super::task::line(&task)));
+            if let Some(branch) = task["branch"].as_str() {
+                out.push_str(&format!("  {branch}"));
+            }
+            out.push('\n');
+            if let Some(last) = task["last_line"].as_str() {
+                out.push_str(&format!("    {last}\n"));
+            }
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn view(status: &str, last: &str, cloud_up: bool) -> Value {
+        json!({
+            "group": "g1",
+            "active": 1,
+            "nodes": [
+                {"id": "m", "here": true, "reachable": true, "version": "0.1.0", "tasks": [
+                    {"id": "t-1", "node": "m", "status": status, "harness": "codex", "project": "app", "title": "Build", "branch": "igris/task/t-1", "last_line": last}
+                ]},
+                {"id": "cloud", "here": false, "reachable": cloud_up, "error": if cloud_up { Value::Null } else { json!("refused") }, "tasks": []}
+            ]
+        })
+    }
+
+    #[test]
+    fn the_fleet_names_each_node_and_follow_prints_only_what_changed() {
+        let first = view("running", "compiling", true);
+        let text = render(&first);
+        assert!(text.contains("m (here, 0.1.0)"), "{text}");
+        assert!(text.contains("m/t-1  running"), "{text}");
+        assert!(text.contains("    compiling"), "{text}");
+        let second = view("succeeded", "done", false);
+        let lines = changes(&snapshot(&first), &snapshot(&second), &first, &second);
+        assert!(
+            lines.contains(&"m/t-1: running -> succeeded".to_owned()),
+            "{lines:?}"
+        );
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.starts_with("cloud: unreachable")),
+            "{lines:?}"
+        );
+        assert!(changes(&snapshot(&second), &snapshot(&second), &second, &second).is_empty());
+        assert!(render(&second).contains("cloud: unreachable (refused)"));
+    }
+}

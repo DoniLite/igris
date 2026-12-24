@@ -4,6 +4,7 @@ mod daemon;
 mod doctor;
 mod evolution;
 mod extension;
+mod fleet;
 mod focus;
 mod harnesses;
 mod hook;
@@ -61,6 +62,7 @@ fn kit_guard(args: &[String], kit: Option<&str>, uses: &str) -> Result<(), Strin
         ["kit", "call" | "list" | "show", ..] => return Ok(()),
         ["context", "resolve", ..] => "context",
         ["memory", "search", ..] => "memory.search",
+        ["fleet", ..] => "tasks",
         ["task", "spawn" | "list" | "show" | "cancel" | "message", ..]
             if !words.contains(&"--confirm") =>
         {
@@ -133,6 +135,7 @@ fn dispatch(args: &[String]) -> Result<(), String> {
         [group, command, rest @ ..] if group == "idea" => idea::run(command, rest),
         [group, command, rest @ ..] if group == "secret" => secret::run(command, rest),
         [command, rest @ ..] if command == "update" => update::run(rest),
+        [command, rest @ ..] if command == "fleet" => fleet::run(rest),
         [command, rest @ ..] if command == "extensions" => extension::list(rest),
         [command, rest @ ..] if command == "focus" => focus::run(rest),
         [group, command, rest @ ..] if group == "context" && command == "resolve" => {
