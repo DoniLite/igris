@@ -1,0 +1,461 @@
+---
+title: CLI reference
+description: Every igris command and flag, with what it does and an example.
+---
+
+# CLI reference
+
+Every command of `igris`, grouped by what it works on. Most commands accept `--path PATH` to use another registry than the default one; a test keeps this page in step with the CLI's own usage text (`igris` with no arguments prints it).
+
+Commands that change something show a preview first and act with `--apply`, or ask in a terminal. Commands that only a person may run (pairing, key rotation, confirming a grant or an activation) refuse to run without a terminal.
+
+## Version
+
+```sh
+igris --version
+igris --version --verbose     # also the channel, the evolution, and the install paths
+```
+
+## Setup and health
+
+### igris setup
+
+Connects your harnesses: adds the Igris MCP server, hooks, and policies to their own configuration, in entries Igris owns, and starts the daemon at logon. Without `--apply` it only shows what would change.
+
+```sh
+igris setup [--harness claude-code|codex|opencode|hermes|antigravity|daemon]... [--apply] [--remove] [--home DIR] [--exe PATH] [--path PATH] [--state DIR]
+igris setup --headless [--listen HOST:PORT] [--apply] [--path REGISTRY] [--home DIR] [--exe PATH]
+```
+
+- `--harness` limits setup to the named harnesses (repeatable); `daemon` sets up only the daemon's start at logon.
+- `--apply` writes the changes; `--remove` takes every Igris entry out again (with `--apply`).
+- `--home DIR` uses another home folder (for tests); `--exe PATH` names the Igris executable harnesses should run; `--state DIR` the daemon's state folder.
+- `--headless` prepares a server node without a desktop: the node, a peer listener (`--listen`, else the existing one, else `127.0.0.1:7843` with tunnel guidance), the daemon at boot, and a headless doctor.
+
+```sh
+igris setup                 # preview
+igris setup --apply
+igris setup --headless --listen 0.0.0.0:7843 --apply
+```
+
+### igris doctor
+
+Checks the registry, harness configurations, policies, the daemon, and the install, and says what to fix.
+
+```sh
+igris doctor [--path PATH] [--policies DIR] [--state DIR]
+```
+
+### igris update
+
+Updates Igris to the latest stable release: verifies checksums (and provenance when `gh` is signed in), keeps the previous executable for `igris evolve rollback`, restarts the daemon. An evolved install is rebuilt from the release's source with its evolutions instead.
+
+```sh
+igris update [--check] [--source URL] [--path PATH]
+```
+
+- `--check` only says what an update would do; `--source URL` uses a mirror of the release files.
+
+### igris registry init / igris registry validate
+
+Create or check the machine registry (`registry.toml`), which lists this machine, its projects, and its settings. `igris setup` creates it when missing.
+
+```sh
+igris registry init [--apply] [--path PATH]
+igris registry validate [--path PATH]
+```
+
+### igris models show
+
+Shows the model profile a harness uses on this machine.
+
+```sh
+igris models show --harness ID [--path PATH]
+```
+
+## Context and memory
+
+### igris context resolve
+
+Prints the context package a harness receives in the current project: instructions, rules, documents, policy, and the latest session handoff.
+
+```sh
+igris context resolve [--cwd PATH] [--json] [--path PATH] [--policies DIR]
+```
+
+### igris memory reindex / igris memory search
+
+Rebuild the memory index from the workspace and session records, or search it.
+
+```sh
+igris memory reindex [--json] [--path PATH]
+igris memory search QUERY [--organization ORG] [--limit N] [--json] [--path PATH]
+```
+
+### igris focus
+
+Shows or changes which project a harness session works on, wherever it started.
+
+```sh
+igris focus [--session ID [PROJECT | --clear]] [--path PATH]
+```
+
+### igris mcp serve
+
+Runs the MCP server on standard input and output; harnesses start it themselves after `igris setup`.
+
+```sh
+igris mcp serve [--root PATH] [--harness NAME] [--path PATH]
+```
+
+## The daemon
+
+### igris daemon run / igris daemon start / igris daemon stop / igris daemon status
+
+The daemon serves the loopback HTTP API, runs tasks, and listens to peers. `igris daemon run` runs it in the foreground; `igris daemon start` and `igris daemon stop` manage the background one; `igris daemon status` reports it.
+
+```sh
+igris daemon run|start|stop|status [--path PATH] [--state DIR] [--policies DIR] [--port PORT]
+```
+
+## Workspace
+
+### igris space start
+
+The guided first run: creates or joins your workspace, finds your projects, and imports existing context. Every step is also an option.
+
+```sh
+igris space start [--join URL | --owner NAME [--kind personal|organization] [--remote URL | --create github --name NAME | --local]] [--context NAME[:KIND]]... [--organization NAME]... [--projects DIR]... [--import DIR]... [--yes] [--dir DIR]
+```
+
+- `--join URL` joins an existing workspace; `--owner NAME` creates one, `--kind` personal or organization.
+- `--remote URL` uses an existing Git remote, `--create github --name NAME` creates one with the GitHub CLI and your own login, `--local` keeps it on this machine.
+- `--context`, `--organization`, `--projects`, and `--import` answer the questions ahead of time; `--yes` accepts the plan; `--dir DIR` places the workspace.
+
+### igris space init / igris space attach / igris space clone / igris space remote
+
+```sh
+igris space init --owner NAME [--kind personal|organization] [--dir DIR] [--remote URL]   # create a workspace
+igris space attach DIR [--remote URL]      # use an existing workspace folder
+igris space clone URL [--dir DIR]          # join one: partial clone, documents fetched on demand
+igris space remote URL                     # name the workspace's Git remote
+```
+
+### igris space show / igris space check / igris space sync / igris space fetch
+
+```sh
+igris space show [--dir DIR] [--json]      # what the workspace holds
+igris space check [--dir DIR] [--json]     # validate every typed file
+igris space sync [--json]                  # commit, pull, and push the workspace
+igris space fetch PATH...                  # download documents left out of the sparse checkout
+```
+
+### igris space import
+
+Brings existing context (instruction files, notes) into the workspace through a plan you review; `--undo` takes an import back.
+
+```sh
+igris space import DIR [--label NAME]
+igris space import --apply PLAN
+igris space import --undo LABEL
+```
+
+### igris space add / igris space resolve
+
+Add a file with a sharing class, or resolve a recipe into this machine's cache.
+
+```sh
+igris space add FILE [--id ID] [--note TEXT] [--location WHERE | --recipe -- COMMAND ARGS...]
+igris space resolve ID
+```
+
+- Without options the file is shared as is; `--location WHERE` keeps only a reference to where it lives; `--recipe -- COMMAND ARGS...` records how to rebuild it; `--note` explains it.
+
+### igris space migrate
+
+Moves projects listed in the registry into the workspace.
+
+```sh
+igris space migrate [--apply]
+```
+
+## Projects
+
+### igris project init / igris project check
+
+Give a repository its `.igris/` files (rules, policies, documents shared with everyone working on it) and validate them, in CI too.
+
+```sh
+igris project init [DIR] [--id ID] [--organization ORG] [--node ID --address HOST:PORT [--fingerprint F]] [--share]
+igris project check [DIR]
+```
+
+- `--share` also writes the `AGENTS.md`, `documents/`, and `policies/` skeleton; `--node`, `--address`, and `--fingerprint` name the organization's node.
+
+### igris project clone
+
+Clones a project of the workspace onto this machine and records the checkout.
+
+```sh
+igris project clone ID [--dir DIR]
+```
+
+### igris project node accept / igris project node refuse
+
+Decide about an organization node a checkout names, when no terminal asked at first contact.
+
+```sh
+igris project node accept|refuse [DIR]
+```
+
+## Kits
+
+### igris kit new / igris kit list / igris kit show
+
+```sh
+igris kit new NAME [--runtime mise|none|docker] [--dir DIR]   # scaffold a kit in the workspace
+igris kit list [--json] [--dir DIR]
+igris kit show NAME [--json] [--dir DIR]
+```
+
+### igris kit call
+
+Runs a kit's function, with its declared runtime, in a cleared environment.
+
+```sh
+igris kit call NAME FUNCTION [--args JSON] [--json]
+igris kit call issues poll
+```
+
+### igris kit publish / igris kit revoke / igris kit accept / igris kit clean
+
+```sh
+igris kit publish NAME                 # record the version in the workspace, commit, push
+igris kit revoke NAME [--version V]    # refuse a version, or all, on every machine
+igris kit accept NAME                  # accept a project's or someone else's kit version, in a terminal
+igris kit clean [NAME]                 # remove kit environments; the next call rebuilds them
+```
+
+### igris kit add / igris kit remove
+
+Use a kit someone published in their workspace, pinned to a version.
+
+```sh
+igris kit add URL NAME [--version V] [--as ALIAS]
+igris kit remove NAME
+```
+
+## Secrets
+
+Secrets stay on this machine, in the system's credential store; they are never synced, sent to a model, or returned by a tool.
+
+```sh
+igris secret set ID [--scope SCOPE] [--env NAME] [--description TEXT] [--stdin]
+igris secret list [--json]
+igris secret remove ID [--description]
+igris secret run [--project ID] -- COMMAND ARGS...
+```
+
+- `igris secret set` asks for the value (or reads it with `--stdin`); `--scope` limits it to a project, context, or organization; `--env` names the variable it becomes.
+- `igris secret remove --description` also removes its description from the workspace.
+- `igris secret run` runs a command with the secrets in scope as variables, values redacted from its output.
+
+## Machines, peers, and grants
+
+### igris node init / igris node show / igris node pair / igris node unpair / igris node rotate
+
+```sh
+igris node init [--id ID] [--listen HOST:PORT]   # give this machine a node identity and a peer listener
+igris node show
+igris node pair [CODE] [--replace] [--address HOST:PORT]
+igris node unpair PEER
+igris node rotate --yes [--address HOST:PORT]    # new key; peers must pair again
+```
+
+Pairing exchanges codes both ways, in a terminal on each machine; `--replace` re-pairs a known peer, `--address` names how the peer reaches this node.
+
+### igris node peers / igris node executors / igris node audit
+
+```sh
+igris node peers [--on NODE]         # paired peers and their grants
+igris node executors [--on NODE]     # the harness commands a node can run
+igris node audit [--peer PEER] [--limit N] [--on NODE]
+```
+
+`--on NODE` asks another node you hold the `admin` capability on.
+
+### igris node grant / igris node revoke
+
+```sh
+igris node grant PEER --organization ORG|all --capability NAMES|all|admin [--project IDS] [--session ID] [--expires 7d|DATE]
+igris node revoke PEER [--organization ORG] [--capability NAMES]
+igris node revoke PEER --session ID
+igris node grant|revoke PEER --organization ORG [--capability NAMES] --on NODE
+```
+
+- Capabilities: `context`, `workspace`, `tasks`, `control`, `shares`, `all`, and `admin` (never part of `all`, never with `--project` or `--session`).
+- `--project IDS` narrows to projects; `--session ID` limits a grant to one harness session; `--expires` ends it.
+
+### igris node secrets
+
+Names the secrets a managed node lacks for its covered organizations (ids only, never values).
+
+```sh
+igris node secrets --on NODE
+```
+
+### igris node pending / igris node confirm
+
+Grant and activation requests from harnesses without an ask rule wait for a person.
+
+```sh
+igris node pending
+igris node confirm ID [--refuse]
+```
+
+### igris trust
+
+Lets a session you trust receive grants up to a ceiling without asking each time.
+
+```sh
+igris trust SESSION --ceiling ORG:CAPS [--ceiling ...] [--until 4h]
+igris trust list
+igris trust off SESSION
+```
+
+## Tasks and the fleet
+
+### igris task spawn
+
+Starts a harness on a task in its own worktree and branch, here or on peers.
+
+```sh
+igris task spawn --harness ID --project ID --title TEXT [--instruction TEXT | --instruction-file FILE] [--base REF] [--protected] [--node PEER|auto]... [--nodes A,B] [--group NAME]
+igris task spawn --harness codex --project app --title "Fix the login test" --instruction "..." --node vps
+```
+
+- `--base REF` starts from another revision; `--protected` makes cancelling it need your confirmation.
+- `--node PEER` (repeatable) or `--nodes A,B` runs it on peers; `--node auto` picks a node holding the project and the harness, by fewest running tasks.
+- `--group NAME` joins a group: tasks that share a board of notes and claims.
+
+### igris task list / igris task show / igris task cancel / igris task resume / igris task protect / igris task message
+
+```sh
+igris task list [--node PEER]
+igris task show ID [--node PEER]
+igris task cancel ID [--confirm | --node PEER]
+igris task resume ID
+igris task protect ID
+igris task message ID TEXT [--node PEER]
+```
+
+### igris fleet
+
+Every node's tasks in one view.
+
+```sh
+igris fleet [--group NAME] [--json] [--follow]
+```
+
+### igris group notes / igris group note
+
+Read or add to a group's board.
+
+```sh
+igris group notes GROUP [--organization ORG]
+igris group note GROUP [TEXT] [--area AREA]... [--organization ORG]
+```
+
+## Organizations
+
+```sh
+igris org init --id ORG
+igris org invite --project IDS [--share IDS] [--expires 7d] [--uses N] [--grant-expires 90d] [--address HOST:PORT]
+igris org requests
+igris org approve NODE [--share IDS] [--grant-expires 90d]
+igris org refuse NODE
+igris org revoke NODE
+igris org join CODE [--project ID] [--name NAME] [--address HOST:PORT]
+igris org request [DIR] [--name NAME] [--address HOST:PORT]
+igris org shares [DIR]
+```
+
+- `igris org init` makes this node serve an organization; `igris org invite` writes an invitation code (`--uses`, `--expires`), `--share` names what contributors receive and `--grant-expires` how long.
+- A contributor runs `igris org join CODE` or, from a checkout whose `.igris/` names the node, `igris org request`; an admin sees `igris org requests` and decides with `igris org approve`, `igris org refuse`, or later `igris org revoke`.
+- `igris org shares` shows what the organization serves to the current checkout.
+
+## Policies and hooks
+
+### igris policy apply
+
+Writes a project's Igris policies into a harness's own configuration, for harnesses without a pre-tool hook.
+
+```sh
+igris policy apply --harness claude-code|opencode|codex --project ID [--apply] [--path PATH] [--policies DIR] [--state DIR]
+```
+
+### igris hook pre-tool-use / igris hook session-start / igris hook observe
+
+Run by harnesses, not by you: answer a tool call with deny, ask, or no objection; give the context package at session start; record what a session does.
+
+```sh
+igris hook pre-tool-use --harness claude-code|codex|hermes|antigravity [--path PATH] [--policies DIR]
+igris hook session-start --harness claude-code|codex|antigravity [--path PATH] [--policies DIR]
+igris hook observe --harness claude-code|codex|antigravity [--path PATH]
+```
+
+## Evolving Igris
+
+Change Igris itself on one machine and keep the change across releases and machines.
+
+```sh
+igris evolve start [--name NAME] [--base REVISION] [--upstream URL]
+igris evolve save
+igris evolve apply
+igris evolve status [--json]
+igris evolve channel stable
+igris evolve channel evolved
+igris evolve check [--candidate PATH]
+igris evolve activate --candidate PATH
+igris evolve confirm ID [--refuse]
+igris evolve rollback
+```
+
+- `igris evolve start` prepares a source worktree; change and commit there, then `igris evolve save` stores the commits as your evolution in the workspace.
+- `igris evolve apply` builds, checks, and offers the workspace's evolution for activation; `igris evolve check` builds and tests a candidate; `igris evolve activate` replaces the executable once a person confirms (`igris evolve confirm` for a request from an agent).
+- `igris evolve channel stable` follows plain releases; `igris evolve channel evolved` replays your evolutions on each release.
+- `igris evolve rollback` puts the previous executable back.
+
+For experts, the lower-level steps:
+
+```sh
+igris evolve export --source PATH --sync-root PATH --base REVISION [--apply]
+igris evolve prepare --source PATH --sync-root PATH --set PATH --upstream REVISION --candidate PATH [--apply] [--build]
+igris evolve continue --candidate PATH [--build]
+igris evolve skip --candidate PATH
+igris evolve abort --candidate PATH
+igris evolve build --candidate PATH
+```
+
+## Ideas
+
+Capture an idea without leaving your flow, review it later.
+
+```sh
+igris idea add TITLE [--text TEXT] [--scope SCOPE]
+igris idea list [--all] [--json]
+igris idea show ID
+igris idea review ID      # back to review
+igris idea ripe ID        # ready to become a spec
+igris idea promote ID --to SPEC
+igris idea drop ID --reason TEXT
+```
+
+## Extensions
+
+Any program named `igris-NAME` in the folders you list or on `PATH` runs as `igris NAME`.
+
+```sh
+igris extensions [--path PATH]
+igris NAME [ARGS]
+```
