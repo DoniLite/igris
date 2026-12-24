@@ -67,6 +67,7 @@ Open any connected harness in one of your projects and ask it what the project i
 
 ## Learn more
 
+- [Getting started](docs/getting-started.md): from install to a first task in a few minutes.
 - [Guide](docs/guide.md): the MCP tools, the workspace, kits, secrets, memory, nodes and grants, organization sharing, tasks, extensions, and ideas.
 - [Integrations](docs/integrations.md): how agents set up reactions to forge issues, CI, or a schedule with kits.
 - [Harnesses](docs/harnesses.md): what `igris setup` writes for each harness, and how policies apply.

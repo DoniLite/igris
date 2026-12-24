@@ -6,6 +6,7 @@ The whole documentation in one file: llms-full.txt.
 
 ## Docs
 
+- [Getting started](https://github.com/DoniLite/igris/blob/main/docs/getting-started.md): Install Igris, connect your harnesses, create your workspace, and see it work in a few minutes.
 - [Guide](https://github.com/DoniLite/igris/blob/main/docs/guide.md): The MCP tools, the workspace, kits, secrets, memory, nodes and grants, organization sharing, tasks, extensions, and ideas, with examples.
 - [Integrations with kits](https://github.com/DoniLite/igris/blob/main/docs/integrations.md): How an agent makes Igris react to forge issues, CI, or a schedule with a kit and the machine's own scheduler.
 - [Harness setup](https://github.com/DoniLite/igris/blob/main/docs/harnesses.md): What igris setup writes for each harness, how policies apply, and how each harness is launched for tasks.

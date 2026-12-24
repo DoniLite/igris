@@ -1,5 +1,6 @@
 # Summary
 
+- [Getting started](getting-started.md)
 - [Guide](guide.md)
 - [Integrations with kits](integrations.md)
 - [Harness setup](harnesses.md)
