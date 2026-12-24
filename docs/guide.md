@@ -214,7 +214,7 @@ igris org request                  # from a checkout whose .igris/ names the nod
 igris org shares                   # what the node serves this checkout now
 ```
 
-The context package of a checkout whose `.igris/project.toml` names the node then carries the shares granted for its project, labeled with the organization and the share, after the project's own instructions. Shares that allow caching are kept beside the registry, never in a workspace, and used when the node does not answer; a revoked share is dropped at the next request. A node that does not serve an organization still refuses unknown nodes at the handshake; one that does lets them reach the join endpoint and nothing else.
+The context package of a checkout whose `.igris/project.toml` names the node then carries the shares granted for its project, labeled with the organization and the share, after the project's own instructions. Shares that allow caching are kept beside the registry, never in a workspace, and used when the node does not answer; a revoked share is dropped at the next request. A share can also offer kits (`kits/<name>` in `include`): contributors list them, accept each version once in a terminal, and run them like their own; a revoked version is refused at the next call. A node that does not serve an organization still refuses unknown nodes at the handshake; one that does lets them reach the join endpoint and nothing else.
 
 ## Tasks
 

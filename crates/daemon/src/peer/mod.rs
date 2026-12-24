@@ -13,7 +13,7 @@ mod tls;
 mod workspace;
 
 pub use identity::{Identity, fingerprint, verification_code};
-pub use org::organization_shares;
+pub use org::{KitOffers, kit_offers, organization_shares, shared_kit_files};
 pub use tls::{request, request_as, request_within, server_config};
 
 use axum::extract::{Request, State};

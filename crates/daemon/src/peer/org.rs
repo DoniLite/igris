@@ -23,6 +23,7 @@ pub(super) fn routes() -> Router<PeerState> {
     Router::new()
         .route("/peer/v1/join", post(join))
         .route("/peer/v1/shares", get(shares))
+        .route("/peer/v1/kits/{name}", get(kit_files))
 }
 
 #[derive(Deserialize)]
@@ -156,6 +157,48 @@ async fn shares(
         .unwrap_or_else(|response| response)
 }
 
+/// The files of a kit one of the caller's granted shares offers for its
+/// project (spec 0009 K6).
+async fn kit_files(
+    State(state): State<PeerState>,
+    Extension(peer): Extension<Peer>,
+    axum::extract::Path(name): axum::extract::Path<String>,
+    Query(params): Query<HashMap<String, String>>,
+) -> Response {
+    let answer = tokio::task::spawn_blocking(move || {
+        let organization = org::serving(&org_state(&state))
+            .ok_or_else(|| error(StatusCode::NOT_FOUND, "this node serves no organization"))?;
+        let project = params
+            .get("project")
+            .ok_or_else(|| error(StatusCode::BAD_REQUEST, "a kit needs ?project=ID"))?;
+        let granted = peer
+            .shares(&organization, project, &clock::now())
+            .ok_or_else(|| {
+                error(
+                    StatusCode::FORBIDDEN,
+                    &format!("no shares of {organization} are granted to this node for {project}"),
+                )
+            })?;
+        let root = registry::load(&state.registry_path)
+            .ok()
+            .and_then(|registry| registry.workspace)
+            .map(|workspace| PathBuf::from(workspace.path))
+            .ok_or_else(|| {
+                error(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "the organization workspace is not attached",
+                )
+            })?;
+        let files = org::kit_files(&root, project, &granted, &name)
+            .map_err(|message| error(StatusCode::NOT_FOUND, &message))?;
+        Ok::<_, Response>(Json(files).into_response())
+    })
+    .await;
+    answer
+        .unwrap_or_else(|_| Err(error(StatusCode::INTERNAL_SERVER_ERROR, "kit failed")))
+        .unwrap_or_else(|response| response)
+}
+
 /// How long a contributor waits for its organization's node.
 const SHARES_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
 
@@ -169,17 +212,8 @@ pub fn organization_shares(
     registry_path: &std::path::Path,
     checkout: &std::path::Path,
 ) -> Option<igris::domain::context::OrganizationShares> {
-    use igris::application::project_files;
     use igris::domain::context::OrganizationShares;
-    let found = project_files::read(checkout).ok().flatten()?;
-    let node = found.node?;
-    if !project_files::may_contact(&project_files::nodes_path(registry_path), &node) {
-        return None;
-    }
-    let organization = found
-        .organization
-        .clone()
-        .unwrap_or_else(|| node.id.clone());
+    let (organization, contact) = contact(registry_path, checkout)?;
     let unavailable = |note: String| {
         Some(OrganizationShares {
             organization: organization.clone(),
@@ -187,37 +221,17 @@ pub fn organization_shares(
             items: Vec::new(),
         })
     };
-    let pinned = project_files::pinned(&project_files::nodes_path(registry_path), &node);
-    let Some(fingerprint) = node.fingerprint.clone().or(pinned) else {
-        return unavailable(format!(
-            "node `{}` has no pinned fingerprint yet: join with `igris org join`",
-            node.id
-        ));
+    let Contact {
+        project,
+        identity,
+        peer,
+        cache_dir,
+    } = match contact {
+        Ok(contact) => contact,
+        Err(note) => return unavailable(note),
     };
-    let identity =
-        match super::Identity::dir(registry_path).and_then(|dir| super::Identity::load(&dir)) {
-            Ok(identity) => identity,
-            Err(_) => {
-                return unavailable(
-                    "this machine has no node identity: run `igris node init`".to_owned(),
-                );
-            }
-        };
-    let cache = registry_path
-        .parent()
-        .unwrap_or_else(|| std::path::Path::new("."))
-        .join("cache/organizations")
-        .join(&organization)
-        .join(format!("{}.json", found.id));
-    if !igris::domain::peer::is_plain_name(&organization) {
-        return None;
-    }
-    let peer = Peer {
-        id: node.id.clone(),
-        address: node.address.clone(),
-        fingerprint,
-        grants: Vec::new(),
-    };
+    let cache = cache_dir.join(format!("{project}.json"));
+    let found = FoundProject { id: project };
     let path = format!("/peer/v1/shares?project={}", found.id);
     let items = |shares: &[org::Served]| -> Vec<igris::domain::context::Instruction> {
         let mut items = Vec::new();
@@ -288,6 +302,171 @@ pub fn organization_shares(
         ),
     }
 }
+
+/// The project id a checkout's `.igris/` names.
+struct FoundProject {
+    id: String,
+}
+
+/// How this machine reaches the organization node of a checkout.
+struct Contact {
+    project: String,
+    identity: super::Identity,
+    peer: Peer,
+    /// `cache/organizations/<organization>` beside the registry.
+    cache_dir: PathBuf,
+}
+
+/// The organization of `checkout` and how to reach its node: `None` when
+/// its `.igris/` names no node, or one the person has not accepted (never
+/// contacted then); an error says why it cannot be reached.
+fn contact(
+    registry_path: &std::path::Path,
+    checkout: &std::path::Path,
+) -> Option<(String, Result<Contact, String>)> {
+    use igris::application::project_files;
+    let found = project_files::read(checkout).ok().flatten()?;
+    let node = found.node?;
+    if !project_files::may_contact(&project_files::nodes_path(registry_path), &node) {
+        return None;
+    }
+    let organization = found
+        .organization
+        .clone()
+        .unwrap_or_else(|| node.id.clone());
+    if !igris::domain::peer::is_plain_name(&organization) {
+        return None;
+    }
+    let pinned = project_files::pinned(&project_files::nodes_path(registry_path), &node);
+    let Some(fingerprint) = node.fingerprint.clone().or(pinned) else {
+        let note = format!(
+            "node `{}` has no pinned fingerprint yet: join with `igris org join`",
+            node.id
+        );
+        return Some((organization, Err(note)));
+    };
+    let Ok(identity) =
+        super::Identity::dir(registry_path).and_then(|dir| super::Identity::load(&dir))
+    else {
+        let note = "this machine has no node identity: run `igris node init`".to_owned();
+        return Some((organization, Err(note)));
+    };
+    let cache_dir = registry_path
+        .parent()
+        .unwrap_or_else(|| std::path::Path::new("."))
+        .join("cache/organizations")
+        .join(&organization);
+    let contact = Contact {
+        project: found.id,
+        identity,
+        peer: Peer {
+            id: node.id.clone(),
+            address: node.address.clone(),
+            fingerprint,
+            grants: Vec::new(),
+        },
+        cache_dir,
+    };
+    Some((organization, Ok(contact)))
+}
+
+/// The kits an organization's shares offer to a checkout's project.
+#[derive(Debug, Clone)]
+pub struct KitOffers {
+    pub organization: String,
+    pub kits: Vec<org::SharedKit>,
+    /// Whether the node answered now; otherwise the offers come from the
+    /// last answer kept on this machine.
+    pub live: bool,
+}
+
+/// The kits the organization node of `checkout` offers its project
+/// (spec 0009 K6): asked at each call, kept beside the registry for when
+/// the node is offline; a refusal forgets them at once. `None` when the
+/// checkout names no accepted organization node.
+pub fn kit_offers(
+    registry_path: &std::path::Path,
+    checkout: &std::path::Path,
+) -> Option<Result<KitOffers, String>> {
+    let (organization, contact) = contact(registry_path, checkout)?;
+    let contact = match contact {
+        Ok(contact) => contact,
+        Err(note) => return Some(Err(note)),
+    };
+    let file = contact
+        .cache_dir
+        .join(format!("{}.kits.json", contact.project));
+    let path = format!("/peer/v1/shares?project={}", contact.project);
+    let offers = |kits: Vec<org::SharedKit>, live: bool| {
+        Some(Ok(KitOffers {
+            organization: organization.clone(),
+            kits,
+            live,
+        }))
+    };
+    match super::request_within(
+        &contact.identity,
+        &contact.peer,
+        "GET",
+        &path,
+        SHARES_TIMEOUT,
+    ) {
+        Ok((200, body)) => {
+            let answer: serde_json::Value = serde_json::from_str(&body).unwrap_or_default();
+            let shares: Vec<org::Served> =
+                serde_json::from_value(answer["shares"].clone()).unwrap_or_default();
+            let mut kits: Vec<org::SharedKit> = Vec::new();
+            for kit in shares.into_iter().flat_map(|share| share.kits) {
+                if !kits.iter().any(|known| known.name == kit.name) {
+                    kits.push(kit);
+                }
+            }
+            if std::fs::create_dir_all(&contact.cache_dir).is_ok() {
+                let _ = std::fs::write(&file, json!({ "kits": kits }).to_string());
+            }
+            offers(kits, true)
+        }
+        Ok((403 | 404, _)) => {
+            let _ = std::fs::remove_file(&file);
+            offers(Vec::new(), true)
+        }
+        _ => {
+            let kits = std::fs::read_to_string(&file)
+                .ok()
+                .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+                .and_then(|saved| serde_json::from_value(saved["kits"].clone()).ok())
+                .unwrap_or_default();
+            offers(kits, false)
+        }
+    }
+}
+
+/// The files of the shared kit `name`, from the organization node of
+/// `checkout`; the caller checks them against the offered digest.
+pub fn shared_kit_files(
+    registry_path: &std::path::Path,
+    checkout: &std::path::Path,
+    name: &str,
+) -> Result<org::KitFiles, String> {
+    let (organization, contact) = contact(registry_path, checkout)
+        .ok_or("this project names no accepted organization node")?;
+    let contact = contact?;
+    let path = format!("/peer/v1/kits/{name}?project={}", contact.project);
+    match super::request_within(&contact.identity, &contact.peer, "GET", &path, KIT_TIMEOUT) {
+        Ok((200, body)) => serde_json::from_str(&body)
+            .map_err(|error| format!("the node of {organization} sent an unreadable kit: {error}")),
+        Ok((status, body)) => Err(format!(
+            "the node of {organization} refused kit `{name}` ({status}): {}",
+            body.chars().take(300).collect::<String>()
+        )),
+        Err(error) => Err(format!(
+            "the node of {organization} did not send kit `{name}`: {error}"
+        )),
+    }
+}
+
+/// How long a contributor waits for a shared kit's files.
+const KIT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// The cached shares, when the node allowed caching them.
 fn cached(
@@ -599,6 +778,108 @@ mod tests {
         let revoked = super::organization_shares(&registry, &checkout).expect("named");
         assert!(revoked.items.is_empty(), "{revoked:?}");
         assert!(!cache.exists(), "a revoked share leaves no copy");
+        shutdown.notify_one();
+        handle.join().expect("join");
+    }
+
+    /// Publishes `version` of the kit `report` in the organization
+    /// workspace, revoked when `revoked`; its digest.
+    fn publish_report(root: &Path, version: &str, says: &str, revoked: bool) -> String {
+        let dir = root.join("kits/report");
+        let run = if cfg!(windows) {
+            put(
+                &dir.join("main.cmd"),
+                &format!("@echo off\r\necho {says}\r\n"),
+            );
+            r#"["cmd", "/d", "/c", "{kit}\\main.cmd"]"#
+        } else {
+            put(&dir.join("main.sh"), &format!("echo {says}\n"));
+            r#"["sh", "{kit}/main.sh"]"#
+        };
+        put(
+            &dir.join("kit.toml"),
+            &format!(
+                "type = \"kit\"\nschema = 1\nname = \"report\"\nversion = \"{version}\"\n[runtime]\nkind = \"none\"\n[[functions]]\nname = \"run\"\nrun = {run}\n"
+            ),
+        );
+        let digest = igris::application::kits::digest(&dir).expect("digest");
+        let revoked = if revoked {
+            ", \"revoked\": \"2026-12-24T00:00:00Z\""
+        } else {
+            ""
+        };
+        put(
+            &root.join("kits/report.versions.json"),
+            &format!(
+                "{{\"versions\": [{{\"version\": \"{version}\", \"digest\": \"{digest}\", \"machine\": \"hq\", \"at\": \"2026-12-24T00:00:00Z\"{revoked}}}]}}"
+            ),
+        );
+        digest
+    }
+
+    #[test]
+    fn a_shared_kit_runs_once_accepted_asks_again_for_a_new_version_and_stops_when_revoked() {
+        use igris::application::kits;
+        let (org_dir, server, org_registry) = organization("kits", true);
+        let root = org_dir.0.join("acme");
+        put(
+            &root.join("shares/engineering.toml"),
+            "type = \"share\"\nschema = 1\nid = \"engineering\"\naudience = \"contributors\"\nprojects = [\"billing\"]\ninclude = [\"AGENTS.md\", \"kits/report\"]\n",
+        );
+        let first = publish_report(&root, "1.0.0", "first", false);
+        let (address, shutdown, handle) = serve(&server, &org_registry);
+        let (_me, laptop, registry, checkout) = contributor_machine("kits", &server, &address);
+        let mut text = fs::read_to_string(&registry).expect("registry");
+        text.push_str(&format!(
+            "[[projects]]\nid = \"billing\"\norganization = \"acme\"\nremote = \"r\"\nrevision = \"main\"\npath = '{}'\n",
+            checkout.display()
+        ));
+        fs::write(&registry, text).expect("project");
+        let call = || {
+            crate::kits::invoke(
+                &registry,
+                "report",
+                "run",
+                &serde_json::json!({}),
+                &checkout,
+                "",
+            )
+        };
+        let refused = call().expect_err("not granted yet");
+        assert!(
+            refused.contains("no kit") || refused.contains("not found"),
+            "{refused}"
+        );
+
+        let join = r#"{"node":"laptop","person":"Doni","project":"billing","invitation":"tok"}"#;
+        let hq = target(&server, &address);
+        assert_eq!(
+            request(&laptop, &hq, "POST", "/peer/v1/join", Some(join))
+                .expect("join")
+                .0,
+            200
+        );
+        let waiting = call().expect_err("not accepted");
+        assert!(waiting.contains("igris kit accept report"), "{waiting}");
+        let accepted = kits::accepted_path(&registry);
+        let source = kits::organization_source("acme");
+        kits::accept(&accepted, &source, "report", &first).expect("accept");
+        assert_eq!(call().expect("runs").output.trim(), "first");
+
+        let second = publish_report(&root, "1.1.0", "second", false);
+        let again = call().expect_err("a new version asks again");
+        assert!(again.contains("igris kit accept report"), "{again}");
+        kits::accept(&accepted, &source, "report", &second).expect("accept");
+        assert_eq!(call().expect("runs").output.trim(), "second");
+
+        publish_report(&root, "1.1.0", "second", true);
+        let revoked = call().expect_err("revoked");
+        assert!(revoked.contains("no longer shared"), "{revoked}");
+        let copies = registry
+            .parent()
+            .expect("dir")
+            .join("cache/kits/.shared/acme/report");
+        assert!(!copies.exists(), "its copies are removed");
         shutdown.notify_one();
         handle.join().expect("join");
     }

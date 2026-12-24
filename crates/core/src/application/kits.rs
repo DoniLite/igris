@@ -26,6 +26,10 @@ pub struct KitSummary {
     /// Whether all its files are on this machine; a kit left on the remote
     /// is fetched when it is called.
     pub here: bool,
+    /// For a kit an organization shares: who offers it, which machine
+    /// published it, and when (spec 0009 K6).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shared_by: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -103,6 +107,13 @@ fn collect(root: &Path, dir: &Path, files: &mut Vec<(String, PathBuf)>) -> Resul
 /// Where a kit comes from.
 pub const WORKSPACE: &str = "workspace";
 pub const PROJECT: &str = "project";
+/// A kit an organization's share offers to the current project (spec 0009 K6).
+pub const ORGANIZATION: &str = "organization";
+
+/// The key under which a person accepts the kits of `organization`.
+pub fn organization_source(organization: &str) -> PathBuf {
+    PathBuf::from(format!("organization:{organization}"))
+}
 
 /// `dir` when it is a real folder, not a link to one.
 fn real_dir(dir: &Path) -> bool {
@@ -146,6 +157,7 @@ pub fn list(workspace_root: Option<&Path>, project_checkout: Option<&Path>) -> V
                 problems: Vec::new(),
                 standing: None,
                 here: true,
+                shared_by: None,
             };
             if !metadata.is_file() {
                 summary

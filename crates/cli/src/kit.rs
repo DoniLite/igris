@@ -23,7 +23,11 @@ pub(crate) fn run(command: &str, args: &[String]) -> Result<(), String> {
         }
         "list" => {
             let (root, checkout) = places(&registry_path, args)?;
-            let found = kits::list(root.as_deref(), checkout.as_deref());
+            let mut found = kits::list(root.as_deref(), checkout.as_deref());
+            if let Some(checkout) = &checkout {
+                let shared = daemon::kits::shared_summaries(&registry_path, checkout, &found);
+                found.extend(shared);
+            }
             if as_json {
                 return print_json(serde_json::to_string_pretty(&found));
             }
@@ -50,6 +54,9 @@ pub(crate) fn run(command: &str, args: &[String]) -> Result<(), String> {
                     kit.origin,
                     kit.description.as_deref().unwrap_or("")
                 );
+                if let Some(shared_by) = &kit.shared_by {
+                    println!("  shared by {shared_by}");
+                }
                 for function in &kit.functions {
                     println!("  {}: {}", function.name, function.description);
                 }
@@ -239,8 +246,19 @@ fn workspace_and_machine(
 fn accept(registry_path: &Path, args: &[String], name: &str) -> Result<(), String> {
     use std::io::{BufRead, IsTerminal, Write};
     let (root, checkout) = places(registry_path, args)?;
-    let detail = kits::show(name, root.as_deref(), checkout.as_deref())?;
-    if detail.origin != kits::PROJECT {
+    // A kit the project's organization shares, when no local kit has
+    // that name: fetched and checked first, so the person sees what runs.
+    let (detail, source) = match kits::show(name, root.as_deref(), checkout.as_deref()) {
+        Ok(detail) => (detail, None),
+        Err(missing) => {
+            let checkout = checkout.as_deref().ok_or(missing.clone())?;
+            match daemon::kits::shared_for_acceptance(registry_path, checkout, name)? {
+                Some((detail, organization)) => (detail, Some(organization)),
+                None => return Err(missing),
+            }
+        }
+    };
+    if detail.origin == kits::WORKSPACE {
         return Err(format!(
             "kit `{name}` is the workspace's: it needs no acceptance"
         ));
@@ -258,11 +276,23 @@ fn accept(registry_path: &Path, args: &[String], name: &str) -> Result<(), Strin
         ));
     }
     if !std::io::stdin().is_terminal() {
-        return Err(
-            "a person accepts a project kit in a terminal: run `igris kit accept` there".to_owned(),
-        );
+        return Err(format!(
+            "a person accepts a {} kit in a terminal: run `igris kit accept {name}` there",
+            if source.is_some() {
+                "shared"
+            } else {
+                "project"
+            }
+        ));
     }
-    println!("{name} {} from {}", manifest.version, detail.path.display());
+    match &source {
+        Some(organization) => println!(
+            "{name} {}, shared by {organization}, copied to {}",
+            manifest.version,
+            detail.path.display()
+        ),
+        None => println!("{name} {} from {}", manifest.version, detail.path.display()),
+    }
     println!("digest {digest}");
     for step in &manifest.runtime.setup {
         println!("  setup: {}", step.join(" "));
@@ -285,7 +315,10 @@ fn accept(registry_path: &Path, args: &[String], name: &str) -> Result<(), Strin
     if !matches!(line.trim(), "y" | "yes") {
         return Err("not accepted".to_owned());
     }
-    let checkout = checkout.ok_or("project kits are accepted inside their project")?;
+    let checkout = match &source {
+        Some(organization) => kits::organization_source(organization),
+        None => checkout.ok_or("project kits are accepted inside their project")?,
+    };
     kits::accept(&kits::accepted_path(registry_path), &checkout, name, digest)?;
     println!("accepted; a changed kit asks again");
     Ok(())

@@ -85,3 +85,14 @@ A workspace kit goes to your other machines through the workspace's Git remote, 
 - A draft, content never published, runs only on the machine where it was last changed (not committed yet, or committed by that machine's sync); elsewhere it is refused until it is published.
 - `igris kit revoke NAME [--version V]` marks the version, or every version, revoked, commits, and pushes. Each machine refuses a revoked version after its next sync and removes its environment.
 - Project kits (`.igris/kits/`) are not published this way: they come with their repository and run after a person accepts each version.
+
+## Kits an organization shares
+
+An organization offers kits to the contributors of its projects through its node (spec 0008 §9), next to its shared rules and documents:
+
+- A share lists a kit as `kits/<name>` in `include`. Its node offers the kit only while the files in its workspace are a published, unrevoked version, with that version, digest, publishing machine, and date.
+- On a contributor's machine, inside a checkout whose `.igris/project.toml` names the node, `igris kit list` and `igris_kit_list` show the offered kits with `origin = "organization"` and who shares them. A local kit of the same name comes first.
+- The first call of a version fetches its files from the node (`GET /peer/v1/kits/{name}?project=`), writes them under `cache/kits/.shared/<organization>/<name>/` beside the registry (never in a workspace), and checks them against the offered digest. A file path that is not plainly inside the kit is refused.
+- A shared kit runs only after a person accepts that version on this machine, in a terminal: `igris kit accept NAME` inside the project shows the organization, the version, the digest, and what it sets up and runs. A new version is asked again.
+- Offers are asked at each call (3 seconds at most). When the node answers without the kit (its version revoked, or the share or grant withdrawn), the call is refused and the kit's copies and environments on the machine are removed. When the node does not answer, the last offers it gave are used.
+- A shared kit runs with the same limits as any kit; for isolation from the machine, its author gives it the `docker` runtime.

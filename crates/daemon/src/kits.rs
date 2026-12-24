@@ -160,7 +160,26 @@ pub fn invoke(
                 .map_err(|error| format!("cannot fetch kit `{name}`: {error}"))?;
         }
     }
-    let detail = kits::show(name, workspace.as_deref(), checkout.as_deref())?;
+    let cache = registry_path
+        .parent()
+        .unwrap_or(Path::new("."))
+        .join("cache")
+        .join("kits");
+    // Else a kit the project's organization shares (spec 0009 K6).
+    let mut shared_by = None;
+    let detail = match kits::show(name, workspace.as_deref(), checkout.as_deref()) {
+        Ok(detail) => detail,
+        Err(missing) => match checkout.as_deref() {
+            Some(checkout) => match shared(registry_path, checkout, name, &cache)? {
+                Some((detail, organization)) => {
+                    shared_by = Some(organization);
+                    detail
+                }
+                None => return Err(missing),
+            },
+            None => return Err(missing),
+        },
+    };
     let manifest = match (&detail.manifest, detail.problems.is_empty()) {
         (Some(manifest), true) => manifest,
         _ => {
@@ -196,11 +215,14 @@ pub fn invoke(
     let digest = detail.digest.clone().ok_or_else(|| {
         format!("kit `{name}` has no digest: a file in it is a link or unreadable")
     })?;
-    let cache = registry_path
-        .parent()
-        .unwrap_or(Path::new("."))
-        .join("cache")
-        .join("kits");
+    if let Some(organization) = &shared_by {
+        let source = kits::organization_source(organization);
+        if !kits::is_accepted(&kits::accepted_path(registry_path), &source, name, &digest) {
+            return Err(format!(
+                "kit `{name}` is shared by {organization} ({digest}); a person accepts each version of a shared kit first: `igris kit accept {name}` in a terminal, inside this project"
+            ));
+        }
+    }
     if detail.origin == kits::WORKSPACE
         && let Some(root) = &workspace
     {
@@ -257,6 +279,155 @@ pub fn invoke(
             .map(|project| project.organization.as_str()),
         registry: Some(registry_path),
     })
+}
+
+/// The kit `name` as the organization of `checkout` offers it now: its
+/// published files fetched once per version into `cache/.shared`, checked
+/// against the offered digest. A version no longer offered is refused and
+/// its copies and environments removed. `None` when nothing is offered
+/// under that name and nothing was before.
+fn shared(
+    registry_path: &Path,
+    checkout: &Path,
+    name: &str,
+    cache: &Path,
+) -> Result<Option<(igris::application::kits::KitDetail, String)>, String> {
+    use igris::application::{kits, org};
+    let Some(offers) = crate::peer::kit_offers(registry_path, checkout) else {
+        return Ok(None);
+    };
+    let offers = offers?;
+    let organization = offers.organization;
+    let copies = cache.join(".shared").join(&organization).join(name);
+    let Some(offer) = offers.kits.into_iter().find(|kit| kit.name == name) else {
+        if offers.live && copies.exists() {
+            let _ = clean(cache, Some(name));
+            let _ = fs::remove_dir_all(&copies);
+            return Err(format!(
+                "kit `{name}` is no longer shared by {organization}: its copies on this machine were removed"
+            ));
+        }
+        return Ok(None);
+    };
+    let hex = offer.digest.trim_start_matches("sha256:");
+    let folder = copies.join(&hex[..hex.len().min(16)]);
+    let copy = folder.join("kit");
+    let ready = folder.join("ready");
+    if !fs::read_to_string(&ready).is_ok_and(|text| text == offer.digest) {
+        let files = crate::peer::shared_kit_files(registry_path, checkout, name)?;
+        if files.kit.digest != offer.digest {
+            return Err(format!(
+                "the node of {organization} sent another version of kit `{name}` than it offers"
+            ));
+        }
+        let _ = fs::remove_dir_all(&folder);
+        org::write_kit_files(&files, &copy)?;
+        let digest = kits::digest(&copy)?;
+        if digest != offer.digest {
+            let _ = fs::remove_dir_all(&folder);
+            return Err(format!(
+                "kit `{name}` from {organization} does not match its published digest"
+            ));
+        }
+        fs::write(&ready, &offer.digest).map_err(|error| error.to_string())?;
+    }
+    // Older versions of the shared kit go.
+    if let Ok(entries) = fs::read_dir(&copies) {
+        for entry in entries.flatten() {
+            if entry.path() != folder {
+                let _ = fs::remove_dir_all(entry.path());
+            }
+        }
+    }
+    let text = fs::read_to_string(copy.join("kit.toml")).map_err(|error| error.to_string())?;
+    let (manifest, problems) = match kit::validate(&text) {
+        Ok(manifest) if manifest.name == name => (Some(manifest), Vec::new()),
+        Ok(manifest) => (
+            Some(manifest),
+            vec!["its manifest names another kit".to_owned()],
+        ),
+        Err(problems) => (None, problems),
+    };
+    Ok(Some((
+        kits::KitDetail {
+            manifest,
+            digest: Some(offer.digest),
+            origin: kits::ORGANIZATION.to_owned(),
+            path: copy,
+            problems,
+        },
+        organization,
+    )))
+}
+
+/// The kits the organization of `checkout` shares, as list entries,
+/// leaving out names in `known`; nothing when it names no accepted node.
+pub fn shared_summaries(
+    registry_path: &Path,
+    checkout: &Path,
+    known: &[igris::application::kits::KitSummary],
+) -> Vec<igris::application::kits::KitSummary> {
+    use igris::application::kits;
+    let Some(Ok(offers)) = crate::peer::kit_offers(registry_path, checkout) else {
+        return Vec::new();
+    };
+    let copies = registry_path
+        .parent()
+        .unwrap_or(Path::new("."))
+        .join("cache/kits/.shared")
+        .join(&offers.organization);
+    offers
+        .kits
+        .into_iter()
+        .filter(|offer| !known.iter().any(|kit| kit.name == offer.name))
+        .map(|offer| {
+            let manifest = kit::validate(&offer.manifest);
+            let hex = offer.digest.trim_start_matches("sha256:");
+            let folder = copies.join(&offer.name).join(&hex[..hex.len().min(16)]);
+            kits::KitSummary {
+                version: Some(offer.version.clone()),
+                description: manifest.as_ref().ok().map(|m| m.description.clone()),
+                runtime: manifest.as_ref().ok().map(|m| m.runtime.kind),
+                functions: manifest
+                    .as_ref()
+                    .map(|m| m.functions.clone())
+                    .unwrap_or_default(),
+                origin: kits::ORGANIZATION.to_owned(),
+                path: folder.join("kit"),
+                problems: manifest.err().unwrap_or_default(),
+                standing: None,
+                here: fs::read_to_string(folder.join("ready"))
+                    .is_ok_and(|text| text == offer.digest),
+                shared_by: Some(format!(
+                    "{}, published by {} at {}{}",
+                    offers.organization,
+                    offer.publisher,
+                    offer.at,
+                    if offers.live {
+                        ""
+                    } else {
+                        " (node offline: last known offer)"
+                    }
+                )),
+                name: offer.name,
+            }
+        })
+        .collect()
+}
+
+/// A shared kit's offer and files, for a person about to accept it:
+/// fetched and checked like a call would.
+pub fn shared_for_acceptance(
+    registry_path: &Path,
+    checkout: &Path,
+    name: &str,
+) -> Result<Option<(igris::application::kits::KitDetail, String)>, String> {
+    let cache = registry_path
+        .parent()
+        .unwrap_or(Path::new("."))
+        .join("cache")
+        .join("kits");
+    shared(registry_path, checkout, name, &cache)
 }
 
 /// Deepest chain of kits calling kits.

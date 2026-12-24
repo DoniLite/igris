@@ -39,7 +39,43 @@ pub struct Served {
     pub rules: Vec<Item>,
     pub documents: Vec<Item>,
     pub policies: Vec<Item>,
+    /// Kits offered to the contributors: published, unrevoked versions
+    /// only (spec 0009 K6); their files come from `kit_files`.
+    #[serde(default)]
+    pub kits: Vec<SharedKit>,
 }
+
+/// A kit a share offers: its published version, which a contributor's
+/// machine runs only after the person accepted that version.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SharedKit {
+    pub name: String,
+    pub version: String,
+    pub digest: String,
+    /// The machine that published it.
+    pub publisher: String,
+    pub at: String,
+    /// Its `kit.toml`.
+    pub manifest: String,
+}
+
+/// One file of a shared kit, its content in base64.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KitFile {
+    pub path: String,
+    pub data: String,
+}
+
+/// A shared kit with its files, as the organization's node sends it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KitFiles {
+    pub kit: SharedKit,
+    pub files: Vec<KitFile>,
+}
+
+/// Bytes of a shared kit's files, all together; base64 makes the answer
+/// a third larger, within a peer answer's 8 MB.
+const KIT_FILES_LIMIT: usize = 5 * 1024 * 1024;
 
 /// An invitation, as the node keeps it: the token's hash, never the token.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -121,9 +157,21 @@ pub fn serve(root: &Path, project: &str, granted: &[String]) -> Result<Vec<Serve
             rules: Vec::new(),
             documents: Vec::new(),
             policies: Vec::new(),
+            kits: Vec::new(),
         };
         let mut out_of_budget = false;
         for path in &share.include {
+            if let Some(name) = included_kit(path) {
+                if let Some(kit) = shared_kit(root, name) {
+                    if kit.manifest.len() > budget {
+                        out_of_budget = true;
+                        break;
+                    }
+                    budget -= kit.manifest.len();
+                    answer.kits.push(kit);
+                }
+                continue;
+            }
             let Some(kind) = entries
                 .iter()
                 .find(|entry| entry.path == *path)
@@ -183,6 +231,131 @@ pub fn serve(root: &Path, project: &str, granted: &[String]) -> Result<Vec<Serve
         }
     }
     Ok(served)
+}
+
+/// The kit a share's `include` entry names, as `kits/<name>`.
+fn included_kit(path: &str) -> Option<&str> {
+    path.strip_prefix("kits/")
+        .filter(|name| is_plain_name(name))
+}
+
+/// The kit `name` of the organization workspace, when its files are the
+/// content of a published, unrevoked version.
+fn shared_kit(root: &Path, name: &str) -> Option<SharedKit> {
+    use crate::application::{kit_versions, kits};
+    if !is_plain_name(name) {
+        return None;
+    }
+    let kits_dir = root.join("kits");
+    let dir = kits_dir.join(name);
+    let real = |path: &Path| fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_dir());
+    if !real(&kits_dir) || !real(&dir) {
+        return None;
+    }
+    let manifest = read_bounded(&dir.join("kit.toml"))?;
+    if crate::domain::kit::validate(&manifest).ok()?.name != name {
+        return None;
+    }
+    let digest = kits::digest(&dir).ok()?;
+    let versions = kit_versions::load(root, name).ok()?;
+    let published = versions
+        .versions
+        .iter()
+        .find(|item| item.digest == digest && item.revoked.is_none())?;
+    Some(SharedKit {
+        name: name.to_owned(),
+        version: published.version.clone(),
+        digest,
+        publisher: published.machine.clone(),
+        at: published.at.clone(),
+        manifest,
+    })
+}
+
+/// The files of the kit `name`, when a share covering `project` (narrowed
+/// to `granted` unless empty) offers it; refused when a file looks like a
+/// secret or the whole exceeds `KIT_FILES_LIMIT`.
+pub fn kit_files(
+    root: &Path,
+    project: &str,
+    granted: &[String],
+    name: &str,
+) -> Result<KitFiles, String> {
+    use base64::Engine as _;
+    let offered = space::scan(root)?
+        .entries
+        .iter()
+        .filter(|entry| entry.file_type == FileType::Share)
+        .filter_map(|entry| read_bounded(&root.join(&entry.path)))
+        .filter_map(|text| toml::from_str::<ShareFile>(&text).ok())
+        .any(|share| {
+            share.audience == "contributors"
+                && share.projects.iter().any(|p| p == project)
+                && (granted.is_empty() || granted.contains(&share.id))
+                && share
+                    .include
+                    .iter()
+                    .any(|path| included_kit(path) == Some(name))
+        });
+    let kit = offered
+        .then(|| shared_kit(root, name))
+        .flatten()
+        .ok_or_else(|| format!("no share for `{project}` offers a published kit `{name}`"))?;
+    let dir = root.join("kits").join(name);
+    let mut files = Vec::new();
+    let mut total = 0;
+    for path in crate::application::kits::files(&dir)? {
+        if let Some(reason) =
+            crate::application::space_sync::refusal_reason(root, &format!("kits/{name}/{path}"))
+        {
+            return Err(format!("kit `{name}` is not served: {reason}"));
+        }
+        let bytes = fs::read(dir.join(&path)).map_err(|error| error.to_string())?;
+        total += bytes.len();
+        if total > KIT_FILES_LIMIT {
+            return Err(format!("kit `{name}` is too large to serve"));
+        }
+        files.push(KitFile {
+            path,
+            data: base64::engine::general_purpose::STANDARD.encode(bytes),
+        });
+    }
+    Ok(KitFiles { kit, files })
+}
+
+/// Writes a shared kit's files into `dir`, which must not exist yet;
+/// a path that is not plainly inside it is refused. The caller checks the
+/// digest of the result.
+pub fn write_kit_files(files: &KitFiles, dir: &Path) -> Result<(), String> {
+    use base64::Engine as _;
+    if dir.exists() {
+        return Err(format!("{} already exists", dir.display()));
+    }
+    for file in &files.files {
+        let parts: Vec<&str> = file.path.split('/').collect();
+        if parts.iter().any(|part| {
+            !Path::new(part)
+                .components()
+                .all(|component| matches!(component, Component::Normal(_)))
+                || part.is_empty()
+                || part.contains(['\\', ':'])
+        }) {
+            return Err(format!("refused kit file path `{}`", file.path));
+        }
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(&file.data)
+            .map_err(|error| format!("kit file `{}`: {error}", file.path))?;
+        let target = parts
+            .iter()
+            .fold(dir.to_path_buf(), |path, part| path.join(part));
+        if let Some(parent) = target.parent() {
+            fs::create_dir_all(parent)
+                .map_err(|error| format!("cannot create {}: {error}", parent.display()))?;
+        }
+        fs::write(&target, bytes)
+            .map_err(|error| format!("cannot write {}: {error}", target.display()))?;
+    }
+    Ok(())
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -516,6 +689,123 @@ mod tests {
         let ops = serve(&root, "infra", &[]).expect("infra");
         assert_eq!(ops.len(), 1);
         assert!(!ops[0].cache, "caching is off unless the share allows it");
+    }
+
+    /// A kit in the organization workspace, published as `version` unless
+    /// `published` is false, revoked when `revoked` is set.
+    fn org_kit(root: &Path, name: &str, published: bool, revoked: bool) -> String {
+        let dir = root.join("kits").join(name);
+        put(
+            &dir.join("kit.toml"),
+            &format!(
+                "type = \"kit\"\nschema = 1\nname = \"{name}\"\nversion = \"1.0.0\"\ndescription = \"Reports.\"\n[runtime]\nkind = \"none\"\n[[functions]]\nname = \"run\"\nrun = [\"sh\", \"{{kit}}/main.sh\"]\n"
+            ),
+        );
+        put(&dir.join("main.sh"), "echo report\n");
+        let digest = crate::application::kits::digest(&dir).expect("digest");
+        if published {
+            let revoked = if revoked {
+                ", \"revoked\": \"2026-12-24T00:00:00Z\""
+            } else {
+                ""
+            };
+            put(
+                &root.join(format!("kits/{name}.versions.json")),
+                &format!(
+                    "{{\"versions\": [{{\"version\": \"1.0.0\", \"digest\": \"{digest}\", \"machine\": \"hq\", \"at\": \"2026-12-24T00:00:00Z\"{revoked}}}]}}"
+                ),
+            );
+        }
+        digest
+    }
+
+    #[test]
+    fn a_share_offers_its_published_kits_and_serves_their_files() {
+        let dir = temp("serve-kits");
+        let root = organization(&dir.0);
+        let digest = org_kit(&root, "report", true, false);
+        org_kit(&root, "draft", false, false);
+        org_kit(&root, "gone", true, true);
+        put(
+            &root.join("shares/engineering.toml"),
+            "type = \"share\"\nschema = 1\nid = \"engineering\"\naudience = \"contributors\"\nprojects = [\"billing\"]\ninclude = [\"AGENTS.md\", \"kits/report\", \"kits/draft\", \"kits/gone\", \"kits/missing\"]\n",
+        );
+        let served = serve(&root, "billing", &[]).expect("serve");
+        let kits = &served[0].kits;
+        assert_eq!(
+            kits.len(),
+            1,
+            "only the published, unrevoked kit: {kits:#?}"
+        );
+        assert_eq!(kits[0].name, "report");
+        assert_eq!(kits[0].version, "1.0.0");
+        assert_eq!(kits[0].digest, digest);
+        assert_eq!(kits[0].publisher, "hq");
+        assert!(kits[0].manifest.contains("name = \"report\""));
+
+        let files = kit_files(&root, "billing", &[], "report").expect("files");
+        assert_eq!(files.kit.digest, digest);
+        let paths: Vec<&str> = files.files.iter().map(|file| file.path.as_str()).collect();
+        assert_eq!(paths, ["kit.toml", "main.sh"]);
+        let copy = dir.0.join("copy");
+        write_kit_files(&files, &copy).expect("write");
+        assert_eq!(
+            crate::application::kits::digest(&copy).expect("digest"),
+            digest,
+            "the copy matches what was published"
+        );
+        for (project, granted, name) in [
+            ("billing", &[][..], "draft"),
+            ("billing", &[][..], "gone"),
+            ("infra", &[][..], "report"),
+            ("billing", &["ops".to_owned()][..], "report"),
+        ] {
+            assert!(
+                kit_files(&root, project, granted, name).is_err(),
+                "{project} {granted:?} {name}"
+            );
+        }
+        // Content changed after publishing is not what was published.
+        put(&root.join("kits/report/main.sh"), "echo changed\n");
+        assert!(
+            serve(&root, "billing", &[]).expect("serve")[0]
+                .kits
+                .is_empty()
+        );
+        assert!(kit_files(&root, "billing", &[], "report").is_err());
+    }
+
+    #[test]
+    fn received_kit_files_stay_inside_their_folder() {
+        let dir = temp("kit-paths");
+        let kit = SharedKit {
+            name: "k".to_owned(),
+            version: "1.0.0".to_owned(),
+            digest: "sha256:00".to_owned(),
+            publisher: "hq".to_owned(),
+            at: String::new(),
+            manifest: String::new(),
+        };
+        for path in [
+            "../evil",
+            "/abs",
+            "a//b",
+            "a\\..\\b",
+            "C:/x",
+            "file.txt:stream",
+            "",
+        ] {
+            let files = KitFiles {
+                kit: kit.clone(),
+                files: vec![KitFile {
+                    path: path.to_owned(),
+                    data: "eA==".to_owned(),
+                }],
+            };
+            let target = dir.0.join(format!("t{}", path.len()));
+            assert!(write_kit_files(&files, &target).is_err(), "{path}");
+        }
+        assert!(!dir.0.join("evil").exists());
     }
 
     #[test]

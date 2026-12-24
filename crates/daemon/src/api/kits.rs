@@ -36,7 +36,12 @@ async fn list(
                 .project_containing(cwd)
                 .map(|project| PathBuf::from(&project.path))
         });
-        let kits = igris::application::kits::list(workspace.as_deref(), checkout.as_deref());
+        let mut kits = igris::application::kits::list(workspace.as_deref(), checkout.as_deref());
+        if let Some(checkout) = &checkout {
+            let shared =
+                crate::kits::shared_summaries(&state.config.registry_path, checkout, &kits);
+            kits.extend(shared);
+        }
         Ok(Json(json!({ "kits": kits })))
     })
     .await
