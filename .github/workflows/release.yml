@@ -142,15 +142,31 @@ jobs:
             found && /^## / { exit }
             found { print }
           ' CHANGELOG.md > notes.md
+          if ! grep -q '[^[:space:]]' notes.md; then
+            echo "CHANGELOG.md has no section for $version" >&2
+            exit 1
+          fi
           {
             echo
             echo "Install: in PowerShell on Windows, \`irm https://github.com/$GITHUB_REPOSITORY/releases/latest/download/install.ps1 | iex\`; in a shell on Linux or macOS, \`curl -fsSL https://github.com/$GITHUB_REPOSITORY/releases/latest/download/install.sh | sh\`. Update: \`igris update\`. Verify assets against SHA256SUMS and with \`gh attestation verify <file> --repo $GITHUB_REPOSITORY\`."
           } >> notes.md
-          gh release create "$TAG" dist/* \
-            --repo "$GITHUB_REPOSITORY" \
-            --title "Igris $TAG" \
-            --notes-file notes.md \
-            --verify-tag
+          # Assets go to a draft first, published once every upload is
+          # done; a rerun completes the draft of a failed run.
+          draft=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft 2>/dev/null || true)
+          if [ "$draft" = "false" ]; then
+            echo "release $TAG is already published" >&2
+            exit 1
+          elif [ "$draft" = "true" ]; then
+            gh release upload "$TAG" dist/* --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            gh release create "$TAG" dist/* \
+              --repo "$GITHUB_REPOSITORY" \
+              --title "Igris $TAG" \
+              --notes-file notes.md \
+              --verify-tag \
+              --draft
+          fi
+          gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --notes-file notes.md --draft=false
       - name: Keep the dry-run assets
         if: env.TAG == ''
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

@@ -47,6 +47,9 @@ pub fn parse_fragment(name: &str, text: &str) -> Result<Fragment, String> {
     let mut kind = None;
     for line in header.lines().filter(|line| !line.trim().is_empty()) {
         match line.split_once(':') {
+            Some(("type", _)) if kind.is_some() => {
+                return Err(format!("changes/{name}.md: give `type` once"));
+            }
             Some(("type", value)) => kind = Some(value.trim().to_owned()),
             _ => {
                 return Err(format!(
@@ -71,6 +74,11 @@ pub fn parse_fragment(name: &str, text: &str) -> Result<Fragment, String> {
         .join(" ");
     if body.is_empty() {
         return Err(format!("changes/{name}.md: say in a sentence what changes"));
+    }
+    if sentences(&body) == 0 {
+        return Err(format!(
+            "changes/{name}.md: write whole sentences, ending with `.`, `!`, or `?`"
+        ));
     }
     if sentences(&body) > 3 {
         return Err(format!(
@@ -109,18 +117,25 @@ pub fn needs_fragment(path: &str) -> bool {
     !exempt
 }
 
+/// One path a pull request changes; `removed` when it deletes it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Change {
+    pub path: String,
+    pub removed: bool,
+}
+
 /// The pull request check: `changed` are the paths the pull request
 /// changes (added, modified, or removed), `body` its description, and
 /// `head_ref` its branch.
-pub fn check_pull_request(changed: &[String], body: &str, head_ref: &str) -> Result<(), String> {
-    let release = head_ref
-        .strip_prefix("release/v")
-        .is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_digit()));
-    if release
-        || !changed.iter().any(|path| needs_fragment(path))
-        || changed
-            .iter()
-            .any(|path| path.starts_with("changes/") && path != "changes/README.md")
+pub fn check_pull_request(changed: &[Change], body: &str, head_ref: &str) -> Result<(), String> {
+    if is_release(changed, head_ref)
+        || !changed.iter().any(|change| needs_fragment(&change.path))
+        || changed.iter().any(|change| {
+            !change.removed
+                && change.path.starts_with("changes/")
+                && change.path.ends_with(".md")
+                && change.path != "changes/README.md"
+        })
         || body.lines().any(|line| line.trim() == NO_CHANGE)
     {
         return Ok(());
@@ -128,6 +143,30 @@ pub fn check_pull_request(changed: &[String], body: &str, head_ref: &str) -> Res
     Err(format!(
         "this pull request changes code or configuration without a changelog fragment: add changes/<short-name>.md (see changes/README.md), or put the line `{NO_CHANGE}` in its description"
     ))
+}
+
+/// A release pull request, as the release kit makes it: branch
+/// `release/vX.Y.Z`, touching only the changelog, the version, and the
+/// fragments it removes.
+fn is_release(changed: &[Change], head_ref: &str) -> bool {
+    let versioned = head_ref.strip_prefix("release/v").is_some_and(|version| {
+        let parts: Vec<&str> = version.split('.').collect();
+        parts.len() == 3
+            && parts
+                .iter()
+                .all(|part| !part.is_empty() && part.chars().all(|c| c.is_ascii_digit()))
+    });
+    versioned
+        && changed.iter().all(|change| {
+            if change.removed {
+                change.path.starts_with("changes/")
+            } else {
+                matches!(
+                    change.path.as_str(),
+                    "CHANGELOG.md" | "Cargo.toml" | "Cargo.lock"
+                )
+            }
+        })
 }
 
 /// The version after `current` for fragments of these types.
@@ -257,6 +296,12 @@ mod tests {
             "unknown field"
         );
         assert!(parse_fragment("Bad Name", "---\ntype: fixed\n---\nx\n").is_err());
+        let twice = parse_fragment("a", "---\ntype: breaking\ntype: fixed\n---\nX.\n").unwrap_err();
+        assert!(twice.contains("type"), "{twice}");
+        assert!(
+            parse_fragment("a", "---\ntype: fixed\n---\nno sentence end\n").is_err(),
+            "at least one sentence"
+        );
         let long = "One. Two. Three. Four.";
         assert!(parse_fragment("a", &format!("---\ntype: fixed\n---\n{long}\n")).is_err());
     }
@@ -285,14 +330,29 @@ mod tests {
         }
     }
 
+    fn touched(paths: &[&str]) -> Vec<Change> {
+        paths
+            .iter()
+            .map(|path| match path.strip_prefix('-') {
+                Some(path) => Change {
+                    path: path.to_owned(),
+                    removed: true,
+                },
+                None => Change {
+                    path: (*path).to_owned(),
+                    removed: false,
+                },
+            })
+            .collect()
+    }
+
     #[test]
     fn a_pull_request_changing_code_needs_a_fragment_or_the_line() {
-        let code = vec!["crates/core/src/lib.rs".to_owned()];
+        let code = touched(&["crates/core/src/lib.rs"]);
         let missing = check_pull_request(&code, "Refactor.", "fix-x").unwrap_err();
         assert!(missing.contains("changes/"), "{missing}");
         assert!(missing.contains(NO_CHANGE), "{missing}");
-        let mut with = code.clone();
-        with.push("changes/kit-timeout.md".to_owned());
+        let with = touched(&["crates/core/src/lib.rs", "changes/kit-timeout.md"]);
         check_pull_request(&with, "", "fix-x").expect("fragment");
         check_pull_request(
             &code,
@@ -300,17 +360,33 @@ mod tests {
             "fix-x",
         )
         .expect("line");
-        let docs = vec!["docs/guide.md".to_owned()];
-        check_pull_request(&docs, "", "docs-x").expect("docs only");
-        check_pull_request(&code, "", "release/v0.1.1").expect("release branch");
+        check_pull_request(&touched(&["docs/guide.md"]), "", "docs-x").expect("docs only");
         assert!(
             check_pull_request(&code, "It has No user-visible change. here", "x").is_err(),
             "the line stands alone"
         );
+    }
+
+    #[test]
+    fn a_removed_fragment_or_the_readme_is_not_a_fragment() {
+        let removed = touched(&["crates/core/src/lib.rs", "-changes/old.md"]);
+        assert!(check_pull_request(&removed, "", "fix-x").is_err());
+        let readme = touched(&["crates/core/src/lib.rs", "changes/README.md"]);
+        assert!(check_pull_request(&readme, "", "fix-x").is_err());
+    }
+
+    #[test]
+    fn only_a_real_release_pull_request_skips_the_fragment() {
+        let release = touched(&["CHANGELOG.md", "Cargo.toml", "Cargo.lock", "-changes/a.md"]);
+        check_pull_request(&release, "", "release/v0.1.1").expect("release");
+        let sneaked = touched(&["CHANGELOG.md", "Cargo.toml", "crates/core/src/lib.rs"]);
         assert!(
-            check_pull_request(&code, "", "release/main").is_err(),
-            "only release/v branches"
+            check_pull_request(&sneaked, "", "release/v0.1.1").is_err(),
+            "code in a release branch"
         );
+        let release = touched(&["CHANGELOG.md", "Cargo.toml"]);
+        assert!(check_pull_request(&release, "", "release/main").is_err());
+        assert!(check_pull_request(&release, "", "release/v0.1.1-x").is_err());
     }
 
     #[test]

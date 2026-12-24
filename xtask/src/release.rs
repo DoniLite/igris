@@ -25,7 +25,11 @@ pub fn read_fragments(dir: &Path) -> Result<Vec<(PathBuf, Fragment)>, String> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(found),
         Err(error) => return Err(format!("cannot read {}: {error}", dir.display())),
     };
-    let mut paths: Vec<PathBuf> = entries.filter_map(|e| e.ok().map(|e| e.path())).collect();
+    let mut paths = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(|error| format!("cannot read {}: {error}", dir.display()))?;
+        paths.push(entry.path());
+    }
     paths.sort();
     for path in paths {
         let file = path
@@ -163,7 +167,13 @@ pub fn prepare(local: bool) -> Result<(), String> {
     if !local {
         run(
             "git",
-            &["fetch", "--quiet", "origin", "main", "--tags"],
+            &[
+                "fetch",
+                "--quiet",
+                "--tags",
+                "origin",
+                "+refs/heads/main:refs/remotes/origin/main",
+            ],
             &root,
         )?;
         if run("git", &["rev-parse", "HEAD"], &root)?
@@ -179,6 +189,27 @@ pub fn prepare(local: bool) -> Result<(), String> {
         return Err(format!("tag {tag} already exists"));
     }
     run("git", &["switch", "--quiet", "-c", &branch], &root)?;
+    if let Err(error) = commit_release(&root, &plan, &tag) {
+        // The checkout was clean on main: going back loses nothing.
+        let _ = run("git", &["switch", "--quiet", "--force", "main"], &root);
+        let _ = run("git", &["branch", "--quiet", "-D", &branch], &root);
+        return Err(format!("{error}\nnothing was pushed; main is as it was"));
+    }
+    println!("committed {tag} on {branch}:\n\n{}", plan.section);
+    if local {
+        println!("--local: nothing pushed");
+        return Ok(());
+    }
+    publish_branch(&root, &plan, &tag, &branch).map_err(|error| {
+        format!(
+            "{error}\nthe release commit is on the local branch {branch}; once the cause is fixed, finish by hand: `git push -u origin {branch}`, `gh workflow run release.yml --ref {branch}`, then `gh pr create --base main --head {branch}`, or delete the branch (`git switch main`, `git branch -D {branch}`, and `git push origin --delete {branch}` if it was pushed) and prepare again"
+        )
+    })
+}
+
+/// The release commit on the new branch.
+fn commit_release(root: &Path, plan: &Plan, tag: &str) -> Result<(), String> {
+    let root = root.to_path_buf();
     std::fs::write(root.join("CHANGELOG.md"), &plan.changelog).map_err(|e| e.to_string())?;
     std::fs::write(root.join("Cargo.toml"), &plan.cargo_toml).map_err(|e| e.to_string())?;
     for path in &plan.fragments {
@@ -205,15 +236,17 @@ pub fn prepare(local: bool) -> Result<(), String> {
         &["commit", "--quiet", "-m", &format!("chore(release): {tag}")],
         &root,
     )?;
-    println!("committed {tag} on {branch}:\n\n{}", plan.section);
-    if local {
-        println!("--local: nothing pushed");
-        return Ok(());
-    }
-    run("git", &["push", "--quiet", "-u", "origin", &branch], &root)?;
+    Ok(())
+}
+
+/// Pushes the release branch, starts the dry-run build, and opens the
+/// release pull request.
+fn publish_branch(root: &Path, plan: &Plan, tag: &str, branch: &str) -> Result<(), String> {
+    let root = root.to_path_buf();
+    run("git", &["push", "--quiet", "-u", "origin", branch], &root)?;
     run(
         "gh",
-        &["workflow", "run", "release.yml", "--ref", &branch],
+        &["workflow", "run", "release.yml", "--ref", branch],
         &root,
     )?;
     let body = format!(
@@ -228,7 +261,7 @@ pub fn prepare(local: bool) -> Result<(), String> {
             "--base",
             "main",
             "--head",
-            &branch,
+            branch,
             "--title",
             &format!("chore(release): {tag}"),
             "--body",
@@ -247,13 +280,24 @@ pub fn check(base: Option<&str>, head_ref: &str, body: &str) -> Result<(), Strin
     let root = top_level()?;
     read_fragments(&root.join("changes"))?;
     if let Some(base) = base {
-        let changed: Vec<String> = run(
+        let changed: Vec<changes::Change> = run(
             "git",
-            &["diff", "--name-only", &format!("{base}...HEAD")],
+            &[
+                "diff",
+                "--name-status",
+                "--no-renames",
+                &format!("{base}...HEAD"),
+            ],
             &root,
         )?
         .lines()
-        .map(str::to_owned)
+        .filter_map(|line| {
+            let (status, path) = line.split_once('\t')?;
+            Some(changes::Change {
+                path: path.to_owned(),
+                removed: status.starts_with('D'),
+            })
+        })
         .collect();
         changes::check_pull_request(&changed, body, head_ref)?;
     }

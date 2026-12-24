@@ -42,11 +42,22 @@ jobs:
             echo "branch $HEAD_REF does not match package version $version" >&2
             exit 1
           fi
-          if git ls-remote --exit-code --tags origin "refs/tags/$tag" >/dev/null; then
-            echo "tag $tag already exists" >&2
+          # A fragment merged after the release was prepared would ship
+          # without its changelog entry: prepare the release again instead.
+          left=$(find changes -maxdepth 1 -name '*.md' ! -name README.md 2>/dev/null | sort)
+          if [ -n "$left" ]; then
+            echo "changes merged after the release was prepared are not in its changelog: $left" >&2
+            echo "close this release, then run the release kit again from main" >&2
             exit 1
           fi
-          gh api "repos/$GITHUB_REPOSITORY/git/refs" -f "ref=refs/tags/$tag" -f "sha=$MERGE_SHA" >/dev/null
+          existing=$(git ls-remote --tags origin "refs/tags/$tag" | cut -f1)
+          if [ -z "$existing" ]; then
+            gh api "repos/$GITHUB_REPOSITORY/git/refs" -f "ref=refs/tags/$tag" -f "sha=$MERGE_SHA" >/dev/null
+          elif [ "$existing" != "$MERGE_SHA" ]; then
+            echo "tag $tag already exists on another commit ($existing)" >&2
+            exit 1
+          fi
+          # A rerun finds its own tag and goes on to publish.
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
 
   release:
