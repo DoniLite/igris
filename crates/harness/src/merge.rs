@@ -69,7 +69,9 @@ pub fn plan_with_keys(
     wanted: &[ManagedList],
     managed_keys: &[ManagedKey],
 ) -> Result<Plan, String> {
-    let mut document = match current {
+    // An empty or blank file holds no settings yet, like an absent one.
+    let blank = |text: &str| text.chars().all(|c| matches!(c, ' ' | '\t' | '\r' | '\n'));
+    let mut document = match current.filter(|text| !blank(text)) {
         Some(text) => serde_json::from_str::<Value>(text)
             .map_err(|error| format!("not valid JSON: {error}"))?,
         None => Value::Object(Map::new()),
@@ -298,6 +300,26 @@ mod tests {
             path: vec!["mcp", "servers", "igris"],
             value: json!({"type": "local", "command": [command, "mcp", "serve"]}),
         }
+    }
+
+    #[test]
+    fn an_empty_or_blank_file_is_an_empty_document() {
+        for text in ["", "\n", " \r\n\t\n"] {
+            let plan = plan_with_keys(Some(text), &Owned::default(), &[], &[server("igris")])
+                .unwrap_or_else(|error| panic!("{text:?}: {error}"));
+            assert_eq!(
+                at(&plan.document, "/mcp/servers/igris/command/0"),
+                json!("igris")
+            );
+        }
+        assert!(
+            plan(Some("\u{a0}"), &Owned::default(), &[]).is_err(),
+            "only JSON whitespace counts as blank"
+        );
+        assert!(
+            plan(Some("{"), &Owned::default(), &[]).is_err(),
+            "broken JSON still refused"
+        );
     }
 
     #[test]

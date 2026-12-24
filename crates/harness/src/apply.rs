@@ -201,6 +201,10 @@ pub fn write(target: &Target, prepared: &Prepared) -> Result<(), String> {
         ));
     }
     if prepared.plan.changes_nothing() {
+        // Entries the person removed are no longer Igris's to clean up.
+        if prepared.tracks_state && prepared.plan.owned != prepared.previous {
+            write_state(&target.state_path, &prepared.plan.owned)?;
+        }
         return Ok(());
     }
     // Record the union first: if writing the configuration fails, no entry
@@ -458,6 +462,31 @@ mod tests {
         assert_eq!(prepared.gaps, vec!["test gap".to_owned()]);
         assert!(!target.config_path.exists());
         assert!(!target.state_path.exists());
+    }
+
+    #[test]
+    fn entries_the_person_removed_are_no_longer_owned() {
+        let (_dir, target) = setup("removed-by-person");
+        write(
+            &target,
+            &prepare(&ADAPTER, &target, Some(&policy())).expect("first"),
+        )
+        .expect("w");
+        fs::write(&target.config_path, "{}").expect("emptied by the person");
+        write(
+            &target,
+            &prepare(&ADAPTER, &target, None).expect("no policy"),
+        )
+        .expect("w2");
+        // The same entry, now written by the person, stays theirs.
+        fs::write(
+            &target.config_path,
+            r#"{"rules":{"deny":["C:/Projects/OBAAS/**"]}}"#,
+        )
+        .expect("mine");
+        write(&target, &prepare(&ADAPTER, &target, None).expect("again")).expect("w3");
+        let written = fs::read_to_string(&target.config_path).expect("config");
+        assert!(written.contains("C:/Projects/OBAAS/**"), "{written}");
     }
 
     #[test]
