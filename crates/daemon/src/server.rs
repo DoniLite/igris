@@ -137,6 +137,7 @@ pub fn serve(listener: TcpListener, config: Config) -> Result<(), String> {
             crate::api::start_job(&state, crate::api::MEMORY_REINDEX)?;
         }
         tokio::spawn(follow_workspace(state.config.registry_path.clone()));
+        tokio::spawn(keep_boards(state.clone()));
         axum::serve(listener, router(state))
             .with_graceful_shutdown(async move {
                 tokio::select! {
@@ -175,6 +176,24 @@ async fn follow_workspace(registry_path: std::path::PathBuf) {
                 .flatten()
                 .and_then(|registry| registry.space_root().map(std::path::Path::to_path_buf))?;
             igris::application::space_sync::background_fetch(&root).ok()
+        })
+        .await;
+    }
+}
+
+/// Keeps the boards of groups this node launched on peers in step with
+/// them (spec 0014 M2), while a task of the group is active somewhere.
+async fn keep_boards(state: AppState) {
+    loop {
+        tokio::time::sleep(crate::groups::ROUND).await;
+        let state = state.clone();
+        let _ = tokio::task::spawn_blocking(move || {
+            crate::groups::round(&state.config.registry_path, |group| {
+                state.tasks.list(None).iter().any(|entry| {
+                    let task = entry.task();
+                    task.group.as_deref() == Some(group) && !task.status.finished()
+                })
+            });
         })
         .await;
     }

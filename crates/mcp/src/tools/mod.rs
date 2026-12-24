@@ -4,6 +4,7 @@
 pub(crate) mod evolve;
 pub(crate) mod focus;
 pub(crate) mod grants;
+pub(crate) mod groups;
 pub(crate) mod ideas;
 pub(crate) mod kits;
 pub(crate) mod memory;
@@ -25,6 +26,7 @@ pub(crate) fn all() -> Vec<Value> {
     tools.extend(tasks::tools());
     tools.extend(grants::tools());
     tools.extend(messages::tools());
+    tools.extend(groups::tools());
     tools.extend(workspace::tools());
     tools.extend(kits::tools());
     tools.extend(evolve::tools());

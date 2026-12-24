@@ -269,7 +269,12 @@ fn confirm_in_person(id: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn send(paths: &Paths, method: &str, path: &str, body: Option<&str>) -> Result<Value, String> {
+pub(crate) fn send(
+    paths: &Paths,
+    method: &str,
+    path: &str,
+    body: Option<&str>,
+) -> Result<Value, String> {
     let (status, text) = lifecycle::call(paths, method, path, body)?;
     let value: Value = serde_json::from_str(&text)
         .map_err(|error| format!("unexpected daemon answer ({status}): {error}"))?;

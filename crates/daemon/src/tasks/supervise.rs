@@ -112,6 +112,9 @@ fn run(entry: &Arc<Entry>, launch: &Launch, result_file: &Path) -> Result<Ended,
     command
         .env("IGRIS_TASK_ID", &launch.task.id)
         .env("IGRIS_PROJECT", &launch.task.project);
+    if let Some(group) = &launch.task.group {
+        command.env("IGRIS_GROUP", group);
+    }
     tree::prepare(&mut command);
     let mut child = command
         .spawn()

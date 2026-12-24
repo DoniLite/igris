@@ -5,6 +5,7 @@
 
 mod api;
 pub mod client;
+mod groups;
 pub mod jobs;
 pub mod kits;
 pub mod lifecycle;

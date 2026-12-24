@@ -1,3 +1,4 @@
+pub mod board;
 pub mod context;
 pub mod kit;
 pub mod model_profile;

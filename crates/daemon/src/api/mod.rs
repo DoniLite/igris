@@ -5,6 +5,7 @@
 mod doctor;
 mod fleet;
 mod grants;
+mod groups;
 pub(crate) use grants::end_trust;
 mod jobs;
 mod kits;
@@ -43,6 +44,7 @@ pub(crate) fn routes() -> Router<AppState> {
         .merge(fleet::routes())
         .merge(peers::routes())
         .merge(grants::routes())
+        .merge(groups::routes())
         .merge(workspace::routes())
         .merge(kits::routes())
 }

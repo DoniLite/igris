@@ -43,6 +43,8 @@ const TOOLS: &[&str] = &[
     "igris_node_revoke",
     "igris_trust_session",
     "igris_task_message",
+    "igris_group_notes",
+    "igris_group_note",
     "igris_workspace_files",
     "igris_workspace_search",
     "igris_file_read",
@@ -123,6 +125,8 @@ pub struct Server {
     inbox: Option<(PathBuf, Vec<String>)>,
     /// The evolution actions, from the CLI.
     evolve: Option<Evolve>,
+    /// The board of the group this task belongs to, from `IGRIS_GROUP`.
+    board: Option<tools::groups::Board>,
 }
 
 impl Server {
@@ -138,6 +142,7 @@ impl Server {
             task: None,
             inbox: None,
             evolve: None,
+            board: None,
         }
     }
 
@@ -191,6 +196,18 @@ impl Server {
         self
     }
 
+    /// Shows the board of `group`, kept in `dir`, to this task.
+    pub fn with_board(mut self, dir: PathBuf, group: Option<String>) -> Self {
+        self.board = group
+            .filter(|group| igris::domain::task::is_group_name(group))
+            .map(|group| tools::groups::Board {
+                dir,
+                group,
+                seen: Default::default(),
+            });
+        self
+    }
+
     /// Delivers the messages queued in `dir` for `ids`, the tasks this
     /// session is, with every tool result.
     pub fn with_inbox(mut self, dir: PathBuf, ids: Vec<String>) -> Self {
@@ -240,10 +257,10 @@ impl Server {
             Ok(value) => value,
             Err(error) => json!({"content":[{"type":"text","text":error}],"isError":true}),
         };
-        if let Some(messages) = self.deliver()
-            && let Some(content) = result["content"].as_array_mut()
-        {
-            content.push(json!({"type":"text","text":messages}));
+        for news in [self.deliver(), self.board_news()].into_iter().flatten() {
+            if let Some(content) = result["content"].as_array_mut() {
+                content.push(json!({"type":"text","text":news}));
+            }
         }
         json!({"jsonrpc":"2.0","id":id,"result":result})
     }
@@ -295,6 +312,8 @@ impl Server {
             "igris_task_read" => self.task_read(&args)?,
             "igris_task_cancel" => self.task_cancel(&args)?,
             "igris_task_message" => self.task_message(&args)?,
+            "igris_group_notes" => self.group_notes()?,
+            "igris_group_note" => self.group_note(&args)?,
             "igris_workspace_files" => self.workspace_files(&args)?,
             "igris_workspace_search" => self.workspace_search(&args)?,
             "igris_file_read" => self.file_read(&args)?,
@@ -351,6 +370,7 @@ fn needs_daemon(name: &str) -> bool {
         "igris_kit_",
         "igris_trust_",
         "igris_fleet",
+        "igris_group_",
     ]
     .iter()
     .any(|prefix| name.starts_with(prefix))

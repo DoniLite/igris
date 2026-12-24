@@ -150,7 +150,11 @@ async fn create_task(
     }
     if let Some(node) = params.get("node") {
         let body = String::from_utf8_lossy(&body).into_owned();
-        return super::peers::forward(
+        let group = serde_json::from_str::<crate::tasks::Request>(&body)
+            .ok()
+            .and_then(|request| request.group);
+        let registry_path = state.config.registry_path.clone();
+        let response = super::peers::forward(
             state,
             node.clone(),
             params.get("session").cloned(),
@@ -159,6 +163,10 @@ async fn create_task(
             Some(body),
         )
         .await;
+        if response.status() == StatusCode::CREATED {
+            crate::groups::launched(&registry_path, group.as_deref(), node);
+        }
+        return response;
     }
     let request: crate::tasks::Request = match serde_json::from_slice(&body) {
         Ok(request) => request,

@@ -352,6 +352,11 @@ pub(super) async fn spawn_auto(
                 session.as_deref(),
             ) {
                 Ok((201, text)) => {
+                    crate::groups::launched(
+                        &state.config.registry_path,
+                        attempt.group.as_deref(),
+                        id,
+                    );
                     let mut task: Value = serde_json::from_str(&text).unwrap_or_default();
                     task["node"] = json!(id);
                     return Ok((StatusCode::CREATED, Json(task)).into_response());

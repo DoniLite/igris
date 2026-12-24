@@ -1,3 +1,4 @@
+pub mod board;
 pub mod clock;
 pub mod focus;
 pub mod git;

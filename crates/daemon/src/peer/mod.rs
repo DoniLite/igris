@@ -3,6 +3,7 @@
 //! only when its fingerprint belongs to a peer in the registry; what it may
 //! do then depends on that peer's grants.
 
+mod groups;
 mod identity;
 mod org;
 mod sessions;
@@ -117,6 +118,7 @@ pub(crate) fn router(state: PeerState) -> Router {
         .route("/peer/v1/health", get(health))
         .route("/peer/v1/ended", axum::routing::post(ended))
         .merge(tasks::routes())
+        .merge(groups::routes())
         .merge(sessions::routes())
         .merge(workspace::routes())
         .merge(org::routes())
