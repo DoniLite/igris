@@ -877,7 +877,7 @@ Up to v0.1.0, changes landed on `main` as they passed CI, and the changelog was 
 
 The version comes from the fragments: `breaking` or `removed` makes the next `0.X.0`, any other type the next `0.x.Y`.
 
-GitHub sometimes cannot find a macOS runner. Publishing waits for all five builds, so nothing is released half-built; re-running the failed jobs (`gh run rerun <run> --failed`) completes it.
+GitHub sometimes cannot find a macOS runner. Both macOS binaries therefore build in one job on one Apple silicon runner, the Intel one cross-compiled. Publishing waits for every build, so nothing is released half-built; re-running the failed jobs (`gh run rerun <run> --failed`) completes it.
 
 ## If you evolve Igris locally
 
