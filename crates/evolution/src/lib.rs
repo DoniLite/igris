@@ -331,6 +331,7 @@ fn run_am_control(candidate: &Path, action: &str) -> Result<(), String> {
     let output = Command::new("git")
         .arg("-C")
         .arg(for_git(&root))
+        .args(identity(&root))
         .args(["am", action])
         .output()
         .map_err(|error| format!("cannot start Git: {error}"))?;
