@@ -120,6 +120,10 @@ pub struct Uses {
 
 /// Parses and validates a `kit.toml` document, reporting every problem found.
 /// The caller checks that `manifest.name` matches the kit folder name.
+/// The Igris features a kit may declare in `uses.igris` and call through
+/// `$IGRIS_EXE` (spec 0009 K4).
+pub const FEATURES: &[&str] = &["context", "memory.search", "tasks", "ideas"];
+
 pub fn validate(text: &str) -> Result<Manifest, Vec<String>> {
     let manifest: Manifest = match toml::from_str(text) {
         Ok(value) => value,
@@ -146,6 +150,14 @@ pub fn validate(text: &str) -> Result<Manifest, Vec<String>> {
     }
     if manifest.functions.is_empty() {
         problems.push("at least one function is required".to_owned());
+    }
+    for feature in &manifest.uses.igris {
+        if !FEATURES.contains(&feature.as_str()) {
+            problems.push(format!(
+                "uses.igris: `{feature}` is not an Igris feature a kit may call; use {}",
+                FEATURES.join(", ")
+            ));
+        }
     }
     if manifest
         .organizations
@@ -458,6 +470,20 @@ env = ["OCR_LANG"]
         assert_eq!(manifest.uses.kits, ["ocr"]);
         assert_eq!(manifest.uses.igris, ["context", "memory.search"]);
         assert_eq!(manifest.uses.env, ["OCR_LANG"]);
+    }
+
+    #[test]
+    fn a_kit_declares_only_igris_features_that_exist() {
+        let with = |features: &str| {
+            VALID_MISE.replace(r#"igris = ["context", "memory.search"]"#, features)
+        };
+        let all = with(r#"igris = ["context", "memory.search", "tasks", "ideas"]"#);
+        assert!(validate(&all).is_ok());
+        let problems = validate(&with(r#"igris = ["secrets"]"#)).expect_err("unknown feature");
+        assert!(
+            problems.iter().any(|problem| problem.contains("secrets")),
+            "{problems:?}"
+        );
     }
 
     #[test]

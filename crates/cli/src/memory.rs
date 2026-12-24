@@ -40,7 +40,12 @@ pub(super) fn run(command: &str, args: &[String]) -> Result<(), String> {
                     .map_err(|_| format!("invalid limit `{limit}`"))?,
                 None => memory::DEFAULT_LIMIT,
             };
-            let scopes = option_value(args, "--organization").map(|org| memory::scopes_for(&org));
+            // Inside a kit, a search stays in the caller's organization.
+            let organization = match super::kit_scope()? {
+                Some((_, organization)) => Some(organization),
+                None => option_value(args, "--organization"),
+            };
+            let scopes = organization.map(|org| memory::scopes_for(&org));
             let hits = memory::search(&registry, &registry_path, &query, scopes.as_deref(), limit)?;
             if as_json {
                 println!("{}", json!({ "hits": hits }));

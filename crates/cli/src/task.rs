@@ -13,12 +13,25 @@ pub(crate) fn run(command: &str, args: &[String]) -> Result<(), String> {
     let as_json = args.iter().any(|arg| arg == "--json");
     // `--node ID`: the task lives on that peer, reached through this node.
     let node = option_value(args, "--node");
-    let on_node = |path: &str| match &node {
-        Some(node) => {
+    // Inside a kit, tasks stay in the caller's organization and name the
+    // kits that asked (spec 0009 K4).
+    let scope = super::kit_scope()?;
+    let by = scope
+        .as_ref()
+        .map_or_else(|| "person".to_owned(), |(chain, _)| format!("kit:{chain}"));
+    let on_node = |path: &str| {
+        let mut path = path.to_owned();
+        let mut add = |pair: String| {
             let separator = if path.contains('?') { '&' } else { '?' };
-            format!("{path}{separator}node={node}")
+            path = format!("{path}{separator}{pair}");
+        };
+        if let Some(node) = &node {
+            add(format!("node={node}"));
         }
-        None => path.to_owned(),
+        if let Some((_, organization)) = &scope {
+            add(format!("organization={organization}"));
+        }
+        path
     };
     let answer = match command {
         "spawn" => {
@@ -55,6 +68,10 @@ pub(crate) fn run(command: &str, args: &[String]) -> Result<(), String> {
             if args.iter().any(|arg| arg == "--protected") {
                 body["protected"] = json!(true);
             }
+            if let Some((chain, organization)) = &scope {
+                body["organization"] = json!(organization);
+                body["created_by"] = json!(format!("kit:{chain}"));
+            }
             send(
                 &paths,
                 "POST",
@@ -77,7 +94,7 @@ pub(crate) fn run(command: &str, args: &[String]) -> Result<(), String> {
             send(
                 &paths,
                 "POST",
-                &on_node(&format!("/v1/tasks/{id}/messages?by=person")),
+                &on_node(&format!("/v1/tasks/{id}/messages?by={by}")),
                 Some(&body),
             )?
         }
@@ -108,7 +125,10 @@ pub(crate) fn run(command: &str, args: &[String]) -> Result<(), String> {
                 "cancel" => send(
                     &paths,
                     "DELETE",
-                    &on_node(&format!("/v1/tasks/{id}?by=cli")),
+                    &on_node(&format!(
+                        "/v1/tasks/{id}?by={}",
+                        if scope.is_some() { by.as_str() } else { "cli" }
+                    )),
                     None,
                 )?,
                 _ => send(

@@ -29,6 +29,12 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 pub fn run(args: Vec<String>) -> ExitCode {
+    let kit = std::env::var("IGRIS_KIT").ok();
+    let uses = std::env::var("IGRIS_USES").unwrap_or_default();
+    if let Err(error) = kit_guard(&args, kit.as_deref(), &uses) {
+        eprintln!("igris: {error}");
+        return ExitCode::FAILURE;
+    }
     if let Some(code) = extension::dispatch(&args) {
         return code;
     }
@@ -39,6 +45,58 @@ pub fn run(args: Vec<String>) -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// Inside a kit (`IGRIS_KIT`), Igris runs only the features the kit
+/// declares in `uses.igris` (`IGRIS_USES`), and never what a person does:
+/// pairing, grants, trust, secrets, setup, publishing (spec 0009 K4).
+/// Calling another kit is checked against `uses.kits` when it runs.
+fn kit_guard(args: &[String], kit: Option<&str>, uses: &str) -> Result<(), String> {
+    let Some(kit) = kit else {
+        return Ok(());
+    };
+    let words: Vec<&str> = args.iter().map(String::as_str).collect();
+    let feature = match words.as_slice() {
+        ["--version" | "-V"] => return Ok(()),
+        ["kit", "call" | "list" | "show", ..] => return Ok(()),
+        ["context", "resolve", ..] => "context",
+        ["memory", "search", ..] => "memory.search",
+        ["task", "spawn" | "list" | "show" | "cancel" | "message", ..]
+            if !words.contains(&"--confirm") =>
+        {
+            "tasks"
+        }
+        ["idea", "add" | "list" | "show", ..] => "ideas",
+        _ => {
+            return Err(format!(
+                "kit `{kit}` cannot run `igris {}`: a kit calls only other kits and the Igris features it declares in uses.igris ({})",
+                words.iter().take(2).copied().collect::<Vec<_>>().join(" "),
+                igris::domain::kit::FEATURES.join(", ")
+            ));
+        }
+    };
+    if uses.split(',').any(|declared| declared == feature) {
+        Ok(())
+    } else {
+        Err(format!(
+            "kit `{kit}` does not declare `{feature}` in uses.igris"
+        ))
+    }
+}
+
+/// Inside a kit: the call chain, for the records, and the caller's
+/// organization, which the kit's tasks and searches stay in. `None`
+/// outside a kit.
+pub(crate) fn kit_scope() -> Result<Option<(String, String)>, String> {
+    let Ok(kit) = std::env::var("IGRIS_KIT") else {
+        return Ok(None);
+    };
+    let chain = std::env::var("IGRIS_CALL").unwrap_or(kit);
+    let organization = std::env::var("IGRIS_ORGANIZATION").map_err(|_| {
+        "a kit reaches tasks and memory only when its caller works in a registered project"
+            .to_owned()
+    })?;
+    Ok(Some((chain, organization)))
 }
 
 /// `igris <version>`, as `--version` prints it.
@@ -149,7 +207,14 @@ pub(crate) fn parse_path(args: &[String]) -> Result<PathBuf, String> {
     match option_value(args, "--path") {
         Some(path) => std::path::absolute(&path)
             .map_err(|error| format!("cannot resolve the registry path {path}: {error}")),
-        None => igris::application::registry::default_path(),
+        // Inside a kit, Igris uses the registry its caller used.
+        None => match (
+            std::env::var_os("IGRIS_KIT"),
+            std::env::var_os("IGRIS_REGISTRY"),
+        ) {
+            (Some(_), Some(registry)) => Ok(PathBuf::from(registry)),
+            _ => igris::application::registry::default_path(),
+        },
     }
 }
 
@@ -167,6 +232,41 @@ mod tests {
         let path = super::parse_path(&args).expect("path");
         assert!(path.is_absolute(), "{}", path.display());
         assert!(path.ends_with("b/registry.toml"));
+    }
+
+    #[test]
+    fn inside_a_kit_only_declared_features_run() {
+        let args = |line: &str| line.split(' ').map(str::to_owned).collect::<Vec<_>>();
+        let guard = |line: &str, uses: &str| super::kit_guard(&args(line), Some("ci"), uses);
+        assert!(
+            super::kit_guard(&args("secret list"), None, "").is_ok(),
+            "outside a kit"
+        );
+        assert!(guard("task spawn --harness codex", "tasks").is_ok());
+        assert!(
+            guard("task spawn --harness codex", "context").is_err(),
+            "undeclared"
+        );
+        assert!(guard("memory search x", "memory.search").is_ok());
+        assert!(
+            guard("kit call other run", "").is_ok(),
+            "checked by uses.kits"
+        );
+        for person_only in [
+            "secret list",
+            "node grant cloud-1",
+            "trust t-1 --ceiling a:context",
+            "kit publish ci",
+            "setup --apply",
+            "task cancel t-1 --confirm",
+            "task protect t-1",
+            "my-extension",
+        ] {
+            assert!(
+                guard(person_only, "context,memory.search,tasks,ideas").is_err(),
+                "{person_only}"
+            );
+        }
     }
 
     #[test]

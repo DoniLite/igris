@@ -59,6 +59,12 @@ pub struct Call<'a> {
     /// Folders a program may never come from: the workspace and the
     /// registered checkouts.
     pub untrusted: &'a [PathBuf],
+    /// The caller's organization, when it works in a registered project:
+    /// the Igris features the kit calls stay in it (`IGRIS_ORGANIZATION`).
+    pub organization: Option<&'a str>,
+    /// The registry the caller used: an Igris the kit runs uses it too
+    /// (`IGRIS_REGISTRY`).
+    pub registry: Option<&'a Path>,
 }
 
 /// What a call gave back.
@@ -230,6 +236,10 @@ pub fn invoke(
         igris_exe: &igris_exe,
         chain,
         untrusted: &untrusted,
+        organization: project
+            .as_ref()
+            .map(|project| project.organization.as_str()),
+        registry: Some(registry_path),
     })
 }
 
@@ -449,7 +459,14 @@ fn base(call: &Call<'_>) -> Command {
     command
         .env("IGRIS_KIT", call.name)
         .env("IGRIS_EXE", call.igris_exe)
-        .env("IGRIS_CALL", chain);
+        .env("IGRIS_CALL", chain)
+        .env("IGRIS_USES", call.manifest.uses.igris.join(","));
+    if let Some(organization) = call.organization {
+        command.env("IGRIS_ORGANIZATION", organization);
+    }
+    if let Some(registry) = call.registry {
+        command.env("IGRIS_REGISTRY", registry);
+    }
     command
 }
 
@@ -643,6 +660,8 @@ mod tests {
             igris_exe: "igris",
             chain: "",
             untrusted: &[],
+            organization: Some("Gurren"),
+            registry: None,
         })
     }
 
@@ -651,8 +670,8 @@ mod tests {
         let scratch = scratch("env");
         let manifest = kit(
             &scratch.0.join("kit"),
-            "set /p in=\necho in=%in% kit=%IGRIS_KIT% declared=%KIT_TEST_DECLARED% other=%KIT_TEST_OTHER%",
-            "read -r line\necho \"in=$line kit=$IGRIS_KIT declared=$KIT_TEST_DECLARED other=$KIT_TEST_OTHER\"",
+            "set /p in=\necho in=%in% kit=%IGRIS_KIT% org=%IGRIS_ORGANIZATION% declared=%KIT_TEST_DECLARED% other=%KIT_TEST_OTHER%",
+            "read -r line\necho \"in=$line kit=$IGRIS_KIT org=$IGRIS_ORGANIZATION declared=$KIT_TEST_DECLARED other=$KIT_TEST_OTHER\"",
             30,
         );
         // SAFETY: tests in this module do not read these variables otherwise.
@@ -666,6 +685,7 @@ mod tests {
         let output = answer.output.trim();
         assert!(output.contains(r#"in={"text":"hi"}"#), "{output}");
         assert!(output.contains("kit=k"), "{output}");
+        assert!(output.contains("org=Gurren"), "{output}");
         assert!(output.contains("declared=yes"), "{output}");
         assert!(
             !output.contains("leaked"),

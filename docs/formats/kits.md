@@ -37,7 +37,7 @@ time_limit = 300                # seconds, 1 to 86400, default 300
 
 [uses]
 kits = ["ocr"]                  # kits it may call
-igris = ["context"]             # Igris features it may call
+igris = ["context", "tasks"]    # Igris features it may call: context, memory.search, tasks, ideas
 env = ["OCR_LANG"]              # variables passed through; reserved names (PATH, HOME, IGRIS_*, LD_*, ...) are refused
 ```
 
@@ -66,8 +66,9 @@ Unknown fields are refused, and every problem of a manifest is reported at once.
 - A project kit runs only once a person accepted its version on this machine (`igris kit accept`, which needs a terminal); any change to the kit's files is a new version, asked again. Workspace kits are the owner's and need no acceptance.
 - Each version is copied once into the machine's cache, `cache/kits/<name>/<first 16 hex of the digest>/kit`, and set up there: for `mise`, `mise install` of its tools, then its `setup` steps, in that copy. The `ready` marker holds the whole digest. mise runs with its own folders under the cache, never the user's configuration; tool installs are shared by every kit (`cache/kits/.mise`), since versions are pinned. `docker` comes with K5.
 - The function runs in the caller's folder with `{kit}` replaced by the copy's path, without a shell. Arguments are checked against `parameters` (at most 64 KB); `input = "json"` sends them on standard input, `input = "args"` as `--name value` pairs in name order.
-- The environment is cleared: only system variables a program needs (such as `PATH`, `SystemRoot`, `TEMP`), the variables the kit lists in `uses.env`, and `IGRIS_KIT` (its name), `IGRIS_EXE` (the Igris program), and `IGRIS_CALL` (the kits already calling) are passed.
+- The environment is cleared: only system variables a program needs (such as `PATH`, `SystemRoot`, `TEMP`), the variables the kit lists in `uses.env`, and `IGRIS_KIT` (its name), `IGRIS_EXE` (the Igris program), `IGRIS_CALL` (the kits already calling), `IGRIS_USES` (its `uses.igris`), `IGRIS_REGISTRY`, and `IGRIS_ORGANIZATION` are passed.
 - A kit may call another kit only if it lists it in `uses.kits`; a kit already in the chain is refused, and chains go at most 4 deep.
+- A kit calls Igris through `$IGRIS_EXE` (the same registry as its caller, from `IGRIS_REGISTRY`), and only for the features it lists in `uses.igris`: `context` (`igris context resolve`), `memory.search` (`igris memory search`), `tasks` (`igris task spawn|list|show|cancel|message`, here or on a peer with `--node`), and `ideas` (`igris idea add|list|show`). Anything else is refused inside a kit, and so is what only a person does: pairing, grants, trust, secrets, setup, publishing, confirming a protected cancel. Its tasks and searches stay in the caller's organization (`IGRIS_ORGANIZATION`, set when the caller works in a registered project, required for `tasks` and `memory.search`), and a task it starts records `kit:<chain>` as its creator (`peer:<node>/kit:<chain>` on a peer). These checks prevent mistakes on one user account; trust rests on the workspace and revocation. CI, issue handling, or deploys become kits this way: a kit that receives a webhook or polls a forge starts a task with the harness of your choice.
 - Its process tree is contained and ended at `time_limit`. Standard output comes back, cut at 32 KB; standard error goes to the environment's `calls.log`, never to the model.
 
 ## Publishing and revoking
