@@ -33,6 +33,7 @@ The MCP tools are:
 - `igris_node_list`: the peer nodes and what they let this node do.
 - `igris_node_grant`, `igris_node_revoke`, `igris_trust_session`: ask for a peer grant, take one back, or ask the person to trust this session. See [Grants from the chat](#grants-from-the-chat).
 - `igris_kit_list`, `igris_kit_call`: list and call the kits of the workspace and the project. See [Kits](#kits).
+- `igris_evolve_status`, `igris_evolve_start`, `igris_evolve_save`, `igris_evolve_build`, `igris_evolve_activate`: change Igris itself. The agent edits and commits in the source Igris sets up, saves the change to your workspace, builds and checks it, and asks to activate it. You confirm every activation: Claude Code and OpenCode ask you first (`igris setup` adds an ask rule for the tool); other harnesses get a request you confirm with `igris evolve confirm ID` in a terminal. See [source evolution](evolution.md).
 - `igris_workspace_files`, `igris_workspace_search`, `igris_file_read`: list, search, and read a project checkout on a peer node, with its `workspace` grant. `node` is required: a checkout on this machine is read with the harness's own tools.
 
 Records live in the memory folder (`[memory] path` in the registry, `memory/` next to the registry by default), under `sessions/<organization>/<project>/<id>/`. They hold summaries only: never prompts, transcripts, tool output, or values that look like secrets.

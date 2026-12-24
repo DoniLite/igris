@@ -77,12 +77,22 @@ pub(super) fn start(
     paths: &Paths,
     places: &super::Locations,
 ) -> Result<(), String> {
+    println!("{}", launch(exe, paths, places)?);
+    Ok(())
+}
+
+/// Starts the daemon detached, unless it runs already; answers what it
+/// did, printing nothing (the MCP server's output is its protocol).
+pub(super) fn launch(
+    exe: &std::path::Path,
+    paths: &Paths,
+    places: &super::Locations,
+) -> Result<String, String> {
     if let Status::Running(info) = lifecycle::status(paths)? {
-        println!(
+        return Ok(format!(
             "already running: pid {}, http://127.0.0.1:{}",
             info.pid, info.port
-        );
-        return Ok(());
+        ));
     }
     let mut command = Command::new(exe);
     command
@@ -97,8 +107,10 @@ pub(super) fn start(
     let deadline = Instant::now() + Duration::from_secs(10);
     while Instant::now() < deadline {
         if let Status::Running(info) = lifecycle::status(paths)? {
-            println!("started: pid {}, http://127.0.0.1:{}", info.pid, info.port);
-            return Ok(());
+            return Ok(format!(
+                "started: pid {}, http://127.0.0.1:{}",
+                info.pid, info.port
+            ));
         }
         std::thread::sleep(Duration::from_millis(100));
     }
@@ -120,7 +132,7 @@ fn start_args(places: &super::Locations) -> Vec<std::ffi::OsString> {
 }
 
 #[cfg(windows)]
-fn detach(command: &mut Command) {
+pub(super) fn detach(command: &mut Command) {
     use std::os::windows::process::CommandExt;
     // A hidden console rather than none: harness CLIs the daemon runs (for
     // doctor) inherit it instead of opening windows of their own.
@@ -130,13 +142,13 @@ fn detach(command: &mut Command) {
 }
 
 #[cfg(unix)]
-fn detach(command: &mut Command) {
+pub(super) fn detach(command: &mut Command) {
     use std::os::unix::process::CommandExt;
     command.process_group(0);
 }
 
 #[cfg(not(any(windows, unix)))]
-fn detach(_command: &mut Command) {}
+pub(super) fn detach(_command: &mut Command) {}
 
 #[cfg(test)]
 mod tests {

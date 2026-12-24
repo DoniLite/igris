@@ -14,6 +14,8 @@ use std::path::{Path, PathBuf};
 mod testing;
 mod tools;
 
+pub use tools::evolve::Evolve;
+
 /// MCP revisions this server speaks; its tools-only surface is the same in
 /// each.
 const PROTOCOLS: &[&str] = &["2024-11-05", "2025-03-26", "2025-06-18"];
@@ -47,6 +49,11 @@ const TOOLS: &[&str] = &[
     "igris_kit_list",
     "igris_kit_call",
     "igris_kit_publish",
+    "igris_evolve_status",
+    "igris_evolve_start",
+    "igris_evolve_save",
+    "igris_evolve_build",
+    "igris_evolve_activate",
 ];
 
 /// Sends one request to this node's daemon: method, path, JSON body;
@@ -114,6 +121,8 @@ pub struct Server {
     /// The messages folder and the task ids whose messages this session
     /// receives.
     inbox: Option<(PathBuf, Vec<String>)>,
+    /// The evolution actions, from the CLI.
+    evolve: Option<Evolve>,
 }
 
 impl Server {
@@ -128,6 +137,7 @@ impl Server {
             daemon: None,
             task: None,
             inbox: None,
+            evolve: None,
         }
     }
 
@@ -175,6 +185,12 @@ impl Server {
         ))
     }
 
+    /// Enables the evolution tools through `evolve`.
+    pub fn with_evolve(mut self, evolve: Evolve) -> Self {
+        self.evolve = Some(evolve);
+        self
+    }
+
     /// Delivers the messages queued in `dir` for `ids`, the tasks this
     /// session is, with every tool result.
     pub fn with_inbox(mut self, dir: PathBuf, ids: Vec<String>) -> Self {
@@ -190,10 +206,13 @@ impl Server {
         let result: Result<Value, String> = match method {
             "initialize" => Ok(self.initialize(&params)),
             "ping" => Ok(json!({})),
-            "tools/list" => Ok(tool_list(self.daemon.is_some())),
+            "tools/list" => Ok(tool_list(self.daemon.is_some(), self.evolve.is_some())),
             "tools/call" => {
                 let name = params.get("name").and_then(Value::as_str).unwrap_or("");
-                if !TOOLS.contains(&name) || (needs_daemon(name) && self.daemon.is_none()) {
+                if !TOOLS.contains(&name)
+                    || (needs_daemon(name) && self.daemon.is_none())
+                    || (needs_evolve(name) && self.evolve.is_none())
+                {
                     return Some(
                         json!({"jsonrpc":"2.0","id":id,"error":{"code":-32602,"message":format!("unknown tool: `{name}`")}}),
                     );
@@ -282,6 +301,7 @@ impl Server {
             "igris_kit_list" => self.kit_list()?,
             "igris_kit_call" => self.kit_call(&args)?,
             "igris_kit_publish" => self.kit_publish(&args)?,
+            name if needs_evolve(name) => self.evolve(name)?,
             _ => return Err(format!("unknown Igris tool: {name}")),
         };
         Ok(json!({"content":[{"type":"text","text":text}]}))
@@ -336,11 +356,20 @@ fn needs_daemon(name: &str) -> bool {
     .any(|prefix| name.starts_with(prefix))
 }
 
-/// The tools this server offers; the daemon's only with a daemon.
-fn tool_list(with_tasks: bool) -> Value {
+/// Whether a tool needs the evolution actions the CLI gives.
+fn needs_evolve(name: &str) -> bool {
+    tools::evolve::NAMES.contains(&name)
+}
+
+/// The tools this server offers; the daemon's only with a daemon, the
+/// evolution tools only with their actions.
+fn tool_list(with_tasks: bool, with_evolve: bool) -> Value {
     let mut tools = all_tools();
-    if !with_tasks && let Some(list) = tools["tools"].as_array_mut() {
-        list.retain(|tool| !tool["name"].as_str().is_some_and(needs_daemon));
+    if let Some(list) = tools["tools"].as_array_mut() {
+        list.retain(|tool| {
+            let name = tool["name"].as_str().unwrap_or("");
+            (with_tasks || !needs_daemon(name)) && (with_evolve || !needs_evolve(name))
+        });
     }
     tools
 }
@@ -425,8 +454,9 @@ mod tests {
         assert_eq!(tool_names(&mut server), session_tools);
         let (error, text) = call(&mut server, "igris_task_list", json!({}));
         assert!(error || text.is_empty());
-        let mut server =
-            Server::new(None, None).with_daemon(Box::new(|_, _, _| Err("x".into())), None);
+        let mut server = Server::new(None, None)
+            .with_daemon(Box::new(|_, _, _| Err("x".into())), None)
+            .with_evolve(Box::new(|_, _| Err("x".into())));
         assert_eq!(tool_names(&mut server), TOOLS);
         assert!(
             !TOOLS

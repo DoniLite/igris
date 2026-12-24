@@ -35,9 +35,13 @@ pub(super) fn serve(args: &[String]) -> Result<(), String> {
     let task = variable("IGRIS_TASK_ID");
     let inbox = igris::adapters::inbox::dir(&registry_path);
     let ids = inbox_ids(variable);
+    let evolve_args = args.to_vec();
+    let evolve: ::mcp::Evolve =
+        Box::new(move |action, asked| super::evolution::tool(&evolve_args, action, asked));
     mcp::serve_stdio(
         Server::new(context, harness)
             .with_daemon(daemon, task)
+            .with_evolve(evolve)
             .with_focus(&registry_path, &policies_dir, ids.clone())
             .with_inbox(inbox, ids),
     )

@@ -1,6 +1,7 @@
 //! The MCP tools, one module per group: each holds its handlers, its
 //! `tools/list` descriptions, and its tests.
 
+pub(crate) mod evolve;
 pub(crate) mod focus;
 pub(crate) mod grants;
 pub(crate) mod ideas;
@@ -26,5 +27,6 @@ pub(crate) fn all() -> Vec<Value> {
     tools.extend(messages::tools());
     tools.extend(workspace::tools());
     tools.extend(kits::tools());
+    tools.extend(evolve::tools());
     tools
 }

@@ -149,7 +149,7 @@ impl Server {
     }
 
     /// Whether this harness asks the person before an Igris grant tool runs.
-    fn harness_asks(&self) -> bool {
+    pub(crate) fn harness_asks(&self) -> bool {
         self.harness
             .as_deref()
             .is_some_and(|harness| HARNESS_ASK.contains(&harness))

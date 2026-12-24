@@ -1,0 +1,385 @@
+//! Paths Igris manages for evolutions (spec 0015 E3): a clone of Igris's
+//! source in the machine's cache, the source worktree a harness edits,
+//! candidates to build, and the patch set kept in the owner's workspace
+//! under `igris/evolution/`. Nothing here prints: callers report.
+
+use super::{
+    export, git_output, git_text, load_series, plan_candidate, plan_export, prepare_candidate,
+};
+use serde::{Deserialize, Serialize};
+use std::ffi::OsStr;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+/// The machine's evolution folders, under `cache/evolution`.
+pub struct Managed {
+    root: PathBuf,
+}
+
+impl Managed {
+    pub fn new(root: PathBuf) -> Self {
+        Self { root }
+    }
+
+    /// The clone of Igris's source.
+    pub fn clone_dir(&self) -> PathBuf {
+        self.root.join("igris")
+    }
+
+    /// The worktree a harness edits.
+    pub fn source(&self) -> PathBuf {
+        self.root.join("source")
+    }
+
+    pub fn candidates(&self) -> PathBuf {
+        self.root.join("candidates")
+    }
+
+    fn state_file(&self) -> PathBuf {
+        self.root.join("state.toml")
+    }
+}
+
+/// The patch set the workspace holds now: `igris/evolution/current.toml`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Current {
+    /// The set's folder under `igris/evolution/sets/`: its last commit.
+    pub set: String,
+    /// The upstream commit the set applies to.
+    pub base: String,
+    /// Where Igris's source comes from.
+    pub upstream: String,
+    /// The machine that saved it.
+    pub machine: String,
+}
+
+/// What `start` set up, kept for `save`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct State {
+    base: String,
+    upstream: String,
+    branch: String,
+    /// The workspace's set the source holds, if any.
+    set: Option<String>,
+    /// The source's last commit when it matched `set`: a later one is not
+    /// saved yet.
+    head: String,
+}
+
+#[derive(Debug)]
+pub struct Started {
+    pub source: PathBuf,
+    pub branch: String,
+    pub base: String,
+    /// Patches of the workspace's set replayed into a new source.
+    pub applied: usize,
+    /// The source was there already and was kept as it is.
+    pub kept: bool,
+}
+
+#[derive(Debug)]
+pub struct Saved {
+    pub set: String,
+    pub patches: usize,
+}
+
+fn current_file(workspace: &Path) -> PathBuf {
+    workspace
+        .join("igris")
+        .join("evolution")
+        .join("current.toml")
+}
+
+/// The set folder of `current` in `workspace`.
+pub fn set_dir(workspace: &Path, set: &str) -> PathBuf {
+    workspace
+        .join("igris")
+        .join("evolution")
+        .join("sets")
+        .join(set)
+}
+
+/// The workspace's current patch set, if it has one.
+pub fn read_current(workspace: &Path) -> Result<Option<Current>, String> {
+    let file = current_file(workspace);
+    match fs::read_to_string(&file) {
+        Ok(text) => toml::from_str(&text)
+            .map(Some)
+            .map_err(|error| format!("{} is invalid: {error}", file.display())),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(format!("cannot read {}: {error}", file.display())),
+    }
+}
+
+/// Clones Igris's source into the cache, or fetches what is new.
+fn ensure_clone(managed: &Managed, upstream: &str) -> Result<PathBuf, String> {
+    let clone = managed.clone_dir();
+    if clone.join(".git").exists() {
+        git_text(&clone, ["remote", "set-url", "origin", upstream])?;
+        git_text(&clone, ["fetch", "-q", "--tags", "origin"])?;
+        return Ok(clone);
+    }
+    fs::create_dir_all(&managed.root)
+        .map_err(|error| format!("cannot create {}: {error}", managed.root.display()))?;
+    let output = std::process::Command::new("git")
+        .args([
+            "-c",
+            "protocol.ext.allow=never",
+            "clone",
+            "-q",
+            "--",
+            upstream,
+        ])
+        .arg(&clone)
+        .output()
+        .map_err(|error| format!("cannot start Git: {error}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "cannot clone Igris's source from {upstream}: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
+    }
+    Ok(clone)
+}
+
+fn plain_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 40
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
+        && !name.starts_with('.')
+}
+
+/// Sets up the source worktree on branch `igris/evolve/<name>`: from the
+/// workspace's patch set when there is one (its base, its patches
+/// replayed), else from `base` (the running version's tag). An existing
+/// source is kept as it is.
+pub fn start(
+    managed: &Managed,
+    upstream: &str,
+    workspace: Option<&Path>,
+    base: &str,
+    name: &str,
+) -> Result<Started, String> {
+    if !plain_name(name) {
+        return Err(format!("`{name}` is not a plain evolution name"));
+    }
+    let branch = format!("igris/evolve/{name}");
+    let source = managed.source();
+    let current = match workspace {
+        Some(workspace) => read_current(workspace)?,
+        None => None,
+    };
+    let clone = ensure_clone(managed, upstream)?;
+    if source.exists() {
+        let state = load_state(managed)?;
+        let wanted = current.as_ref().map(|current| current.set.clone());
+        if wanted.is_none() || state.set == wanted {
+            return Ok(Started {
+                branch: git_text(&source, ["branch", "--show-current"])?,
+                source,
+                base: state.base,
+                applied: 0,
+                kept: true,
+            });
+        }
+        let head = git_text(&source, ["rev-parse", "HEAD"])?;
+        let clean = git_text(&source, ["status", "--porcelain"])?.is_empty();
+        if head != state.head || !clean {
+            let machine = current.map(|current| current.machine).unwrap_or_default();
+            return Err(format!(
+                "the workspace holds a newer evolution, saved on {machine}, and the source at {} has unsaved commits or changes: keep them (`git format-patch`), remove that folder, and run `igris evolve start` again",
+                source.display()
+            ));
+        }
+        git_output(
+            &clone,
+            [
+                OsStr::new("worktree"),
+                OsStr::new("remove"),
+                OsStr::new("--force"),
+                source.as_os_str(),
+            ],
+        )?;
+    }
+    git_text(&clone, ["worktree", "prune"])?;
+    let base_commit = match &current {
+        Some(current) => current.base.clone(),
+        None => git_text(
+            &clone,
+            ["rev-parse", "--verify", &format!("{base}^{{commit}}")],
+        )
+        .map_err(|_| format!("Igris's source has no `{base}`: pass the revision to start from"))?,
+    };
+    git_output(
+        &clone,
+        [
+            OsStr::new("worktree"),
+            OsStr::new("add"),
+            OsStr::new("-q"),
+            OsStr::new("-B"),
+            OsStr::new(&branch),
+            source.as_os_str(),
+            OsStr::new(&base_commit),
+        ],
+    )?;
+    let mut state = State {
+        base: base_commit.clone(),
+        upstream: upstream.to_owned(),
+        branch: branch.clone(),
+        set: None,
+        head: git_text(&source, ["rev-parse", "HEAD"])?,
+    };
+    save_state(managed, &state)?;
+    let mut applied = 0;
+    if let (Some(current), Some(workspace)) = (&current, workspace) {
+        let set = set_dir(workspace, &current.set);
+        let series = load_series(&set)?;
+        for patch in &series.patches {
+            if let Err(error) = git_output(
+                &source,
+                [
+                    OsStr::new("am"),
+                    OsStr::new("--3way"),
+                    set.join(patch).as_os_str(),
+                ],
+            ) {
+                return Err(format!(
+                    "replaying the workspace's evolutions stopped in {}: {error}; resolve it there and run `git am --continue`",
+                    source.display()
+                ));
+            }
+            applied += 1;
+        }
+        state.set = Some(current.set.clone());
+        state.head = git_text(&source, ["rev-parse", "HEAD"])?;
+        save_state(managed, &state)?;
+    }
+    Ok(Started {
+        source,
+        branch,
+        base: base_commit,
+        applied,
+        kept: false,
+    })
+}
+
+/// Saves the source's commits since its base as the workspace's patch
+/// set, refusing a change that adds secret-like text or touches a
+/// secret-like file. The caller commits and syncs the workspace.
+pub fn save(managed: &Managed, workspace: &Path, machine: &str) -> Result<Saved, String> {
+    let source = managed.source();
+    if !source.exists() {
+        return Err(
+            "no evolution started on this machine: run `igris evolve start` first".to_owned(),
+        );
+    }
+    let mut state = load_state(managed)?;
+    if let Some(current) = read_current(workspace)?
+        && state.set.as_ref() != Some(&current.set)
+    {
+        return Err(format!(
+            "the workspace holds a newer evolution, saved on {}: run `igris evolve start` to take it, then save",
+            current.machine
+        ));
+    }
+    let plan = plan_export(&source, workspace, &state.base).map_err(|error| {
+        if error.contains("already exists") {
+            "these commits are already saved in the workspace".to_owned()
+        } else {
+            error
+        }
+    })?;
+    let series = export(&plan)?;
+    if let Err(problem) = screen(&plan.destination, &series.patches) {
+        let _ = fs::remove_dir_all(&plan.destination);
+        return Err(problem);
+    }
+    let current = Current {
+        set: plan.head_commit.clone(),
+        base: state.base.clone(),
+        upstream: state.upstream.clone(),
+        machine: machine.to_owned(),
+    };
+    let file = current_file(workspace);
+    let text = toml::to_string(&current).map_err(|error| error.to_string())?;
+    fs::write(&file, text).map_err(|error| format!("cannot write {}: {error}", file.display()))?;
+    state.set = Some(plan.head_commit.clone());
+    state.head = plan.head_commit.clone();
+    save_state(managed, &state)?;
+    Ok(Saved {
+        set: plan.head_commit,
+        patches: series.patches.len(),
+    })
+}
+
+/// Refuses patches that add secret-like text or touch secret-like files.
+fn screen(set: &Path, patches: &[String]) -> Result<(), String> {
+    for name in patches {
+        let text = fs::read_to_string(set.join(name))
+            .map_err(|error| format!("cannot read {name}: {error}"))?;
+        for line in text.lines() {
+            if let Some(path) = line.strip_prefix("+++ b/") {
+                let file = path.rsplit('/').next().unwrap_or(path);
+                if igris::application::workspace::is_secret_like(file) {
+                    return Err(format!(
+                        "{name} changes {path}, a secret-like file; it is not saved"
+                    ));
+                }
+            } else if let Some(added) = line.strip_prefix('+')
+                && igris::domain::session::looks_like_secret(added)
+            {
+                return Err(format!(
+                    "{name} adds text that looks like a secret; it is not saved"
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Where the candidate of `current` is prepared.
+pub fn candidate_path(managed: &Managed, current: &Current) -> PathBuf {
+    managed
+        .candidates()
+        .join(&current.set[..current.set.len().min(12)])
+}
+
+/// A candidate of the workspace's current set, prepared once in the cache
+/// for checking and activation.
+pub fn prepare_current(managed: &Managed, workspace: &Path) -> Result<PathBuf, String> {
+    let current = read_current(workspace)?
+        .ok_or("the workspace holds no evolution: save one with `igris evolve save`")?;
+    let candidates = managed.candidates();
+    let candidate = candidate_path(managed, &current);
+    if candidate.exists() {
+        return Ok(candidate);
+    }
+    let clone = ensure_clone(managed, &current.upstream)?;
+    fs::create_dir_all(&candidates)
+        .map_err(|error| format!("cannot create {}: {error}", candidates.display()))?;
+    let plan = plan_candidate(
+        &clone,
+        workspace,
+        &set_dir(workspace, &current.set),
+        &current.base,
+        &candidate,
+    )?;
+    prepare_candidate(&plan, false)?;
+    Ok(candidate)
+}
+
+fn load_state(managed: &Managed) -> Result<State, String> {
+    let file = managed.state_file();
+    let text = fs::read_to_string(&file)
+        .map_err(|error| format!("cannot read {}: {error}", file.display()))?;
+    toml::from_str(&text).map_err(|error| format!("{} is invalid: {error}", file.display()))
+}
+
+fn save_state(managed: &Managed, state: &State) -> Result<(), String> {
+    let file = managed.state_file();
+    let text = toml::to_string(state).map_err(|error| error.to_string())?;
+    fs::write(&file, text).map_err(|error| format!("cannot write {}: {error}", file.display()))
+}

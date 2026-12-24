@@ -100,13 +100,15 @@ pub fn setup(exe: &str, home: &Path) -> Setup {
                     path: vec!["hooks", "SessionEnd"],
                     entries: vec![observe()],
                 },
-                // A grant asked from the chat waits for the person; ask
-                // outranks any allow the user has for Igris's tools.
+                // A grant or an activation asked from the chat waits for the
+                // person; ask outranks any allow the user has for Igris's
+                // tools.
                 ManagedList {
                     path: vec!["permissions", "ask"],
                     entries: vec![
                         json!("mcp__igris__igris_node_grant"),
                         json!("mcp__igris__igris_trust_session"),
+                        json!("mcp__igris__igris_evolve_activate"),
                     ],
                 },
             ],
@@ -242,7 +244,8 @@ mod setup_tests {
             ask.entries,
             [
                 serde_json::json!("mcp__igris__igris_node_grant"),
-                serde_json::json!("mcp__igris__igris_trust_session")
+                serde_json::json!("mcp__igris__igris_trust_session"),
+                serde_json::json!("mcp__igris__igris_evolve_activate")
             ]
         );
         assert!(

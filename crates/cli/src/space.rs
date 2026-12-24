@@ -396,7 +396,7 @@ pub(super) fn imports_dir(registry_path: &Path) -> Result<PathBuf, String> {
 }
 
 /// This machine's name in commit messages: the registry's machine id.
-fn machine(registry_path: &Path) -> String {
+pub(super) fn machine(registry_path: &Path) -> String {
     registry::load_if_exists(registry_path)
         .ok()
         .flatten()

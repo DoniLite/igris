@@ -1,3 +1,8 @@
+pub mod managed;
+
+pub use managed::{
+    Current, Managed, Saved, Started, candidate_path, prepare_current, read_current, save, start,
+};
 use serde::{Deserialize, Serialize};
 use std::ffi::OsStr;
 use std::fs;
@@ -132,6 +137,7 @@ pub fn export(plan: &ExportPlan) -> Result<PatchSeries, String> {
     }
     let existing_ancestor = existing_ancestor
         .canonicalize()
+        .map(|path| for_git(&path))
         .map_err(|error| format!("cannot resolve sync repository ancestor: {error}"))?;
     if !existing_ancestor.starts_with(&plan.sync_root) {
         return Err("patch set destination would escape the private sync repository".into());
@@ -140,6 +146,7 @@ pub fn export(plan: &ExportPlan) -> Result<PatchSeries, String> {
         .map_err(|error| format!("cannot create {}: {error}", parent.display()))?;
     let canonical_parent = parent
         .canonicalize()
+        .map(|path| for_git(&path))
         .map_err(|error| format!("cannot resolve {}: {error}", parent.display()))?;
     if !canonical_parent.starts_with(&plan.sync_root) {
         return Err("patch set destination escapes the private sync repository".into());
@@ -198,6 +205,7 @@ pub fn plan_candidate(
     }
     let patch_set = patch_set
         .canonicalize()
+        .map(|path| for_git(&path))
         .map_err(|error| format!("cannot resolve patch set {}: {error}", patch_set.display()))?;
     if !patch_set.starts_with(&sync_root) {
         return Err("patch set must be inside the private sync repository".into());
@@ -285,7 +293,7 @@ pub fn continue_candidate(candidate: &Path, build: bool) -> Result<PathBuf, Stri
     let root = repository_root(&candidate)?;
     let output = Command::new("git")
         .arg("-C")
-        .arg(&root)
+        .arg(for_git(&root))
         .arg("-c")
         .arg("core.editor=true")
         .args(["am", "--continue"])
@@ -318,7 +326,7 @@ fn run_am_control(candidate: &Path, action: &str) -> Result<(), String> {
     let root = repository_root(&candidate)?;
     let output = Command::new("git")
         .arg("-C")
-        .arg(&root)
+        .arg(for_git(&root))
         .args(["am", action])
         .output()
         .map_err(|error| format!("cannot start Git: {error}"))?;
@@ -502,13 +510,27 @@ fn candidate_absolute(path: &Path) -> Result<PathBuf, String> {
     let file_name = path
         .file_name()
         .ok_or_else(|| format!("candidate path has no name: {}", path.display()))?;
-    let parent = parent.canonicalize().map_err(|error| {
-        format!(
-            "cannot resolve candidate parent {}: {error}",
-            parent.display()
-        )
-    })?;
+    let parent = parent
+        .canonicalize()
+        .map(|path| for_git(&path))
+        .map_err(|error| {
+            format!(
+                "cannot resolve candidate parent {}: {error}",
+                parent.display()
+            )
+        })?;
     Ok(parent.join(file_name))
+}
+
+/// A path without the `\\?\` prefix `canonicalize` adds to plain drive
+/// paths on Windows: Git refuses it, and so does the MSVC linker under
+/// a build folder.
+pub(crate) fn for_git(path: &Path) -> PathBuf {
+    let text = path.to_string_lossy();
+    match text.strip_prefix(r"\\?\") {
+        Some(rest) if rest.as_bytes().get(1) == Some(&b':') => PathBuf::from(rest),
+        _ => path.to_path_buf(),
+    }
 }
 
 fn export_into_staging(plan: &ExportPlan, staging: &Path) -> Result<PatchSeries, String> {
@@ -602,14 +624,18 @@ fn validate_series(series: &PatchSeries, directory: &Path) -> Result<(), String>
 fn repository_root(path: &Path) -> Result<PathBuf, String> {
     let supplied = path
         .canonicalize()
+        .map(|path| for_git(&path))
         .map_err(|error| format!("cannot resolve repository path {}: {error}", path.display()))?;
     let output = git_text(&supplied, ["rev-parse", "--show-toplevel"])?;
-    let root = PathBuf::from(output).canonicalize().map_err(|error| {
-        format!(
-            "cannot resolve Git root for {}: {error}",
-            supplied.display()
-        )
-    })?;
+    let root = PathBuf::from(output)
+        .canonicalize()
+        .map(|path| for_git(&path))
+        .map_err(|error| {
+            format!(
+                "cannot resolve Git root for {}: {error}",
+                supplied.display()
+            )
+        })?;
     if root != supplied {
         return Err(format!(
             "expected a Git repository root, got {}",
@@ -650,7 +676,7 @@ fn git_status<const N: usize>(
 ) -> Result<std::process::ExitStatus, String> {
     let output = Command::new("git")
         .arg("-C")
-        .arg(root)
+        .arg(for_git(root))
         .args(args)
         .status()
         .map_err(|error| format!("cannot start Git: {error}"))?;
@@ -664,8 +690,11 @@ where
 {
     let output = Command::new("git")
         .arg("-C")
-        .arg(root)
-        .args(args)
+        .arg(for_git(root))
+        .args(
+            args.into_iter()
+                .map(|arg| for_git(Path::new(arg.as_ref())).into_os_string()),
+        )
         .output()
         .map_err(|error| format!("cannot start Git: {error}"))?;
     if !output.status.success() {
@@ -682,6 +711,210 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn git(dir: &Path, args: &[&str]) -> String {
+        let output = Command::new("git")
+            .current_dir(dir)
+            .args(["-c", "user.email=t@e", "-c", "user.name=T"])
+            .args(args)
+            .output()
+            .expect("git");
+        assert!(
+            output.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8_lossy(&output.stdout).trim().to_owned()
+    }
+
+    /// An upstream repository with one tagged release, and a workspace
+    /// repository for the patch sets.
+    fn upstream_and_workspace(root: &Path) -> (String, PathBuf) {
+        let upstream = root.join("upstream");
+        fs::create_dir_all(upstream.join("src")).expect("dir");
+        git(&upstream, &["init", "-q", "-b", "main"]);
+        fs::write(
+            upstream.join("src/lib.rs"),
+            "pub fn answer() -> u32 {\n    41\n}\n",
+        )
+        .expect("src");
+        git(&upstream, &["add", "."]);
+        git(&upstream, &["commit", "-qm", "release"]);
+        git(&upstream, &["tag", "v0.1.0"]);
+        let workspace = root.join("workspace");
+        fs::create_dir_all(&workspace).expect("dir");
+        git(&workspace, &["init", "-q", "-b", "main"]);
+        fs::write(workspace.join("igris.toml"), "type = \"workspace\"\n").expect("marker");
+        git(&workspace, &["add", "."]);
+        git(&workspace, &["commit", "-qm", "workspace"]);
+        (upstream.display().to_string().replace('\\', "/"), workspace)
+    }
+
+    #[test]
+    fn an_evolution_made_on_one_machine_is_saved_and_started_again_on_another() {
+        let root =
+            std::env::temp_dir().join(format!("igris-evolution-managed-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).expect("root");
+        let (upstream, workspace) = upstream_and_workspace(&root);
+
+        // Machine A starts, edits, commits, saves.
+        let a = Managed::new(root.join("a-cache"));
+        let started = start(&a, &upstream, Some(&workspace), "v0.1.0", "main").expect("start");
+        assert_eq!(started.applied, 0);
+        assert_eq!(
+            git(&started.source, &["branch", "--show-current"]),
+            "igris/evolve/main"
+        );
+        fs::write(
+            started.source.join("src/lib.rs"),
+            "pub fn answer() -> u32 {\n    42\n}\n",
+        )
+        .expect("edit");
+        git(&started.source, &["commit", "-qam", "answer 42"]);
+        let saved = save(&a, &workspace, "a").expect("save");
+        assert_eq!(saved.patches, 1);
+        let current = read_current(&workspace).expect("read").expect("current");
+        assert_eq!(current.set, saved.set);
+        assert_eq!(current.upstream, upstream);
+        assert!(
+            workspace
+                .join("igris/evolution/sets")
+                .join(&saved.set)
+                .join("series.toml")
+                .is_file()
+        );
+        // Saving again with nothing new says so.
+        let again = save(&a, &workspace, "a").expect_err("nothing new");
+        assert!(again.contains("already saved"), "{again}");
+
+        // Machine B starts from the saved set and gets the change.
+        let b = Managed::new(root.join("b-cache"));
+        let started = start(&b, &upstream, Some(&workspace), "v0.1.0", "main").expect("start b");
+        assert_eq!(started.applied, 1);
+        assert!(
+            fs::read_to_string(started.source.join("src/lib.rs"))
+                .expect("src")
+                .contains("42")
+        );
+        // And B can prepare a candidate of it to build and activate.
+        let candidate = prepare_current(&b, &workspace).expect("candidate");
+        assert!(
+            fs::read_to_string(candidate.join("src/lib.rs"))
+                .expect("src")
+                .contains("42")
+        );
+        assert_eq!(
+            prepare_current(&b, &workspace).expect("again"),
+            candidate,
+            "reused"
+        );
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_source_behind_the_workspace_takes_the_newer_evolution_before_saving() {
+        let root =
+            std::env::temp_dir().join(format!("igris-evolution-behind-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).expect("root");
+        let (upstream, workspace) = upstream_and_workspace(&root);
+        let edit = |source: &Path, file: &str, text: &str, message: &str| {
+            fs::write(source.join(file), text).expect("edit");
+            git(source, &["add", "-A"]);
+            git(source, &["commit", "-qm", message]);
+        };
+
+        let a = Managed::new(root.join("a-cache"));
+        let source_a = start(&a, &upstream, Some(&workspace), "v0.1.0", "main")
+            .expect("start a")
+            .source;
+        edit(&source_a, "a.txt", "a\n", "from a");
+        save(&a, &workspace, "a").expect("save a");
+
+        // B takes A's evolution, adds its own, saves.
+        let b = Managed::new(root.join("b-cache"));
+        let source_b = start(&b, &upstream, Some(&workspace), "v0.1.0", "main")
+            .expect("start b")
+            .source;
+        edit(&source_b, "b.txt", "b\n", "from b");
+        let from_b = save(&b, &workspace, "b").expect("save b");
+
+        // A's untouched source is behind: starting again takes B's work.
+        let again = start(&a, &upstream, Some(&workspace), "v0.1.0", "main").expect("again");
+        assert!(!again.kept, "a source behind the workspace is refreshed");
+        assert_eq!(again.applied, 2);
+        assert!(again.source.join("b.txt").is_file());
+
+        // A change made on a source that is behind is not saved over B's.
+        edit(&source_b, "b2.txt", "b2\n", "more from b");
+        save(&b, &workspace, "b").expect("save b again");
+        edit(&again.source, "a2.txt", "a2\n", "more from a");
+        let refused = save(&a, &workspace, "a").expect_err("behind");
+        assert!(refused.contains("newer"), "{refused}");
+        assert_ne!(
+            read_current(&workspace)
+                .expect("read")
+                .expect("current")
+                .set,
+            from_b.set,
+            "B's second save stays current"
+        );
+        // Nor is the source thrown away while it holds unsaved commits.
+        let kept =
+            start(&a, &upstream, Some(&workspace), "v0.1.0", "main").expect_err("unsaved commits");
+        assert!(kept.contains("unsaved"), "{kept}");
+        assert!(again.source.join("a2.txt").is_file());
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn paths_given_to_git_and_cargo_lose_only_the_verbatim_drive_prefix() {
+        assert_eq!(for_git(Path::new(r"\\?\C:\a\b")), Path::new(r"C:\a\b"));
+        for kept in [r"\\?\UNC\host\share", r"C:\a", "/tmp/a"] {
+            assert_eq!(for_git(Path::new(kept)), Path::new(kept));
+        }
+    }
+
+    #[test]
+    fn a_change_holding_a_secret_is_not_saved() {
+        let root =
+            std::env::temp_dir().join(format!("igris-evolution-secret-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).expect("root");
+        let (upstream, workspace) = upstream_and_workspace(&root);
+        let a = Managed::new(root.join("cache"));
+        let started = start(&a, &upstream, Some(&workspace), "v0.1.0", "main").expect("start");
+        let token = format!("ghp_{}", "a".repeat(36));
+        fs::write(
+            started.source.join("src/key.rs"),
+            format!("const KEY: &str = \"{token}\";\n"),
+        )
+        .expect("edit");
+        git(&started.source, &["add", "."]);
+        git(&started.source, &["commit", "-qm", "key"]);
+        let refused = save(&a, &workspace, "a").expect_err("secret");
+        assert!(refused.contains("secret"), "{refused}");
+        assert!(!refused.contains(&token), "{refused}");
+        assert!(
+            !workspace.join("igris/evolution/sets").exists()
+                || fs::read_dir(workspace.join("igris/evolution/sets"))
+                    .expect("dir")
+                    .next()
+                    .is_none()
+        );
+        assert!(read_current(&workspace).expect("read").is_none());
+
+        // Nor is a change to a secret-like file, whatever it holds.
+        git(&started.source, &["reset", "-q", "--hard", "HEAD~1"]);
+        fs::write(started.source.join(".env"), "MODE=dev\n").expect("env");
+        git(&started.source, &["add", "."]);
+        git(&started.source, &["commit", "-qm", "env"]);
+        let refused = save(&a, &workspace, "a").expect_err("secret-like file");
+        assert!(refused.contains("secret-like file"), "{refused}");
+        assert!(read_current(&workspace).expect("read").is_none());
+        let _ = fs::remove_dir_all(root);
+    }
 
     #[test]
     fn the_version_a_candidate_must_report_comes_from_its_workspace() {

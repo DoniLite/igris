@@ -14,12 +14,16 @@ use super::{daemon, locations, option_value, update};
 /// `igris evolve check --candidate PATH`: the release build, the whole
 /// test suite, and the version, recorded for activation.
 pub(super) fn check(args: &[String]) -> Result<(), String> {
-    let candidate = candidate(args)?;
+    check_at(&candidate(args)?)
+}
+
+/// Checks `candidate` and says how to activate it.
+pub(super) fn check_at(candidate: &Path) -> Result<(), String> {
     println!(
         "checking {}: release build and the whole test suite, which takes a while",
         candidate.display()
     );
-    let checked = evolution::check_candidate(&candidate)?;
+    let checked = evolution::check_candidate(candidate)?;
     println!(
         "checked: igris {} at {} ({}, candidate {})",
         checked.version,
@@ -38,17 +42,22 @@ pub(super) fn check(args: &[String]) -> Result<(), String> {
 /// and activates; elsewhere, such as an agent's shell, records a request a
 /// person confirms with `igris evolve confirm ID`.
 pub(super) fn activate(args: &[String]) -> Result<(), String> {
-    let candidate = candidate(args)?;
-    let checked = match evolution::checked_candidate(&candidate)? {
+    activate_candidate(args, &candidate(args)?)
+}
+
+/// Activates `candidate`, checking it first when it has not passed its
+/// checks yet.
+pub(super) fn activate_candidate(args: &[String], candidate: &Path) -> Result<(), String> {
+    let checked = match evolution::checked_candidate(candidate)? {
         Some(checked) => checked,
         None => {
             println!("the candidate has not passed its checks yet; checking it now");
-            evolution::check_candidate(&candidate)?
+            evolution::check_candidate(candidate)?
         }
     };
     if !std::io::stdin().is_terminal() {
         let places = locations(args)?;
-        let id = request(&places.registry, &candidate, &checked)?;
+        let id = request(&places.registry, candidate, &checked)?;
         println!(
             "a person confirms an activation: `igris evolve confirm {id}` in a terminal within 10 minutes"
         );
@@ -144,19 +153,24 @@ fn confirm_and_apply(
     if answer.trim() != "activate" {
         return Err("not activated".to_owned());
     }
-    apply(args, &target, checked, confirmed)
+    for line in apply(args, &target, checked, confirmed)? {
+        println!("{line}");
+    }
+    Ok(())
 }
 
 /// Replaces the executable with the checked build, then checks that the
 /// new one reports its version, that the daemon comes back with it, and
 /// that doctor finds no more problems than before; otherwise everything
 /// goes back as it was.
-fn apply(
+/// Prints nothing: answers what it did, for a terminal or an MCP client.
+pub(super) fn apply(
     args: &[String],
     target: &Path,
     checked: &evolution::Checked,
     confirmed: &str,
-) -> Result<(), String> {
+) -> Result<Vec<String>, String> {
+    let mut said = Vec::new();
     let places = locations(args)?;
     let paths = Paths::for_registry(&places.registry)?;
     let bytes = std::fs::read(&checked.binary)
@@ -182,7 +196,7 @@ fn apply(
         }
         let started = || -> Result<(), String> {
             if daemon_was_running {
-                daemon::start(target, &paths, &places)
+                daemon::launch(target, &paths, &places)
                     .map_err(|error| format!("the daemon did not start with it: {error}"))?;
             }
             match doctor_problems(target, &places.registry) {
@@ -203,7 +217,7 @@ fn apply(
     });
     if let Err(problem) = activated {
         if daemon_was_running && !matches!(lifecycle::status(&paths)?, Status::Running(_)) {
-            let _ = daemon::start(target, &paths, &places);
+            let _ = daemon::launch(target, &paths, &places);
         }
         return Err(format!("not activated: {problem}"));
     }
@@ -218,7 +232,7 @@ fn apply(
     state.version = Some(checked.version.clone());
     state.patch_set = Some(checked.patch_set.clone());
     state.channel = Channel::Evolved;
-    update::remember(
+    said.extend(update::record(
         target,
         &install_file,
         &state,
@@ -226,14 +240,14 @@ fn apply(
         &from,
         &format!("{} ({})", checked.version, checked.patch_set),
         confirmed,
-    );
-    println!(
+    ));
+    said.push(format!(
         "activated igris {} (candidate {}) at {}; `igris evolve rollback` goes back",
         checked.version,
         checked.patch_set,
         target.display()
-    );
-    Ok(())
+    ));
+    Ok(said)
 }
 
 /// How many problems `doctor` of the executable at `exe` reports.

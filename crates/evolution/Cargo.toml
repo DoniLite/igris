@@ -7,6 +7,7 @@ repository.workspace = true
 description = "Versioned local source evolutions for Igris"
 
 [dependencies]
+igris = { package = "igris-core", path = "../core" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"

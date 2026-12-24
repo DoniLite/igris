@@ -976,6 +976,7 @@ dependencies = [
 name = "igris-evolution"
 version = "0.1.0"
 dependencies = [
+ "igris-core",
  "serde",
  "serde_json",
  "sha2 0.10.9",

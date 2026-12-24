@@ -217,6 +217,22 @@ pub(super) fn remember(
     to: &str,
     confirmed: &str,
 ) {
+    if let Some(warning) = record(target, file, install, action, from, to, confirmed) {
+        println!("{warning}");
+    }
+}
+
+/// Saves the install state and logs the change; answers a warning when
+/// that failed, printing nothing.
+pub(super) fn record(
+    target: &std::path::Path,
+    file: &std::path::Path,
+    install: &update::install::Install,
+    action: &str,
+    from: &str,
+    to: &str,
+    confirmed: &str,
+) -> Option<String> {
     let saved = update::install::save(file, install).and_then(|()| {
         update::install::record(
             target,
@@ -227,11 +243,11 @@ pub(super) fn remember(
             confirmed,
         )
     });
-    if let Err(problem) = saved {
-        println!(
+    saved.err().map(|problem| {
+        format!(
             "warning: the {action} took effect, but recording it failed ({problem}); `igris evolve status` may show the old state"
-        );
-    }
+        )
+    })
 }
 
 /// The install's state in a few lines, for `status` and `--version --verbose`.

@@ -128,12 +128,13 @@ pub fn setup(exe: &str, home: &Path) -> Setup {
         files: vec![SetupFile {
             format: Format::Json,
             path: home.join("opencode.json"),
-            // A grant asked from the chat waits for the person.
+            // A grant or an activation asked from the chat waits for the person.
             lists: vec![ManagedList {
                 path: vec!["permissions"],
                 entries: vec![
                     json!({"action": "igris_igris_node_grant", "resource": "*", "effect": "ask"}),
                     json!({"action": "igris_igris_trust_session", "resource": "*", "effect": "ask"}),
+                    json!({"action": "igris_igris_evolve_activate", "resource": "*", "effect": "ask"}),
                 ],
             }],
             keys: vec![ManagedKey {
@@ -320,7 +321,8 @@ mod setup_tests {
             file.lists[0].entries,
             [
                 serde_json::json!({"action": "igris_igris_node_grant", "resource": "*", "effect": "ask"}),
-                serde_json::json!({"action": "igris_igris_trust_session", "resource": "*", "effect": "ask"})
+                serde_json::json!({"action": "igris_igris_trust_session", "resource": "*", "effect": "ask"}),
+                serde_json::json!({"action": "igris_igris_evolve_activate", "resource": "*", "effect": "ask"})
             ]
         );
     }
