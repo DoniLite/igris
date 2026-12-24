@@ -19,7 +19,9 @@ igris secret remove acme.coolify [--description]
 Igris gives a secret only to processes it launches for a project in the secret's scope (the project, its context or organization, or `all`): the tasks it runs, and commands you or a harness run through it:
 
 ```powershell
-igris secret run --project billing -- curl -H "Authorization: Bearer $env:COOLIFY_TOKEN" https://coolify.acme.example/api/v1/deploy
+# The variable is read inside the launched process, so let that process expand it:
+igris secret run --project billing -- pwsh -NoProfile -Command 'curl -H "Authorization: Bearer $env:COOLIFY_TOKEN" https://coolify.acme.example/api/v1/deploy'
+# In a POSIX shell: igris secret run --project billing -- sh -c 'curl -H "Authorization: Bearer $COOLIFY_TOKEN" https://coolify.acme.example/api/v1/deploy'
 ```
 
 Without `--project`, `secret run` uses the project of the Igris task it runs in, or the one containing the current folder; inside a task, another project is refused. A project's context or organization is the one its workspace file names. A secret is given under the scope and variable its description had when you set the value: if a change in the workspace widens the scope or renames the variable, the secret is no longer given, and a note says to run `igris secret set ID` again to agree to it. A variable Igris or a program loader relies on (`IGRIS_*`, `PATH`, `LD_*`, `DYLD_*`, `*_PROXY`, `NODE_OPTIONS`...) is refused, and so is a value under 4 bytes, too short to hide. Whatever comes back (a task's log and result, the harness's result file on disk, `secret run` output) has every value replaced by `[secret ID]` before it reaches a model or a record, in its base64, percent-encoded (either case, `+` for spaces), and JSON-escaped forms too, and so does any value overlapping it. `secret run` keeps the program and everything it starts together, in a Job Object on Windows and a process group elsewhere: Ctrl+C reaches the program, `SIGINT`, `SIGTERM`, `SIGHUP`, and `SIGQUIT` sent to Igris are passed to the whole group, and nothing it started outlives it with the values. Igris is no sandbox: a program running as you can still read your credential store.

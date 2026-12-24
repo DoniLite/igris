@@ -282,14 +282,34 @@ fn page_links(text: &str) -> Vec<String> {
     let mut links = Vec::new();
     let mut fenced = false;
     for line in text.lines() {
-        if line.trim_start().starts_with("```") {
+        let trimmed = line.trim_start();
+        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
             fenced = !fenced;
             continue;
         }
         if fenced {
             continue;
         }
-        let mut rest = line;
+        // Inline code spans hold examples, not links.
+        let line: String = line
+            .split('`')
+            .enumerate()
+            .filter(|(i, _)| i % 2 == 0)
+            .map(|(_, part)| part)
+            .collect();
+        // A reference definition: `[label]: target`.
+        if let Some(definition) = line.trim_start().strip_prefix('[')
+            && let Some((_, target)) = definition.split_once("]:")
+            && let Some(target) = target.split_whitespace().next()
+        {
+            let target = target.trim_matches(|c| c == '<' || c == '>');
+            if !target.starts_with('#') && !target.contains("://") && !target.starts_with("mailto:")
+            {
+                links.push(target.to_owned());
+            }
+            continue;
+        }
+        let mut rest = line.as_str();
         while let Some(start) = rest.find("](") {
             rest = &rest[start + 2..];
             let end = rest.find(')').unwrap_or(rest.len());
@@ -318,8 +338,24 @@ fn linked_files(root: &Path, docs: &Path) -> Result<Vec<(String, String)>, Strin
         .into_iter()
         .map(|page| format!("docs/{page}"))
         .collect();
-    for folder in ["", "changes", ".igris", ".igris/documents"] {
-        let Ok(entries) = std::fs::read_dir(root.join(folder)) else {
+    let mut folders = vec![String::new(), "changes".to_owned(), ".igris".to_owned()];
+    let mut index = 0;
+    while index < folders.len() {
+        let folder = folders[index].clone();
+        index += 1;
+        // `.igris/` is read to any depth, without following links.
+        if folder.starts_with(".igris")
+            && let Ok(entries) = std::fs::read_dir(root.join(&folder))
+        {
+            for entry in entries.flatten() {
+                if entry.file_type().is_ok_and(|kind| kind.is_dir())
+                    && let Some(name) = entry.file_name().to_str()
+                {
+                    folders.push(format!("{folder}/{name}"));
+                }
+            }
+        }
+        let Ok(entries) = std::fs::read_dir(root.join(&folder)) else {
             continue;
         };
         let mut found: Vec<String> = entries
@@ -616,6 +652,25 @@ mod tests {
             "{problems:?}"
         );
         assert_eq!(problems.len(), 2, "{problems:?}");
+    }
+
+    #[test]
+    fn links_in_code_are_ignored_and_reference_links_are_checked() {
+        let text = "Empty [a]() link.\nInline `[x](nowhere.md)` code.\n~~~\n[y](nowhere.md)\n~~~\n[ref]: missing.md\n[ok]: https://example.com\n";
+        assert_eq!(page_links(text), vec!["missing.md".to_owned()]);
+    }
+
+    #[test]
+    fn nested_project_files_are_checked() {
+        let root = summary_root("nested");
+        root.write(".igris/kits/release/README.md", "See [gone](gone.md).\n");
+        let problems = run(false, &root.0).expect("run");
+        assert!(
+            problems
+                .iter()
+                .any(|p| p.contains(".igris/kits/release/README.md")),
+            "{problems:?}"
+        );
     }
 
     #[test]

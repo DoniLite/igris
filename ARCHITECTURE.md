@@ -27,7 +27,7 @@ Folders and code use short names; published packages carry the `igris-` prefix b
 
 The CLI and protocol crates call operations in the core. The core owns capability behavior and invariants; entry points translate user or protocol input and format results. Do not put workspace access policy or business rules in a protocol adapter.
 
-The current CLI process hosts MCP over stdio when invoked with `igris mcp serve`. `crates/daemon` is the long-running user process: `igris daemon run` from the same executable, serving the loopback HTTP API documented in [docs/api.md](docs/reference/api.md). MCP and hooks do not depend on it. Keep setup, installation, harness integration, project repositories, and machine data as separate parts of the product system; none belongs inside the daemon package by default.
+The current CLI process hosts MCP over stdio when invoked with `igris mcp serve`. `crates/daemon` is the long-running user process: `igris daemon run` from the same executable, serving the loopback HTTP API documented in [docs/reference/api.md](docs/reference/api.md). MCP and hooks do not depend on it. Keep setup, installation, harness integration, project repositories, and machine data as separate parts of the product system; none belongs inside the daemon package by default.
 
 ## Where changes belong
 
@@ -61,9 +61,9 @@ The current CLI process hosts MCP over stdio when invoked with `igris mcp serve`
 | Change managing a node from another | `crates/core/src/domain/peer.rs` (`Capability::Admin`, `administers`), `crates/daemon/src/peer/admin.rs`, `api/admin.rs`, `crates/cli/src/node.rs` (`--on`) | `admin` is a node grant only a person gives; it covers named organizations or all; it never grants admin, pairs, rotates, confirms protected cancels, or reveals secret values; every change is audited on both nodes. |
 | Change workspace access for peers | `crates/core/src/application/workspace.rs`, `adapters/workspace_fs.rs` | Paths stay in the project; never follow links; secret-like files and policy-denied paths never come back; keep search streaming and every answer bounded, with no whole-file size cutoff. Serve peers only: local agents keep their native tools. |
 | Change Git facts | `crates/core/src/adapters/git.rs` | Read only and best effort: outside a repository, return nothing. |
-| Add installation or update behavior | `install/` and `docs/distribution.md` | Keep installed binaries and machine data separate. |
+| Add installation or update behavior | `install/` and `docs/guides/updating-and-evolving.md` | Keep installed binaries and machine data separate. |
 | Add or change a harness | `harnesses/<name>/`, listed in `crates/cli/src/harnesses.rs` | Export a `HARNESS` descriptor: its configuration directory, a `setup` (files, registrations, manual steps, notes) and, when it has a project file, an `Adapter` (file, render, gaps), and an `executor` describing its headless run; reuse `crates/harness` for ownership and writes (`setup/`: JSON lists in `mod.rs`, `toml_keys`, `whole` files, CLI `registration`s). Report what the harness cannot enforce. |
-| Evolve Igris locally | `docs/evolution.md` | Keep shared changes as patches against public upstream; build candidates before activation. |
+| Evolve Igris locally | `docs/guides/updating-and-evolving.md` | Keep shared changes as patches against public upstream; build candidates before activation. |
 
 ## Session record contract
 
