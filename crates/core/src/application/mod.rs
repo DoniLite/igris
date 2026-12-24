@@ -2,6 +2,7 @@ pub mod assets;
 pub mod context;
 pub mod ideas;
 pub mod imports;
+pub mod kits;
 pub mod memory;
 pub mod model_profile;
 pub mod node;

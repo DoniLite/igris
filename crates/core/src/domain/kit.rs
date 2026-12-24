@@ -1,0 +1,552 @@
+//! Kits (spec 0009, slice K1): typed `kit.toml` manifest and validation.
+//! A kit bundles scripts and their declared runtime, functions, and uses.
+
+use crate::domain::peer::is_plain_name;
+use crate::domain::space::{SCHEMA, reserved_env, valid_env_name};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, HashSet};
+use std::path::{Component, Path};
+
+/// Default per-function execution time limit in seconds.
+pub const DEFAULT_TIME_LIMIT: u64 = 300;
+
+/// Maximum per-function execution time limit in seconds (24 hours).
+pub const MAX_TIME_LIMIT: u64 = 86_400;
+
+/// A validated `kit.toml` manifest.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Manifest {
+    #[serde(rename = "type")]
+    pub file_type: String,
+    pub schema: u32,
+    pub name: String,
+    pub version: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub organizations: Vec<String>,
+    pub runtime: Runtime,
+    #[serde(default)]
+    pub functions: Vec<Function>,
+    #[serde(default)]
+    pub uses: Uses,
+}
+
+/// Which runtime executes a kit's functions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RuntimeKind {
+    Mise,
+    Docker,
+    None,
+}
+
+impl RuntimeKind {
+    pub fn name(self) -> &'static str {
+        match self {
+            RuntimeKind::Mise => "mise",
+            RuntimeKind::Docker => "docker",
+            RuntimeKind::None => "none",
+        }
+    }
+
+    pub fn parse(text: &str) -> Result<RuntimeKind, String> {
+        match text {
+            "mise" => Ok(RuntimeKind::Mise),
+            "docker" => Ok(RuntimeKind::Docker),
+            "none" => Ok(RuntimeKind::None),
+            _ => Err(format!(
+                "unknown runtime kind `{text}`; use mise, docker, or none"
+            )),
+        }
+    }
+}
+
+/// Runtime declaration for a kit.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Runtime {
+    pub kind: RuntimeKind,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub tools: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub setup: Vec<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub build: Option<String>,
+}
+
+/// How function parameters are passed to the script.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum InputMode {
+    #[default]
+    Json,
+    Args,
+}
+
+/// One callable function exposed by a kit.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Function {
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    pub run: Vec<String>,
+    #[serde(default)]
+    pub input: InputMode,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parameters: Option<serde_json::Value>,
+    #[serde(default = "default_time_limit")]
+    pub time_limit: u64,
+}
+
+fn default_time_limit() -> u64 {
+    DEFAULT_TIME_LIMIT
+}
+
+/// Dependencies a kit declares.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Uses {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub kits: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub igris: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub env: Vec<String>,
+}
+
+/// Parses and validates a `kit.toml` document, reporting every problem found.
+/// The caller checks that `manifest.name` matches the kit folder name.
+pub fn validate(text: &str) -> Result<Manifest, Vec<String>> {
+    let manifest: Manifest = match toml::from_str(text) {
+        Ok(value) => value,
+        Err(error) => return Err(vec![format!("invalid kit manifest: {}", error.message())]),
+    };
+    let mut problems = Vec::new();
+    if manifest.file_type != "kit" {
+        problems.push("`type` must be \"kit\"".to_owned());
+    }
+    if manifest.schema != SCHEMA {
+        problems.push(format!("`schema` must be {SCHEMA}"));
+    }
+    if !is_plain_name(&manifest.name) {
+        problems.push("kit name must be a plain name".to_owned());
+    }
+    if !manifest.version.split('.').count().eq(&3)
+        || manifest.version.split('.').any(|part| {
+            part.is_empty()
+                || !part.bytes().all(|b| b.is_ascii_digit())
+                || (part.len() > 1 && part.starts_with('0'))
+        })
+    {
+        problems.push("version must be MAJOR.MINOR.PATCH".to_owned());
+    }
+    if manifest.functions.is_empty() {
+        problems.push("at least one function is required".to_owned());
+    }
+    if manifest
+        .organizations
+        .iter()
+        .any(|v| v != "*" && !is_plain_name(v))
+    {
+        problems.push("organizations must be `*` or plain ids".to_owned());
+    }
+    match manifest.runtime.kind {
+        RuntimeKind::Mise => {
+            if manifest.runtime.image.is_some() || manifest.runtime.build.is_some() {
+                problems.push("image and build are docker-only".to_owned());
+            }
+        }
+        RuntimeKind::None => {
+            if !manifest.runtime.tools.is_empty()
+                || !manifest.runtime.setup.is_empty()
+                || manifest.runtime.image.is_some()
+                || manifest.runtime.build.is_some()
+            {
+                problems.push(
+                    "tools, setup, image, and build are not valid for runtime none".to_owned(),
+                );
+            }
+        }
+        RuntimeKind::Docker => {
+            if !manifest.runtime.tools.is_empty() || !manifest.runtime.setup.is_empty() {
+                problems.push("tools and setup are mise-only".to_owned());
+            }
+            let pinned = manifest.runtime.image.as_deref().is_some_and(|image| {
+                image.rsplit_once("@sha256:").is_some_and(|(repo, hash)| {
+                    !repo.is_empty()
+                        && hash.len() == 64
+                        && hash.bytes().all(|b| b.is_ascii_hexdigit())
+                })
+            });
+            let build_ok = manifest
+                .runtime
+                .build
+                .as_deref()
+                .is_some_and(safe_relative_path);
+            if usize::from(pinned) + usize::from(build_ok) != 1 {
+                problems.push(
+                    "docker requires exactly one valid sha256-pinned image or relative build path"
+                        .to_owned(),
+                );
+            }
+        }
+    }
+    if manifest.runtime.setup.iter().any(Vec::is_empty) {
+        problems.push("each setup entry must be a non-empty argv list".to_owned());
+    }
+    let mut names = HashSet::new();
+    for function in &manifest.functions {
+        if !is_plain_name(&function.name) {
+            problems.push(format!("function name `{}` must be plain", function.name));
+        }
+        if !names.insert(&function.name) {
+            problems.push(format!("duplicate function name `{}`", function.name));
+        }
+        if function.run.is_empty() {
+            problems.push(format!(
+                "function `{}` run must be a non-empty argv list",
+                function.name
+            ));
+        }
+        if !(1..=MAX_TIME_LIMIT).contains(&function.time_limit) {
+            problems.push(format!(
+                "function `{}` time_limit must be between 1 and {MAX_TIME_LIMIT}",
+                function.name
+            ));
+        }
+        if let Some(parameters) = &function.parameters
+            && parameters.get("type").and_then(serde_json::Value::as_str) != Some("object")
+        {
+            problems.push(format!(
+                "function `{}` parameters must be a JSON-schema object with type object",
+                function.name
+            ));
+        }
+    }
+    for kit in &manifest.uses.kits {
+        if !is_plain_name(kit) {
+            problems.push(format!("uses.kits entry `{kit}` must be plain"));
+        }
+    }
+    for env in &manifest.uses.env {
+        if !valid_env_name(env) || reserved_env(env) {
+            problems.push(format!("uses.env entry `{env}` is invalid or reserved"));
+        }
+    }
+    if problems.is_empty() {
+        Ok(manifest)
+    } else {
+        Err(problems)
+    }
+}
+
+fn safe_relative_path(value: &str) -> bool {
+    let path = Path::new(value);
+    !value.is_empty()
+        && !path.is_absolute()
+        && path.components().all(|c| matches!(c, Component::Normal(_)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const VALID_MISE: &str = r#"
+type = "kit"
+schema = 1
+name = "pdf-extract"
+version = "0.2.0"
+description = "Extract text and tables from PDF files."
+organizations = ["*"]
+
+[runtime]
+kind = "mise"
+tools = { python = "3.12", uv = "0.5" }
+setup = [["uv", "sync", "--frozen"]]
+
+[[functions]]
+name = "extract"
+description = "Text of a PDF file, page by page."
+run = ["uv", "run", "extract.py"]
+input = "json"
+parameters = { type = "object", required = ["path"], properties = { path = { type = "string" }, pages = { type = "string" } } }
+time_limit = 300
+
+[uses]
+kits = ["ocr"]
+igris = ["context", "memory.search"]
+env = ["OCR_LANG"]
+"#;
+
+    #[test]
+    fn valid_mise_kit_parses() {
+        let manifest = validate(VALID_MISE).expect("valid mise kit");
+        assert_eq!(manifest.name, "pdf-extract");
+        assert_eq!(manifest.version, "0.2.0");
+        assert_eq!(manifest.runtime.kind, RuntimeKind::Mise);
+        assert_eq!(
+            manifest.runtime.tools.get("python").map(String::as_str),
+            Some("3.12")
+        );
+        assert_eq!(manifest.functions.len(), 1);
+        assert_eq!(manifest.functions[0].name, "extract");
+        assert_eq!(manifest.functions[0].input, InputMode::Json);
+        assert_eq!(manifest.functions[0].time_limit, 300);
+        assert_eq!(manifest.uses.kits, ["ocr"]);
+        assert_eq!(manifest.uses.igris, ["context", "memory.search"]);
+        assert_eq!(manifest.uses.env, ["OCR_LANG"]);
+    }
+
+    #[test]
+    fn valid_docker_image_and_build_kits_parse() {
+        let hex = "a".repeat(64);
+        let with_image = format!(
+            r#"
+type = "kit"
+schema = 1
+name = "img-kit"
+version = "1.0.0"
+description = "Docker image kit."
+organizations = ["acme", "gurren"]
+
+[runtime]
+kind = "docker"
+image = "ghcr.io/example/tool@sha256:{hex}"
+
+[[functions]]
+name = "run"
+description = "Runs the tool."
+run = ["tool", "--json"]
+input = "args"
+"#
+        );
+        let m = validate(&with_image).expect("valid docker image kit");
+        assert_eq!(m.runtime.kind, RuntimeKind::Docker);
+        assert_eq!(m.functions[0].input, InputMode::Args);
+        assert_eq!(m.functions[0].time_limit, DEFAULT_TIME_LIMIT);
+
+        let with_build = r#"
+type = "kit"
+schema = 1
+name = "build-kit"
+version = "0.0.1"
+description = "Docker build kit."
+
+[runtime]
+kind = "docker"
+build = "docker/Dockerfile"
+
+[[functions]]
+name = "run"
+run = ["app"]
+"#;
+        let m = validate(with_build).expect("valid docker build kit");
+        assert_eq!(m.runtime.build.as_deref(), Some("docker/Dockerfile"));
+    }
+
+    #[test]
+    fn valid_none_kit_parses() {
+        let text = r#"
+type = "kit"
+schema = 1
+name = "hello"
+version = "1.2.3"
+description = "Says hello."
+
+[runtime]
+kind = "none"
+
+[[functions]]
+name = "greet"
+run = ["sh", "main.sh"]
+"#;
+        let m = validate(text).expect("valid none kit");
+        assert_eq!(m.runtime.kind, RuntimeKind::None);
+        assert!(m.uses.kits.is_empty());
+        assert!(m.uses.env.is_empty());
+    }
+
+    #[test]
+    fn reports_every_validation_problem() {
+        let bad = r#"
+type = "other"
+schema = 2
+name = "../bad"
+version = "1.2"
+organizations = ["*", "bad/org"]
+
+[runtime]
+kind = "none"
+tools = { python = "3.12" }
+setup = [[]]
+image = "alpine:latest"
+build = "../Dockerfile"
+
+[[functions]]
+name = "bad/name"
+run = []
+parameters = { type = "array" }
+time_limit = 0
+
+[[functions]]
+name = "dup"
+run = ["ok"]
+time_limit = 90000
+
+[[functions]]
+name = "dup"
+run = ["ok"]
+
+[uses]
+kits = ["../evil"]
+env = ["IGRIS_TOKEN", "PATH", "1BAD"]
+"#;
+        let problems = validate(bad).expect_err("should fail");
+        let joined = problems.join("\n");
+        for expected in [
+            "type",
+            "schema",
+            "name",
+            "version",
+            "organizations",
+            "tools",
+            "setup",
+            "image",
+            "build",
+            "run",
+            "parameters",
+            "time_limit",
+            "duplicate",
+            "kits",
+            "IGRIS_TOKEN",
+            "PATH",
+            "1BAD",
+        ] {
+            assert!(
+                joined.contains(expected),
+                "missing `{expected}` in problems:\n{joined}"
+            );
+        }
+    }
+
+    #[test]
+    fn docker_runtime_rules_are_enforced() {
+        let hex = "0f".repeat(32);
+        let neither = r#"
+type = "kit"
+schema = 1
+name = "dk"
+version = "1.0.0"
+[runtime]
+kind = "docker"
+[[functions]]
+name = "f"
+run = ["x"]
+"#;
+        assert!(validate(neither).is_err());
+
+        let both = format!(
+            r#"
+type = "kit"
+schema = 1
+name = "dk"
+version = "1.0.0"
+[runtime]
+kind = "docker"
+image = "repo/app@sha256:{hex}"
+build = "Dockerfile"
+[[functions]]
+name = "f"
+run = ["x"]
+"#
+        );
+        assert!(validate(&both).is_err());
+
+        for bad_image in [
+            "repo/app:latest",
+            "repo/app@sha256:short",
+            "@sha256:0000000000000000000000000000000000000000000000000000000000000000",
+        ] {
+            let text = format!(
+                r#"
+type = "kit"
+schema = 1
+name = "dk"
+version = "1.0.0"
+[runtime]
+kind = "docker"
+image = "{bad_image}"
+[[functions]]
+name = "f"
+run = ["x"]
+"#
+            );
+            assert!(validate(&text).is_err(), "{bad_image} accepted");
+        }
+
+        for bad_build in [
+            "/etc/Dockerfile",
+            "../Dockerfile",
+            "sub/../Dockerfile",
+            "C:/Dockerfile",
+            "",
+        ] {
+            let text = format!(
+                r#"
+type = "kit"
+schema = 1
+name = "dk"
+version = "1.0.0"
+[runtime]
+kind = "docker"
+build = "{bad_build}"
+[[functions]]
+name = "f"
+run = ["x"]
+"#
+            );
+            assert!(validate(&text).is_err(), "{bad_build} accepted");
+        }
+    }
+
+    #[test]
+    fn requires_at_least_one_function_and_rejects_unknown_fields() {
+        let no_fn = r#"
+type = "kit"
+schema = 1
+name = "empty"
+version = "0.1.0"
+[runtime]
+kind = "none"
+"#;
+        let problems = validate(no_fn).expect_err("no functions");
+        assert!(
+            problems.iter().any(|p| p.contains("function")),
+            "{problems:?}"
+        );
+
+        let unknown = format!("{VALID_MISE}\nextra = true\n");
+        assert!(validate(&unknown).is_err());
+    }
+
+    #[test]
+    fn version_rejects_non_semver_triples() {
+        for bad in [
+            "1",
+            "1.2",
+            "1.2.3.4",
+            "1.2.x",
+            "v1.2.3",
+            "01.2.3",
+            "1.2.3-beta",
+        ] {
+            let text = VALID_MISE.replace("0.2.0", bad);
+            assert!(validate(&text).is_err(), "version {bad} accepted");
+        }
+    }
+}

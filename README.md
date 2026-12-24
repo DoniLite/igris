@@ -136,6 +136,18 @@ igris space fetch <path>                    # bring a document that stayed on th
 
 The workspace is a Git repository; Igris uses the remote's own authentication and stores no credential. Another machine joins with a partial clone: it holds your settings and rules, lists every document through the catalog, and downloads a document only when you or an agent asks for it (the context package lists it with the command). `igris space sync` leaves out files that are invalid, look like secrets, or are larger than 1 MB, and says why. When a file changed on both machines, your version stays and the remote's sits beside it as `<name>.from-remote.<ext>`; nothing is overwritten. Without the remote, the work is committed locally and goes out at the next sync. The daemon takes the remote's new commits every 15 minutes when nothing changed locally.
 
+## Kits
+
+A kit is a script and everything it needs, described by its author in a `kit.toml`: shell, PowerShell, Python, Rust, TypeScript, or any program, with its runtime (`mise` tools, a pinned Docker image, or what the machine has), its functions and their parameters, and what it uses. Kits live in the workspace (`kits/<name>/`) and follow you to every machine; a project's own kits live in its `.igris/kits/` and are offered only inside that project.
+
+```powershell
+igris kit new pdf-extract            # a starter kit with a Python script, using mise
+igris kit list                       # the workspace's kits, and the project's here
+igris kit show pdf-extract           # its functions, problems, and digest
+```
+
+The manifest format is in [docs/formats/kits.md](docs/formats/kits.md). Running, publishing, and revoking kits come with the next slices of spec 0009.
+
 ## Secrets
 
 Give Igris the secrets your work needs, such as each organization's Coolify token, on each machine yourself. Igris keeps the value in the system's credential store (Windows Credential Manager, the macOS login Keychain, the Secret Service on Linux). On a machine without one, such as a server with no desktop session, it keeps the value in a file of its own state readable only by you, and says so. The workspace keeps only a description, next to the organization or context it concerns, so your other machines know which secrets exist:

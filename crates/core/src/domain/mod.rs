@@ -1,4 +1,5 @@
 pub mod context;
+pub mod kit;
 pub mod model_profile;
 pub mod path;
 pub mod peer;

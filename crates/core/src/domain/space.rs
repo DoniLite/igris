@@ -468,6 +468,9 @@ fn check_fields(
             .ok_or_else(|| format!("a {} file needs `{key}`", file_type.name()))
     };
     match file_type {
+        FileType::Kit => crate::domain::kit::validate(text)
+            .map(|_| ())
+            .map_err(|problems| problems.join("; ")),
         FileType::Workspace => {
             required("owner")?;
             match text_of("kind") {
@@ -584,7 +587,7 @@ pub fn reserved_env(name: &str) -> bool {
         )
 }
 
-fn valid_env_name(name: &str) -> bool {
+pub(crate) fn valid_env_name(name: &str) -> bool {
     let mut chars = name.chars();
     let Some(first) = chars.next() else {
         return false;
@@ -732,6 +735,12 @@ mod tests {
         assert!(open.message.contains("not closed"), "{open:?}");
         let id = problem("c.toml", "type = \"context\"\nschema = 1\nid = \"../x\"\n");
         assert!(id.message.contains("plain"), "{id:?}");
+        let kit = problem(
+            "kits/k/kit.toml",
+            "type = \"kit\"\nschema = 1\nname = \"k\"\nversion = \"1\"\n[runtime]\nkind = \"none\"\n",
+        );
+        assert!(kit.message.contains("MAJOR.MINOR.PATCH"), "{kit:?}");
+        assert!(kit.message.contains("function"), "{kit:?}");
     }
 
     #[test]

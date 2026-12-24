@@ -51,6 +51,10 @@ First release. Igris observes coding harnesses, adds per-context restrictions th
 - Background jobs with a bounded log and cooperative cancellation.
 - `igris setup` makes the daemon start at logon without elevation (Windows Run value, systemd user unit, LaunchAgent); `igris update` stops and restarts a running daemon; `igris doctor` reports whether the daemon runs the CLI's version.
 
+### Kits
+
+- Kit manifests (spec 0009 K1): `kits/<name>/kit.toml` in the workspace, or `.igris/kits/<name>/kit.toml` in a project, describes a kit's runtime (`mise`, `docker`, or `none`), its functions (argv run without a shell, JSON parameters, time limit), and what it uses; every problem is reported, and `igris space check` reports an invalid manifest as a problem of that file. `igris kit new NAME [--runtime]` writes a starter, `igris kit list` lists the workspace's kits and, inside a registered project, the project's, invalid ones with their problems, and `igris kit show NAME` adds the kit's digest (SHA-256 of its files' paths and contents; `.git` left out, links refused). Kits are read from those two folders only, never through links. Running kits comes with K2.
+
 ### Nodes and peers
 
 - Session grants (spec 0010 G1): `igris node grant PEER ... --session ID` limits a grant to one task or observed session of the peer, kept apart from the node's grant for the same organization, for 12 hours unless `--expires` says otherwise. Relayed requests name the session they come from (the MCP server's launched task or harness session, passed by the daemon in a header the peer accepts only as a task id); the peer applies session grants only to that session's requests. When a launched task or an observed session ends, the daemon tells every peer (`POST /peer/v1/ended`), which removes the grants it gave that session; `igris node revoke PEER --session ID` does the same by hand.
