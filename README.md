@@ -6,7 +6,7 @@
 
 Igris is a local control plane for AI coding harnesses. It gives Claude Code, Codex, OpenCode, Hermes Agent, and Antigravity CLI one shared place for your project context, your rules, and the work they hand to each other, on one machine or across several. Each harness keeps its model, its tools, and its own permissions.
 
-> **Status: v0.1.0, the first release.** Releases in 0.x keep your files, the MCP tools, and the documented commands working; a change that breaks one comes with a migration and a deprecation period. [Releases and compatibility](docs/releases.md) says exactly what is promised.
+> **Status: 0.x, released.** The tag badge above shows the latest version, and the [changelog](CHANGELOG.md) what each one changed. Releases in 0.x keep your files, the MCP tools, and the documented commands working; a change that breaks one comes with a migration and a deprecation period. [Releases and compatibility](docs/releases.md) says exactly what is promised.
 
 ## What it does
 
