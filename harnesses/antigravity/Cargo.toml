@@ -12,5 +12,5 @@ harness = { package = "igris-harness", path = "../../crates/harness" }
 serde_json = "1"
 
 [dev-dependencies]
-toml = "0.9"
+toml = "1.2"
 regex = "1"
