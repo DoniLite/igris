@@ -54,7 +54,7 @@ pub(super) fn activate(args: &[String]) -> Result<(), String> {
         );
         return Ok(());
     }
-    confirm_and_apply(args, &checked, "terminal")
+    confirm_and_apply(args, &checked, "terminal", None)
 }
 
 /// Records an activation request for a person to confirm.
@@ -101,14 +101,16 @@ pub(super) fn confirm(args: &[String]) -> Result<(), String> {
                 candidate.display()
             )
         })?;
-    pending::remove(&places.registry, id);
-    confirm_and_apply(args, &checked, "terminal")
+    confirm_and_apply(args, &checked, "terminal", Some((&places.registry, id)))
 }
 
+/// Asks the person, then applies; a pending request is used up once the
+/// person has answered, whatever the answer.
 fn confirm_and_apply(
     args: &[String],
     checked: &evolution::Checked,
     confirmed: &str,
+    request: Option<(&Path, &str)>,
 ) -> Result<(), String> {
     let target = update::target(args)?;
     println!(
@@ -136,6 +138,9 @@ fn confirm_and_apply(
         .lock()
         .read_line(&mut answer)
         .map_err(|error| error.to_string())?;
+    if let Some((registry, id)) = request {
+        pending::remove(registry, id);
+    }
     if answer.trim() != "activate" {
         return Err("not activated".to_owned());
     }
@@ -282,6 +287,98 @@ mod tests {
         let refused = confirm(&args).expect_err("no terminal");
         assert!(refused.contains("in a terminal"), "{refused}");
         assert!(pending::load(&registry, &id).is_ok(), "still waiting");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The activation itself with real executables and a running daemon:
+    /// `IGRIS_E2E_CURRENT` (the installed build) and `IGRIS_E2E_CANDIDATE`
+    /// (a checked build). Run by hand: `cargo test -p igris-cli
+    /// activation_with_real_builds -- --ignored`.
+    #[test]
+    #[ignore]
+    fn activation_with_real_builds_goes_back_by_itself_when_its_checks_fail() {
+        let current = PathBuf::from(std::env::var("IGRIS_E2E_CURRENT").expect("IGRIS_E2E_CURRENT"));
+        let built =
+            PathBuf::from(std::env::var("IGRIS_E2E_CANDIDATE").expect("IGRIS_E2E_CANDIDATE"));
+        let dir = std::env::temp_dir().join(format!("igris-activation-e2e-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("bin")).expect("dir");
+        let target = dir
+            .join("bin")
+            .join(if cfg!(windows) { "igris.exe" } else { "igris" });
+        std::fs::copy(&current, &target).expect("install");
+        let registry = dir.join("registry.toml");
+        std::fs::write(
+            &registry,
+            format!(
+                "{}\n[daemon]\nport = 47972\n",
+                igris::application::registry::init_template()
+            ),
+        )
+        .expect("registry");
+        let args = vec![
+            "--path".to_owned(),
+            registry.display().to_string(),
+            "--exe".to_owned(),
+            target.display().to_string(),
+        ];
+        let places = locations(&args).expect("places");
+        let paths = Paths::for_registry(&registry).expect("paths");
+        daemon::start(&target, &paths, &places).expect("daemon");
+        let installed = std::fs::read(&target).expect("installed");
+
+        // A build that does not report the version is refused and undone.
+        let broken = dir.join("broken.exe");
+        std::fs::write(&broken, b"not igris").expect("broken");
+        let refused = apply(
+            &args,
+            &target,
+            &evolution::Checked {
+                digest: evolution::file_digest(&broken).expect("digest"),
+                binary: broken,
+                version: "0.1.0".to_owned(),
+                patch_set: "broken".to_owned(),
+            },
+            "test",
+        )
+        .expect_err("broken build");
+        assert!(refused.contains("rolled back"), "{refused}");
+        assert_eq!(std::fs::read(&target).expect("back"), installed);
+        assert!(
+            matches!(
+                lifecycle::status(&paths).expect("status"),
+                Status::Running(_)
+            ),
+            "the daemon runs again"
+        );
+        assert!(!install::path(&target).exists(), "nothing recorded");
+
+        // The checked build becomes active, the daemon comes back with it.
+        let checked = evolution::Checked {
+            digest: evolution::file_digest(&built).expect("digest"),
+            binary: built.clone(),
+            version: env!("CARGO_PKG_VERSION").to_owned(),
+            patch_set: "e2e".to_owned(),
+        };
+        apply(&args, &target, &checked, "test").expect("activated");
+        assert_eq!(
+            std::fs::read(&target).expect("active"),
+            std::fs::read(&built).expect("built")
+        );
+        assert_eq!(
+            std::fs::read(::update::previous_path(&target)).expect("kept"),
+            installed
+        );
+        let state = install::load(&install::path(&target)).expect("state");
+        assert_eq!(state.channel, Channel::Evolved);
+        assert_eq!(state.patch_set.as_deref(), Some("e2e"));
+        assert!(matches!(
+            lifecycle::status(&paths).expect("status"),
+            Status::Running(_)
+        ));
+        let log = std::fs::read_to_string(target.with_file_name("igris.install.log")).expect("log");
+        assert!(log.contains("\"activate\""), "{log}");
+        lifecycle::stop(&paths).expect("stop");
         let _ = std::fs::remove_dir_all(dir);
     }
 }
