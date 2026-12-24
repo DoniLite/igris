@@ -208,7 +208,7 @@ pub(super) fn target(args: &[String]) -> Result<std::path::PathBuf, String> {
 
 /// Records a change of executable in the install state and its log; the
 /// change happened, so a failure here is a warning, not an error.
-fn remember(
+pub(super) fn remember(
     target: &std::path::Path,
     file: &std::path::Path,
     install: &update::install::Install,

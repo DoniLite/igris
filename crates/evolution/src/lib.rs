@@ -359,6 +359,137 @@ pub fn build_candidate(candidate: &Path) -> Result<PathBuf, String> {
     Ok(binary_path(&root))
 }
 
+/// A candidate binary that passed the checks activation needs (spec 0015
+/// E2): a locked release build, the whole workspace test suite, and its
+/// `--version` naming the candidate's version.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Checked {
+    pub binary: PathBuf,
+    pub version: String,
+    /// SHA-256 of the binary when it passed: what is activated is what
+    /// was checked.
+    pub digest: String,
+    /// The candidate's commit: Igris's source plus the evolutions in it.
+    pub patch_set: String,
+}
+
+/// Builds and checks the candidate, then records the result in its
+/// `target/` folder (ignored by Git, so the worktree stays clean).
+pub fn check_candidate(candidate: &Path) -> Result<Checked, String> {
+    let binary = build_candidate(candidate)?;
+    let root = repository_root(candidate)?;
+    let manifest = root.join("Cargo.toml");
+    let tests = Command::new("cargo")
+        .arg("test")
+        .args(["--locked", "--workspace", "--manifest-path"])
+        .arg(&manifest)
+        .output()
+        .map_err(|error| format!("cannot start Cargo tests: {error}"))?;
+    if !tests.status.success() {
+        let detail = String::from_utf8_lossy(&tests.stdout);
+        let failed: Vec<&str> = detail
+            .lines()
+            .filter(|line| line.contains("FAILED") || line.contains("panicked"))
+            .take(20)
+            .collect();
+        return Err(format!(
+            "candidate tests failed:\n{}",
+            if failed.is_empty() {
+                String::from_utf8_lossy(&tests.stderr).trim().to_owned()
+            } else {
+                failed.join("\n")
+            }
+        ));
+    }
+    let text = fs::read_to_string(&manifest)
+        .map_err(|error| format!("cannot read {}: {error}", manifest.display()))?;
+    let version = workspace_version(&text)
+        .ok_or_else(|| format!("{} names no workspace version", manifest.display()))?;
+    let output = Command::new(&binary)
+        .arg("--version")
+        .output()
+        .map_err(|error| format!("cannot run {}: {error}", binary.display()))?;
+    let reported = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+    if !output.status.success() || reported != format!("igris {version}") {
+        return Err(format!(
+            "the candidate binary reports `{reported}`, not `igris {version}`"
+        ));
+    }
+    let checked = Checked {
+        digest: file_digest(&binary)?,
+        patch_set: git_text(&root, ["rev-parse", "--short=12", "HEAD"])?,
+        binary,
+        version,
+    };
+    record_checked(&root, &checked)?;
+    Ok(checked)
+}
+
+/// The workspace version of a root `Cargo.toml`.
+pub fn workspace_version(text: &str) -> Option<String> {
+    let value: toml::Value = toml::from_str(text).ok()?;
+    value
+        .get("workspace")?
+        .get("package")?
+        .get("version")?
+        .as_str()
+        .map(str::to_owned)
+}
+
+/// SHA-256 of a file, read in pieces.
+pub fn file_digest(path: &Path) -> Result<String, String> {
+    use sha2::{Digest, Sha256};
+    use std::io::Read;
+    let mut file =
+        fs::File::open(path).map_err(|error| format!("cannot read {}: {error}", path.display()))?;
+    let mut hasher = Sha256::new();
+    let mut buffer = vec![0; 64 * 1024];
+    loop {
+        let read = file
+            .read(&mut buffer)
+            .map_err(|error| format!("cannot read {}: {error}", path.display()))?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buffer[..read]);
+    }
+    let hex: String = hasher
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    Ok(format!("sha256:{hex}"))
+}
+
+fn checked_file(root: &Path) -> PathBuf {
+    root.join("target").join("igris-checked.json")
+}
+
+fn record_checked(root: &Path, checked: &Checked) -> Result<(), String> {
+    let file = checked_file(root);
+    let text = serde_json::to_string_pretty(checked).map_err(|error| error.to_string())?;
+    fs::write(&file, text).map_err(|error| format!("cannot write {}: {error}", file.display()))
+}
+
+fn read_checked(root: &Path) -> Result<Option<Checked>, String> {
+    let file = checked_file(root);
+    let Ok(text) = fs::read_to_string(&file) else {
+        return Ok(None);
+    };
+    let checked: Checked = serde_json::from_str(&text)
+        .map_err(|error| format!("{} is invalid: {error}", file.display()))?;
+    match file_digest(&checked.binary) {
+        Ok(digest) if digest == checked.digest => Ok(Some(checked)),
+        _ => Ok(None),
+    }
+}
+
+/// The candidate's checked binary, when it passed its checks and has not
+/// changed since.
+pub fn checked_candidate(candidate: &Path) -> Result<Option<Checked>, String> {
+    read_checked(&repository_root(candidate)?)
+}
+
 fn binary_path(root: &Path) -> PathBuf {
     let name = if cfg!(windows) { "igris.exe" } else { "igris" };
     root.join("target").join("release").join(name)
@@ -546,4 +677,41 @@ where
         });
     }
     Ok(output)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_version_a_candidate_must_report_comes_from_its_workspace() {
+        let text = "[workspace]\nmembers = []\n\n[workspace.package]\nversion = \"0.2.1\"\nedition = \"2024\"\n";
+        assert_eq!(workspace_version(text).as_deref(), Some("0.2.1"));
+        assert_eq!(workspace_version("[package]\nversion = \"9\"\n"), None);
+    }
+
+    #[test]
+    fn a_checked_binary_is_recognized_until_it_changes() {
+        let root =
+            std::env::temp_dir().join(format!("igris-evolution-checked-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let binary = root.join("target").join("release").join("igris");
+        fs::create_dir_all(binary.parent().expect("dir")).expect("dir");
+        fs::write(&binary, b"igris build").expect("binary");
+        let checked = Checked {
+            binary: binary.clone(),
+            version: "0.2.1".to_owned(),
+            digest: file_digest(&binary).expect("digest"),
+            patch_set: "abc1234".to_owned(),
+        };
+        record_checked(&root, &checked).expect("record");
+        assert_eq!(read_checked(&root).expect("read"), Some(checked));
+        fs::write(&binary, b"igris build, changed after its checks").expect("change");
+        assert_eq!(
+            read_checked(&root).expect("read"),
+            None,
+            "a changed binary is not the checked one"
+        );
+        let _ = fs::remove_dir_all(root);
+    }
 }
