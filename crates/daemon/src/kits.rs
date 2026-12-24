@@ -557,14 +557,16 @@ mod tests {
         Scratch(dir)
     }
 
-    /// A `none` kit whose function runs a small script: PowerShell on
-    /// Windows, sh elsewhere.
+    /// A `none` kit whose function runs a small script: a cmd batch file on
+    /// Windows (PowerShell starts too slowly on CI runners for these time
+    /// limits), sh elsewhere.
     fn kit(dir: &Path, windows: &str, unix: &str, time_limit: u64) -> Manifest {
+        let windows = format!("@echo off\r\n{}\r\n", windows.replace('\n', "\r\n"));
         let (run, file, text) = if cfg!(windows) {
             (
-                r#"["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "{kit}/main.ps1"]"#,
-                "main.ps1",
-                windows,
+                r#"["cmd", "/d", "/c", "{kit}\\main.cmd"]"#,
+                "main.cmd",
+                windows.as_str(),
             )
         } else {
             (r#"["sh", "{kit}/main.sh"]"#, "main.sh", unix)
@@ -604,7 +606,7 @@ mod tests {
         let scratch = scratch("env");
         let manifest = kit(
             &scratch.0.join("kit"),
-            "$in = [Console]::In.ReadToEnd()\nWrite-Output \"in=$in kit=$env:IGRIS_KIT declared=$env:KIT_TEST_DECLARED other=$env:KIT_TEST_OTHER\"",
+            "set /p in=\necho in=%in% kit=%IGRIS_KIT% declared=%KIT_TEST_DECLARED% other=%KIT_TEST_OTHER%",
             "read -r line\necho \"in=$line kit=$IGRIS_KIT declared=$KIT_TEST_DECLARED other=$KIT_TEST_OTHER\"",
             30,
         );
@@ -639,7 +641,7 @@ mod tests {
         let scratch = scratch("bounds");
         let manifest = kit(
             &scratch.0.join("kit"),
-            "Write-Output ('x' * 40000)\nStart-Sleep -Seconds 30",
+            "for /L %%i in (1,1,500) do @echo xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nping -n 30 127.0.0.1 >nul",
             "head -c 40000 /dev/zero | tr '\\0' x\nsleep 30",
             2,
         );
@@ -658,7 +660,7 @@ mod tests {
     #[test]
     fn an_environment_is_rebuilt_unless_its_marker_holds_the_whole_digest() {
         let scratch = scratch("marker");
-        let manifest = kit(&scratch.0.join("kit"), "Write-Output ok", "echo ok", 30);
+        let manifest = kit(&scratch.0.join("kit"), "echo ok", "echo ok", 30);
         call_kit(&scratch, &manifest, serde_json::json!({})).expect("first");
         let digest = igris::application::kits::digest(&scratch.0.join("kit")).expect("digest");
         let env = environment(&scratch.0.join("cache"), "k", &digest);
@@ -677,7 +679,7 @@ mod tests {
     #[test]
     fn clean_removes_environments_and_the_next_call_rebuilds() {
         let scratch = scratch("clean");
-        let manifest = kit(&scratch.0.join("kit"), "Write-Output ok", "echo ok", 30);
+        let manifest = kit(&scratch.0.join("kit"), "echo ok", "echo ok", 30);
         call_kit(&scratch, &manifest, serde_json::json!({})).expect("first");
         assert_eq!(
             clean(&scratch.0.join("cache"), Some("other")).expect("clean"),

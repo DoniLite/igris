@@ -103,11 +103,11 @@ mod tests {
         fs::create_dir_all(&dir).expect("kit");
         let run = if cfg!(windows) {
             fs::write(
-                dir.join("main.ps1"),
-                "$i = [Console]::In.ReadToEnd(); \"hello $i\"",
+                dir.join("main.cmd"),
+                "@echo off\r\nset /p i=\r\necho hello %i%\r\n",
             )
             .expect("script");
-            r#"["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "{kit}/main.ps1"]"#
+            r#"["cmd", "/d", "/c", "{kit}\\main.cmd"]"#
         } else {
             fs::write(dir.join("main.sh"), "printf 'hello '; cat").expect("script");
             r#"["sh", "{kit}/main.sh"]"#
