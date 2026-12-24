@@ -7,9 +7,12 @@ Igris is an early-stage personal open-source project. Small, focused changes are
 Install stable Rust, clone the repository, then run:
 
 ```sh
-cargo fmt --check
-cargo check
+cargo fmt --all --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
 ```
+
+CI runs the same checks on Windows, Linux, and macOS. Test against disposable folders and configuration homes, never your own harness configuration.
 
 For a release build, run `cargo build --release`.
 
