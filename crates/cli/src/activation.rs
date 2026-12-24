@@ -189,14 +189,15 @@ pub(super) fn apply(
         Some(&checked.patch_set),
     );
     let before = doctor_problems(target, &places.registry)?;
-    let daemon_was_running = matches!(lifecycle::status(&paths)?, Status::Running(_));
-    if daemon_was_running {
-        lifecycle::stop(&paths)?;
-    }
-    // Recorded first: a run cut short leaves an install marked evolved,
-    // which `igris update` leaves alone, never an evolved executable it
-    // would download over.
+    // Recorded first, before the daemon stops: a run cut short leaves an
+    // install marked evolved, which `igris update` leaves alone, never an
+    // evolved executable it would download over.
     install::save(&install_file, &next)?;
+    let daemon_was_running = matches!(lifecycle::status(&paths)?, Status::Running(_));
+    if daemon_was_running && let Err(error) = lifecycle::stop(&paths) {
+        let _ = install::save(&install_file, &state);
+        return Err(error);
+    }
     let activated = ::update::activate(target, &bytes, || {
         let output = Command::new(target)
             .arg("--version")

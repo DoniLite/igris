@@ -930,6 +930,68 @@ mod tests {
     }
 
     #[test]
+    fn a_workspace_naming_a_set_outside_its_sets_folder_is_refused() {
+        let root =
+            std::env::temp_dir().join(format!("igris-evolution-hostile-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let file = root.join("igris/evolution/current.toml");
+        fs::create_dir_all(file.parent().expect("dir")).expect("dir");
+        for set in [
+            "../../../outside",
+            "abc",
+            "ABCDEF0123456789ABCDEF0123456789ABCDEF01",
+        ] {
+            fs::write(
+                &file,
+                format!("set = \"{set}\"\nbase = \"0000000\"\nupstream = \"u\"\nmachine = \"m\"\n"),
+            )
+            .expect("current");
+            let refused = read_current(&root).expect_err(set);
+            assert!(refused.contains("not a commit"), "{refused}");
+        }
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_set_folder_that_is_a_link_is_not_read() {
+        let root =
+            std::env::temp_dir().join(format!("igris-evolution-link-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let sets = root.join("igris/evolution/sets");
+        fs::create_dir_all(&sets).expect("sets");
+        fs::create_dir_all(root.join("outside")).expect("outside");
+        let set = "a".repeat(40);
+        std::os::unix::fs::symlink(root.join("outside"), sets.join(&set)).expect("link");
+        assert!(
+            managed::set_dir(&root, &set)
+                .expect_err("link")
+                .contains("link")
+        );
+        assert!(managed::set_dir(&root, &"b".repeat(40)).is_ok());
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn the_patch_screen_reads_added_lines_and_renames_whatever_they_look_like() {
+        let dir =
+            std::env::temp_dir().join(format!("igris-evolution-screen-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("dir");
+        let token = format!("ghp_{}", "a".repeat(36));
+        let cases = [
+            format!("diff --git a/doc.md b/doc.md\n--- a/doc.md\n+++ b/doc.md\n@@ -1 +1,2 @@\n x\n+++ b/{token}\n"),
+            "diff --git a/config b/.env\nsimilarity index 100%\nrename from config\nrename to .env\n".to_owned(),
+        ];
+        for (index, patch) in cases.iter().enumerate() {
+            let name = format!("000{index}.patch");
+            fs::write(dir.join(&name), patch).expect("patch");
+            assert!(managed::screen(&dir, &[name]).is_err(), "{patch}");
+        }
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn the_version_a_candidate_must_report_comes_from_its_workspace() {
         let text = "[workspace]\nmembers = []\n\n[workspace.package]\nversion = \"0.2.1\"\nedition = \"2024\"\n";
         assert_eq!(workspace_version(text).as_deref(), Some("0.2.1"));

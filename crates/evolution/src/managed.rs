@@ -92,24 +92,52 @@ fn current_file(workspace: &Path) -> PathBuf {
 }
 
 /// The set folder of `current` in `workspace`.
-pub fn set_dir(workspace: &Path, set: &str) -> PathBuf {
-    workspace
-        .join("igris")
-        .join("evolution")
-        .join("sets")
-        .join(set)
+pub fn set_dir(workspace: &Path, set: &str) -> Result<PathBuf, String> {
+    let mut path = workspace.to_path_buf();
+    // Read without following links: a link here would point outside the
+    // workspace.
+    for part in ["igris", "evolution", "sets", set] {
+        path.push(part);
+        if fs::symlink_metadata(&path).is_ok_and(|meta| meta.file_type().is_symlink()) {
+            return Err(format!(
+                "{} is a link; evolutions are read from plain folders",
+                path.display()
+            ));
+        }
+    }
+    Ok(path)
 }
 
 /// The workspace's current patch set, if it has one.
 pub fn read_current(workspace: &Path) -> Result<Option<Current>, String> {
     let file = current_file(workspace);
     match fs::read_to_string(&file) {
-        Ok(text) => toml::from_str(&text)
-            .map(Some)
-            .map_err(|error| format!("{} is invalid: {error}", file.display())),
+        Ok(text) => {
+            let current: Current = toml::from_str(&text)
+                .map_err(|error| format!("{} is invalid: {error}", file.display()))?;
+            // The set names a folder and the base a Git revision: only a
+            // full commit id, never a path or an option.
+            for (field, value) in [("set", &current.set), ("base", &current.base)] {
+                if !is_commit(value) {
+                    return Err(format!("{}: `{field}` is not a commit id", file.display()));
+                }
+            }
+            if current.upstream.starts_with('-') {
+                return Err(format!("{}: `upstream` is not a URL", file.display()));
+            }
+            Ok(Some(current))
+        }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(format!("cannot read {}: {error}", file.display())),
     }
+}
+
+/// A full Git commit id, SHA-1 or SHA-256, in lowercase.
+fn is_commit(value: &str) -> bool {
+    matches!(value.len(), 40 | 64)
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }
 
 /// Clones Igris's source into the cache, or fetches what is new.
@@ -235,7 +263,7 @@ pub fn start(
     save_state(managed, &state)?;
     let mut applied = 0;
     if let (Some(current), Some(workspace)) = (&current, workspace) {
-        let set = set_dir(workspace, &current.set);
+        let set = set_dir(workspace, &current.set)?;
         let series = load_series(&set)?;
         for patch in &series.patches {
             if let Err(error) = git_output(
@@ -316,24 +344,30 @@ pub fn save(managed: &Managed, workspace: &Path, machine: &str) -> Result<Saved,
 }
 
 /// Refuses patches that add secret-like text or touch secret-like files.
-fn screen(set: &Path, patches: &[String]) -> Result<(), String> {
+pub(crate) fn screen(set: &Path, patches: &[String]) -> Result<(), String> {
     for name in patches {
         let text = fs::read_to_string(set.join(name))
             .map_err(|error| format!("cannot read {name}: {error}"))?;
         for line in text.lines() {
-            if let Some(path) = line.strip_prefix("+++ b/") {
+            // Every added line is read as text, even one shaped like a
+            // header; paths come from new-file headers, renames and copies.
+            if let Some(added) = line.strip_prefix('+')
+                && igris::domain::session::looks_like_secret(added)
+            {
+                return Err(format!(
+                    "{name} adds text that looks like a secret; it is not saved"
+                ));
+            }
+            let path = ["+++ b/", "rename to ", "copy to "]
+                .iter()
+                .find_map(|prefix| line.strip_prefix(prefix));
+            if let Some(path) = path {
                 let file = path.rsplit('/').next().unwrap_or(path);
                 if igris::application::workspace::is_secret_like(file) {
                     return Err(format!(
                         "{name} changes {path}, a secret-like file; it is not saved"
                     ));
                 }
-            } else if let Some(added) = line.strip_prefix('+')
-                && igris::domain::session::looks_like_secret(added)
-            {
-                return Err(format!(
-                    "{name} adds text that looks like a secret; it is not saved"
-                ));
             }
         }
     }
@@ -363,7 +397,7 @@ pub fn prepare_current(managed: &Managed, workspace: &Path) -> Result<PathBuf, S
     let plan = plan_candidate(
         &clone,
         workspace,
-        &set_dir(workspace, &current.set),
+        &set_dir(workspace, &current.set)?,
         &current.base,
         &candidate,
     )?;
