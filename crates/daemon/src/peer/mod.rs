@@ -44,6 +44,9 @@ const BODY_LIMIT: usize = 256 * 1024;
 const RATE_LIMIT: u32 = 120;
 /// Longest a peer connection may stay open.
 const CONNECTION_LIMIT: Duration = Duration::from_secs(120);
+/// The most connections served at once, handshakes included: more are
+/// closed as soon as they are accepted.
+const OPEN_CONNECTIONS: usize = 128;
 
 /// What the peer API knows about a request: the node it serves and the
 /// peer that sent it.
@@ -397,6 +400,7 @@ pub(crate) async fn serve(
     shutdown: Arc<tokio::sync::Notify>,
 ) {
     let acceptor = tokio_rustls::TlsAcceptor::from(tls);
+    let slots = Arc::new(tokio::sync::Semaphore::new(OPEN_CONNECTIONS));
     loop {
         let accepted = tokio::select! {
             accepted = listener.accept() => accepted,
@@ -405,9 +409,14 @@ pub(crate) async fn serve(
         let Ok((tcp, _)) = accepted else {
             continue;
         };
+        // Dropping the stream closes it: stalled connections cannot pile up.
+        let Ok(slot) = slots.clone().try_acquire_owned() else {
+            continue;
+        };
         let acceptor = acceptor.clone();
         let app = app.clone();
         tokio::spawn(async move {
+            let _slot = slot;
             let Ok(Ok(stream)) =
                 tokio::time::timeout(Duration::from_secs(10), acceptor.accept(tcp)).await
             else {
@@ -515,6 +524,33 @@ mod tests {
             Vec::new(),
         );
         serve_state(&server.identity, &registry_path, state)
+    }
+
+    #[test]
+    fn connections_beyond_the_limit_are_closed_at_once() {
+        use std::io::Read;
+        let server = Node::new("crowd");
+        server.write_registry(&[]);
+        let (address, shutdown, handle) = serve_node(&server);
+        // Connections that never start a handshake hold every slot.
+        let held: Vec<std::net::TcpStream> = (0..OPEN_CONNECTIONS)
+            .map(|_| std::net::TcpStream::connect(&address).expect("connect"))
+            .collect();
+        std::thread::sleep(Duration::from_millis(300));
+        let mut extra = std::net::TcpStream::connect(&address).expect("connect");
+        extra
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .expect("timeout");
+        let mut byte = [0u8; 1];
+        let read = extra.read(&mut byte);
+        assert!(
+            matches!(read, Ok(0))
+                || matches!(&read, Err(error) if error.kind() != std::io::ErrorKind::WouldBlock && error.kind() != std::io::ErrorKind::TimedOut),
+            "the connection beyond the limit stayed open: {read:?}"
+        );
+        drop(held);
+        shutdown.notify_one();
+        handle.join().expect("server");
     }
 
     #[test]
