@@ -150,6 +150,7 @@ async fn create_task(
         return super::peers::forward(
             state,
             node.clone(),
+            params.get("session").cloned(),
             "POST",
             "/peer/v1/tasks".to_owned(),
             Some(body),
@@ -216,7 +217,15 @@ async fn list_tasks(
             "/peer/v1/tasks{}",
             relayed_query(&params, &["organization", "by"])
         );
-        return super::peers::forward(state, node.clone(), "GET", path, None).await;
+        return super::peers::forward(
+            state,
+            node.clone(),
+            params.get("session").cloned(),
+            "GET",
+            path,
+            None,
+        )
+        .await;
     }
     let tasks: Vec<Value> = state
         .tasks
@@ -240,7 +249,15 @@ async fn one_task(
             "/peer/v1/tasks/{id}{}",
             relayed_query(&params, &["organization", "by"])
         );
-        return super::peers::forward(state, node.clone(), "GET", path, None).await;
+        return super::peers::forward(
+            state,
+            node.clone(),
+            params.get("session").cloned(),
+            "GET",
+            path,
+            None,
+        )
+        .await;
     }
     state
         .tasks
@@ -262,7 +279,15 @@ async fn cancel_task(
             "/peer/v1/tasks/{id}{}",
             relayed_query(&params, &["organization", "by"])
         );
-        return super::peers::forward(state, node.clone(), "DELETE", path, None).await;
+        return super::peers::forward(
+            state,
+            node.clone(),
+            params.get("session").cloned(),
+            "DELETE",
+            path,
+            None,
+        )
+        .await;
     }
     state
         .tasks
@@ -314,7 +339,15 @@ async fn message_task(
             relayed_query(&params, &["organization", "by"])
         );
         let body = String::from_utf8_lossy(&body).into_owned();
-        return super::peers::forward(state, node.clone(), "POST", path, Some(body)).await;
+        return super::peers::forward(
+            state,
+            node.clone(),
+            params.get("session").cloned(),
+            "POST",
+            path,
+            Some(body),
+        )
+        .await;
     }
     let request: MessageBody = match serde_json::from_slice(&body) {
         Ok(request) => request,

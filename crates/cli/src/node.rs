@@ -12,6 +12,8 @@ use serde_json::{Value, json};
 use crate::{option_value, parse_path};
 
 const CODE_PREFIX: &str = "igris-pair:";
+/// How long a session grant lasts when the peer never reports the session's end.
+const SESSION_GRANT: &str = "12h";
 /// Options that take no value.
 const FLAGS: [&str; 2] = ["--replace", "--yes"];
 /// Audit lines `igris node audit` prints by default.
@@ -86,11 +88,14 @@ pub(crate) fn run(command: &str, args: &[String]) -> Result<(), String> {
                         Some(expires) => format!(" (until {expires})"),
                         None => String::new(),
                     };
-                    let scope = if grant.projects.is_empty() {
+                    let mut scope = if grant.projects.is_empty() {
                         String::new()
                     } else {
                         format!(" (projects {})", grant.projects.join(", "))
                     };
+                    if let Some(session) = &grant.session {
+                        scope.push_str(&format!(" (session {session} only)"));
+                    }
                     println!(
                         "  {}: {}{scope}{until}",
                         grant.organization,
@@ -102,7 +107,7 @@ pub(crate) fn run(command: &str, args: &[String]) -> Result<(), String> {
         }
         "grant" => {
             let peer = positional(args).ok_or(
-                "usage: igris node grant PEER --organization ORG --capability NAME[,NAME] | all [--project ID[,ID]] [--expires 7d]",
+                "usage: igris node grant PEER --organization ORG --capability NAME[,NAME] | all [--project ID[,ID]] [--session ID] [--expires 7d]",
             )?;
             let organization =
                 option_value(args, "--organization").ok_or("--organization is required")?;
@@ -113,7 +118,11 @@ pub(crate) fn run(command: &str, args: &[String]) -> Result<(), String> {
                         .to_owned(),
                 );
             }
+            let session = option_value(args, "--session");
+            // A session grant ends with the session; if the peer never
+            // says so, after 12 hours unless the person says otherwise.
             let expires = option_value(args, "--expires")
+                .or_else(|| session.as_ref().map(|_| SESSION_GRANT.to_owned()))
                 .map(|spec| expiry_seconds(&spec, unix_now()).map(clock::format_utc))
                 .transpose()?;
             let projects: Vec<String> = option_value(args, "--project")
@@ -128,22 +137,31 @@ pub(crate) fn run(command: &str, args: &[String]) -> Result<(), String> {
                     expires: expires.as_deref(),
                     projects: &projects,
                     shares: &[],
+                    session: session.as_deref(),
                 },
                 &clock::now(),
             )?;
             let until = ends
                 .map(|ends| format!(" (the grant ends {ends})"))
                 .unwrap_or_default();
+            let only = session
+                .map(|session| format!(", for its session {session} only"))
+                .unwrap_or_default();
             println!(
-                "granted {} to {peer} for {organization}{until}",
+                "granted {} to {peer} for {organization}{only}{until}",
                 names(&capabilities)
             );
             Ok(())
         }
         "revoke" => {
             let peer = positional(args).ok_or(
-                "usage: igris node revoke PEER [--organization ORG] [--capability NAME[,NAME]]",
+                "usage: igris node revoke PEER [--organization ORG] [--capability NAME[,NAME]] | --session ID",
             )?;
+            if let Some(session) = option_value(args, "--session") {
+                let removed = node::end_session(&registry_path, &peer, &session)?;
+                println!("revoked {removed} grant(s) of {peer} for its session {session}");
+                return Ok(());
+            }
             let organization = option_value(args, "--organization");
             let capabilities = capabilities(args)?;
             node::revoke(

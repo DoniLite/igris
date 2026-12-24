@@ -159,18 +159,36 @@ fn mark(value: &mut Value, node: &str) {
     }
 }
 
-/// Sends a request to the peer `node` and answers with what it answered.
+/// Sends a request to the peer `node` and answers with what it answered;
+/// `session`, the task or session of this node the request is made for,
+/// lets the peer apply grants it gave that session.
 pub(super) async fn forward(
     state: AppState,
     node: String,
+    session: Option<String>,
     method: &'static str,
     path: String,
     body: Option<String>,
 ) -> Response {
+    if let Some(session) = &session
+        && !igris::domain::task::is_task_id(session)
+    {
+        return error(
+            StatusCode::BAD_REQUEST,
+            "`session` must be a task or session id",
+        );
+    }
     let answer = tokio::task::spawn_blocking(move || {
         let (identity, peer) = peer_and_identity(&state, &node)?;
-        let (status, text) = peer::request(&identity, &peer, method, &path, body.as_deref())
-            .map_err(|message| error(StatusCode::BAD_GATEWAY, &message))?;
+        let (status, text) = peer::request_as(
+            &identity,
+            &peer,
+            method,
+            &path,
+            body.as_deref(),
+            session.as_deref(),
+        )
+        .map_err(|message| error(StatusCode::BAD_GATEWAY, &message))?;
         let mut value: Value = serde_json::from_str(&text).map_err(|_| {
             error(
                 StatusCode::BAD_GATEWAY,
@@ -347,5 +365,49 @@ mod tests {
         shutdown.notify_one();
         handle.join().expect("join");
         drop(mute);
+    }
+
+    #[test]
+    fn a_relayed_request_names_its_session_for_session_grants() {
+        let fixture = Fixture::start("peer-session-relay", None);
+        let local = Identity::create(&fixture.dir.join("node"), "laptop").expect("identity");
+        let session = "t-20261224-100000-codex-3f2a";
+        let grant = format!(
+            "[[peers]]\nid = \"laptop\"\naddress = \"127.0.0.1:1\"\nfingerprint = \"{}\"\n[[peers.grants]]\norganization = \"acme\"\ncapabilities = [\"context\"]\nsession = \"{session}\"\n",
+            local.fingerprint()
+        );
+        let (cloud, _) = scratch("api-peer-session-relay", &grant);
+        let cloud_path = cloud.dir.join("registry.toml");
+        let cloud_identity = Identity::create(&cloud.dir.join("node"), "cloud").expect("identity");
+        let state = PeerState::new(
+            cloud_path.clone(),
+            "cloud".to_owned(),
+            cloud.dir.join("node/audit.log"),
+            None,
+            Vec::new(),
+        );
+        let (address, shutdown, handle) = serve_state(&cloud_identity, &cloud_path, state);
+        let mut registry = OpenOptions::new()
+            .append(true)
+            .open(fixture.dir.join("registry.toml"))
+            .expect("registry");
+        write!(
+            registry,
+            "[[peers]]\nid = \"cloud\"\naddress = \"{address}\"\nfingerprint = \"{}\"\n",
+            cloud_identity.fingerprint()
+        )
+        .expect("peers");
+        drop(registry);
+
+        let named = format!("/v1/projects/app/sessions?node=cloud&session={session}");
+        assert_eq!(fixture.get(&named).0, 200, "the session the grant names");
+        assert_eq!(fixture.get("/v1/projects/app/sessions?node=cloud").0, 404);
+        let other = "/v1/projects/app/sessions?node=cloud&session=t-20261224-100000-codex-9999";
+        assert_eq!(fixture.get(other).0, 404, "another session");
+        let forged = "/v1/projects/app/sessions?node=cloud&session=t-a%0d%0aX-Evil:%201";
+        assert_eq!(fixture.get(forged).0, 400, "a session that is not an id");
+
+        shutdown.notify_one();
+        handle.join().expect("join");
     }
 }

@@ -48,7 +48,15 @@ async fn relay(
         "/peer/v1/projects/{id}/{endpoint}{}",
         relayed_query(&params, KEYS)
     );
-    peers::forward(state, node, "GET", path, None).await
+    peers::forward(
+        state,
+        node,
+        params.get("session").cloned(),
+        "GET",
+        path,
+        None,
+    )
+    .await
 }
 
 async fn files(

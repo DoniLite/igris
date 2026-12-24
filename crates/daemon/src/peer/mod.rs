@@ -14,7 +14,7 @@ mod workspace;
 
 pub use identity::{Identity, fingerprint, verification_code};
 pub use org::organization_shares;
-pub use tls::{request, request_within, server_config};
+pub use tls::{request, request_as, request_within, server_config};
 
 use axum::extract::{Request, State};
 use axum::http::StatusCode;
@@ -108,6 +108,7 @@ pub(crate) struct Caller(pub String);
 pub(crate) fn router(state: PeerState) -> Router {
     Router::new()
         .route("/peer/v1/health", get(health))
+        .route("/peer/v1/ended", axum::routing::post(ended))
         .merge(tasks::routes())
         .merge(sessions::routes())
         .merge(workspace::routes())
@@ -150,6 +151,19 @@ async fn admit(State(state): State<PeerState>, mut request: Request, next: Next)
         audit(&state.audit, "unknown", &target, response.status().as_u16());
         return response;
     };
+    // Grants given to one of the peer's sessions apply only to requests
+    // made for that session.
+    let session = match request.headers().get(crate::client::SESSION_HEADER) {
+        None => None,
+        Some(value) => match value.to_str() {
+            Ok(session) if igris::domain::task::is_task_id(session) => Some(session.to_owned()),
+            _ => {
+                audit(&state.audit, &peer.id, &target, 400);
+                return error(StatusCode::BAD_REQUEST, "invalid session header");
+            }
+        },
+    };
+    let peer = peer.for_session(session.as_deref());
     let id = peer.id.clone();
     if !state.admit_rate(&id) {
         audit(&state.audit, &id, &target, 429);
@@ -220,6 +234,60 @@ pub(crate) fn require(
             ),
         ))
     }
+}
+
+/// The peer says one of its tasks or sessions ended: the grants given to
+/// that session end too. Needs no grant: it only takes access away.
+async fn ended(
+    State(state): State<PeerState>,
+    axum::Extension(peer): axum::Extension<Peer>,
+    Json(body): Json<Value>,
+) -> Response {
+    let Some(session) = body["session"]
+        .as_str()
+        .filter(|session| igris::domain::task::is_task_id(session))
+        .map(str::to_owned)
+    else {
+        return error(
+            StatusCode::BAD_REQUEST,
+            "`session` must be a task or session id",
+        );
+    };
+    let registry_path = state.registry_path.clone();
+    let removed = tokio::task::spawn_blocking(move || {
+        igris::application::node::end_session(&registry_path, &peer.id, &session)
+    })
+    .await;
+    match removed {
+        Ok(Ok(removed)) => Json(json!({ "removed": removed })).into_response(),
+        Ok(Err(message)) => error(StatusCode::INTERNAL_SERVER_ERROR, &message),
+        Err(problem) => error(StatusCode::INTERNAL_SERVER_ERROR, &problem.to_string()),
+    }
+}
+
+/// Tells every peer that this node's task or session `session` ended, so
+/// grants they gave it end; in the background, best effort: a peer that
+/// does not hear it lets the grant run to its expiry.
+pub(crate) fn announce_end(registry_path: PathBuf, session: String) {
+    if !igris::domain::task::is_task_id(&session) {
+        return;
+    }
+    std::thread::spawn(move || {
+        let Ok(Some(registry)) = registry::load_if_exists(&registry_path) else {
+            return;
+        };
+        if registry.peers.is_empty() {
+            return;
+        }
+        let Ok(identity) = Identity::dir(&registry_path).and_then(|dir| Identity::load(&dir))
+        else {
+            return;
+        };
+        let body = json!({ "session": session }).to_string();
+        for peer in &registry.peers {
+            let _ = request(&identity, peer, "POST", "/peer/v1/ended", Some(&body));
+        }
+    });
 }
 
 async fn health(
@@ -410,6 +478,7 @@ mod tests {
             expires: None,
             projects: Vec::new(),
             shares: Vec::new(),
+            session: None,
         }];
         server.write_registry(&[client.as_peer("laptop", "127.0.0.1:1", grants)]);
         let (address, shutdown, handle) = serve_node(&server);
@@ -490,6 +559,7 @@ mod tests {
                 expires: None,
                 projects: Vec::new(),
                 shares: Vec::new(),
+                session: None,
             }],
         };
         assert!(require(&peer, "Gurren", "app", Capability::Tasks).is_ok());
@@ -674,6 +744,50 @@ mod tests {
             shutdown.notify_one();
             handle.join().expect("join");
         }
+    }
+
+    #[test]
+    fn a_session_grant_serves_only_that_session_and_ends_with_it() {
+        let client = Node::new("client-s");
+        let session = "t-20261224-100000-hermes-3f2a";
+        let capabilities = format!("\"workspace\"]\nsession = \"{session}\"\n#[");
+        let (scratch, identity, (address, shutdown, handle)) =
+            task_node("peer-session-grant", &client, &capabilities);
+        let repo = scratch.dir.join("repo");
+        fs::create_dir_all(repo.join("src")).expect("src");
+        fs::write(repo.join("src/lib.rs"), "fn needle() {}\n").expect("lib");
+        let server = Peer {
+            id: "server".to_owned(),
+            address,
+            fingerprint: identity.fingerprint(),
+            grants: Vec::new(),
+        };
+        let files = |as_session: Option<&str>| {
+            request_as(
+                &client.identity,
+                &server,
+                "GET",
+                "/peer/v1/projects/app/files",
+                None,
+                as_session,
+            )
+            .expect("request")
+            .0
+        };
+        assert_eq!(files(Some(session)), 200, "the session its grant names");
+        assert_eq!(
+            files(Some("t-20261224-100000-hermes-9999")),
+            404,
+            "another session"
+        );
+        assert_eq!(files(None), 404, "the node itself");
+
+        let ended = format!(r#"{{"session":"{session}"}}"#);
+        let (status, answer) = call(&client, &server, "POST", "/peer/v1/ended", Some(&ended));
+        assert_eq!((status, &answer["removed"]), (200, &json!(1)), "{answer}");
+        assert_eq!(files(Some(session)), 404, "the grant outlived its session");
+        shutdown.notify_one();
+        handle.join().expect("join");
     }
 
     const SPAWN: &str = r#"{"harness":"fake","project":"app","title":"Remote","instruction":"go"}"#;

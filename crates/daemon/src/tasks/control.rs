@@ -289,8 +289,13 @@ impl Tasks {
         if seen.event == "SessionEnd" || seen.event == "Stop" {
             for entry in self.list(None) {
                 let task = entry.task();
-                if task.id == session_id || task.parent.as_deref() == Some(session_id.as_str()) {
-                    self.end(&entry);
+                if (task.id == session_id || task.parent.as_deref() == Some(session_id.as_str()))
+                    && self.end(&entry)
+                    && seen.event == "SessionEnd"
+                {
+                    // Grants peers gave this session end with it; an
+                    // Antigravity turn is not the end of its session.
+                    self.announce_end(&task.id);
                 }
             }
             return Ok(session);
@@ -312,7 +317,9 @@ impl Tasks {
             )
         });
         if seen.event == "SubagentStop" {
-            self.end(&child);
+            if self.end(&child) {
+                self.announce_end(&child_id);
+            }
         } else {
             self.reopen(&child);
         }
@@ -342,10 +349,11 @@ impl Tasks {
         }
     }
 
-    fn end(&self, entry: &Arc<Entry>) {
+    /// Records the end of an observed task; false when it had ended.
+    fn end(&self, entry: &Arc<Entry>) -> bool {
         let mut task = lock(&entry.task);
         if task.status.finished() {
-            return;
+            return false;
         }
         task.status = if task.status == TaskStatus::Stopping {
             TaskStatus::Cancelled
@@ -355,6 +363,7 @@ impl Tasks {
         task.ended = Some(clock::now());
         let _ = signals::remove(&self.signals, &task.id);
         self.persist(&task);
+        true
     }
 }
 
@@ -366,6 +375,7 @@ fn short(id: &str) -> String {
 mod tests {
     use super::*;
     use std::fs;
+    use std::sync::Mutex;
 
     struct Scratch(PathBuf);
 
@@ -427,6 +437,35 @@ mod tests {
             reopened.list(None).len(),
             2,
             "observed records were not kept"
+        );
+    }
+
+    #[test]
+    fn ended_sessions_are_announced_but_an_antigravity_turn_is_not() {
+        let (_scratch, tasks) = tasks("announce");
+        let heard: Arc<Mutex<Vec<String>>> = Arc::default();
+        let sink = heard.clone();
+        tasks.on_end(Arc::new(move |id: &str| {
+            sink.lock().expect("heard").push(id.to_owned())
+        }));
+        tasks
+            .observe(&seen("antigravity", None, "SessionStart"), None)
+            .expect("session");
+        tasks
+            .observe(&seen("antigravity", None, "Stop"), None)
+            .expect("turn");
+        tasks
+            .observe(&seen("claude-code", Some("a7"), "SubagentStart"), None)
+            .expect("child");
+        tasks
+            .observe(&seen("claude-code", Some("a7"), "SubagentStop"), None)
+            .expect("child stop");
+        tasks
+            .observe(&seen("claude-code", None, "SessionEnd"), None)
+            .expect("end");
+        assert_eq!(
+            *heard.lock().expect("heard"),
+            ["o-claude-code-s1.a7", "o-claude-code-s1"]
         );
     }
 

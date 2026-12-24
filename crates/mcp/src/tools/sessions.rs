@@ -166,7 +166,7 @@ impl Server {
             ),
             &node,
         );
-        let (status, body) = daemon("GET", &path, None)?;
+        let (status, body) = daemon("GET", &self.as_requester(&path), None)?;
         let mut value: Value = serde_json::from_str(&body)
             .map_err(|_| format!("the daemon answered {status} with something that is not JSON"))?;
         if status != 200 {

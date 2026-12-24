@@ -71,7 +71,15 @@ async fn sessions(
             "/peer/v1/projects/{id}/sessions{}",
             super::relayed_query(&params, &["organization"])
         );
-        return peers::forward(state, node.clone(), "GET", path, None).await;
+        return peers::forward(
+            state,
+            node.clone(),
+            params.get("session").cloned(),
+            "GET",
+            path,
+            None,
+        )
+        .await;
     }
     local_sessions(state, id).await.into_response()
 }
@@ -100,7 +108,15 @@ async fn one_session(
             "/peer/v1/projects/{id}/sessions/{session_id}{}",
             super::relayed_query(&params, &["organization"])
         );
-        return peers::forward(state, node.clone(), "GET", path, None).await;
+        return peers::forward(
+            state,
+            node.clone(),
+            params.get("session").cloned(),
+            "GET",
+            path,
+            None,
+        )
+        .await;
     }
     local_session(state, id, session_id).await.into_response()
 }

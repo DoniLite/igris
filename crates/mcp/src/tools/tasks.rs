@@ -131,6 +131,27 @@ impl Server {
         }
     }
 
+    /// The task or observed session this server speaks for: the launched
+    /// task it runs as, or else its harness's session.
+    pub(crate) fn requester(&self) -> Option<&str> {
+        self.task
+            .as_deref()
+            .or_else(|| self.inbox.as_ref()?.1.first().map(String::as_str))
+            .filter(|id| igris::domain::task::is_task_id(id))
+    }
+
+    /// `path`, naming this session when it goes to a peer, so the peer
+    /// applies grants it gave this session.
+    pub(crate) fn as_requester(&self, path: &str) -> String {
+        let to_peer = path
+            .split_once('?')
+            .is_some_and(|(_, query)| query.split('&').any(|pair| pair.starts_with("node=")));
+        match self.requester() {
+            Some(session) if to_peer => format!("{path}&session={}", encode(session)),
+            _ => path.to_owned(),
+        }
+    }
+
     pub(crate) fn task_call(
         &self,
         method: &str,
@@ -138,7 +159,7 @@ impl Server {
         body: Option<&str>,
     ) -> Result<Value, String> {
         let (daemon, _) = self.tasks()?;
-        let (status, text) = daemon(method, path, body)?;
+        let (status, text) = daemon(method, &self.as_requester(path), body)?;
         let value: Value = serde_json::from_str(&text)
             .map_err(|error| format!("unexpected daemon answer ({status}): {error}"))?;
         if (200..300).contains(&status) {
@@ -402,5 +423,29 @@ mod tests {
         let (error, _) = call(&mut server, "igris_task_list", json!({"node":"../x"}));
         assert!(error, "an invalid node reached the daemon");
         assert_eq!(calls.borrow().len(), 1);
+    }
+
+    #[test]
+    fn a_request_to_a_peer_names_the_task_it_is_made_for() {
+        let dir = TempDir::new("requester");
+        let task = json!({"id":"t-9","status":"running","harness":"codex","project":"app","title":"Fix","node":"cloud-1"});
+        let (daemon, calls) = recording(200, task);
+        let mut server = Server::new(Some(context(&dir.0, "app")), None)
+            .with_daemon(daemon, Some("t-20261224-100000-codex-3f2a".into()));
+        call(
+            &mut server,
+            "igris_task_read",
+            json!({"id":"t-9","node":"cloud-1"}),
+        );
+        call(&mut server, "igris_task_read", json!({"id":"t-9"}));
+        assert_eq!(
+            calls.borrow()[0].1,
+            "/v1/tasks/t-9?organization=Gurren&node=cloud-1&session=t-20261224-100000-codex-3f2a"
+        );
+        assert_eq!(
+            calls.borrow()[1].1,
+            "/v1/tasks/t-9?organization=Gurren",
+            "a local request named its session"
+        );
     }
 }

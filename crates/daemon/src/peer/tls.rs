@@ -183,14 +183,27 @@ pub fn request(
     path: &str,
     body: Option<&str>,
 ) -> Result<(u16, String), String> {
+    request_as(identity, peer, method, path, body, None)
+}
+
+/// `request` made for one task or session of this node: the peer applies
+/// the grants it gave that session, as well as the node's.
+pub fn request_as(
+    identity: &Identity,
+    peer: &Peer,
+    method: &str,
+    path: &str,
+    body: Option<&str>,
+    session: Option<&str>,
+) -> Result<(u16, String), String> {
     exchange(
         identity,
         peer,
         method,
         path,
         body,
-        Duration::from_secs(5),
-        Duration::from_secs(30),
+        session,
+        (Duration::from_secs(5), Duration::from_secs(30)),
     )
 }
 
@@ -202,7 +215,7 @@ pub fn request_within(
     path: &str,
     limit: Duration,
 ) -> Result<(u16, String), String> {
-    exchange(identity, peer, method, path, None, limit, limit)
+    exchange(identity, peer, method, path, None, None, (limit, limit))
 }
 
 fn exchange(
@@ -211,8 +224,8 @@ fn exchange(
     method: &str,
     path: &str,
     body: Option<&str>,
-    connect: Duration,
-    io: Duration,
+    session: Option<&str>,
+    (connect, io): (Duration, Duration),
 ) -> Result<(u16, String), String> {
     let config = client_config(identity, &peer.fingerprint)?;
     let name = ServerName::try_from("peer.igris")
@@ -253,6 +266,14 @@ fn exchange(
     tcp.set_write_timeout(timeout)
         .map_err(|error| error.to_string())?;
     let mut stream = rustls::StreamOwned::new(connection, tcp);
-    crate::client::exchange(&mut stream, &peer.address, method, path, None, body)
-        .map_err(|error| format!("peer {}: {error}", peer.id))
+    crate::client::exchange_as(
+        &mut stream,
+        &peer.address,
+        method,
+        path,
+        None,
+        session,
+        body,
+    )
+    .map_err(|error| format!("peer {}: {error}", peer.id))
 }

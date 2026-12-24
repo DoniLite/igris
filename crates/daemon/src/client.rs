@@ -50,6 +50,29 @@ pub(crate) fn exchange(
     token: Option<&str>,
     body: Option<&str>,
 ) -> Result<(u16, String), String> {
+    exchange_as(stream, host, method, path, token, None, body)
+}
+
+/// The header naming the task or session a peer request is made for.
+pub(crate) const SESSION_HEADER: &str = "x-igris-session";
+
+/// [`exchange`] naming, in [`SESSION_HEADER`], the task or session the
+/// request is made for; refused unless it is a task id, so nothing else
+/// reaches the headers.
+pub(crate) fn exchange_as(
+    stream: &mut (impl Read + Write),
+    host: &str,
+    method: &str,
+    path: &str,
+    token: Option<&str>,
+    session: Option<&str>,
+    body: Option<&str>,
+) -> Result<(u16, String), String> {
+    if let Some(session) = session
+        && !igris::domain::task::is_task_id(session)
+    {
+        return Err(format!("`{session}` is not a task or session id"));
+    }
     let body = body.unwrap_or("");
     let mut text = format!(
         "{method} {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n",
@@ -57,6 +80,9 @@ pub(crate) fn exchange(
     );
     if let Some(token) = token {
         text.push_str(&format!("Authorization: Bearer {token}\r\n"));
+    }
+    if let Some(session) = session {
+        text.push_str(&format!("{SESSION_HEADER}: {session}\r\n"));
     }
     text.push_str("\r\n");
     text.push_str(body);

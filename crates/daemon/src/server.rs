@@ -84,12 +84,17 @@ pub fn serve(listener: TcpListener, config: Config) -> Result<(), String> {
             .parent()
             .ok_or_else(|| "registry path has no parent directory".to_owned())?
             .join("tasks");
+        let tasks = crate::tasks::Tasks::open(
+            tasks_dir,
+            igris::adapters::signals::dir(&config.registry_path),
+        )?;
+        let registry_path = config.registry_path.clone();
+        tasks.on_end(Arc::new(move |id: &str| {
+            crate::peer::announce_end(registry_path.clone(), id.to_owned());
+        }));
         let state = AppState {
             jobs: Arc::default(),
-            tasks: Arc::new(crate::tasks::Tasks::open(
-                tasks_dir,
-                igris::adapters::signals::dir(&config.registry_path),
-            )?),
+            tasks: Arc::new(tasks),
             config: Arc::new(config),
             port,
             shutdown: shutdown.clone(),

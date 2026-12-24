@@ -42,6 +42,11 @@ pub struct Grant {
     /// the covered projects when empty.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub shares: Vec<String>,
+    /// Only for requests the peer makes on behalf of this task or observed
+    /// session (`t-...`, `o-<harness>-...`); for anything the peer node
+    /// runs when unset. The grant ends with that session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
 }
 
 impl Grant {
@@ -173,6 +178,15 @@ impl Capability {
 }
 
 impl Peer {
+    /// This peer as seen by one request: grants scoped to a session apply
+    /// only when the request names that session; node grants always do.
+    pub fn for_session(&self, session: Option<&str>) -> Peer {
+        let mut peer = self.clone();
+        peer.grants
+            .retain(|grant| grant.session.is_none() || grant.session.as_deref() == session);
+        peer
+    }
+
     /// Whether this peer may use `capability` on `project` of
     /// `organization` at `now` (`YYYY-MM-DDTHH:MM:SSZ`): expired grants
     /// give nothing, and a grant narrowed to projects covers only those.
@@ -302,6 +316,7 @@ mod tests {
             expires: None,
             projects: Vec::new(),
             shares: Vec::new(),
+            session: None,
         }]);
         assert!(peer.allows("Gurren", "app", Capability::Context, NOW));
         assert!(!peer.allows("Gurren", "app", Capability::Control, NOW));
@@ -317,6 +332,7 @@ mod tests {
             expires: Some("2026-12-22T12:00:00Z".to_owned()),
             projects: Vec::new(),
             shares: Vec::new(),
+            session: None,
         }]);
         assert!(peer.allows("Gurren", "app", Capability::Tasks, "2026-12-22T11:59:59Z"));
         assert!(
@@ -330,6 +346,33 @@ mod tests {
     }
 
     #[test]
+    fn a_session_grant_applies_only_to_requests_of_that_session() {
+        let grant = |session: Option<&str>, capability| Grant {
+            organization: "Gurren".to_owned(),
+            capabilities: vec![capability],
+            expires: None,
+            projects: Vec::new(),
+            shares: Vec::new(),
+            session: session.map(str::to_owned),
+        };
+        let peer = peer(vec![
+            grant(Some("t-20261224-100000-hermes-3f2a"), Capability::Workspace),
+            grant(None, Capability::Context),
+        ]);
+        let named = peer.for_session(Some("t-20261224-100000-hermes-3f2a"));
+        assert!(named.allows("Gurren", "app", Capability::Workspace, NOW));
+        assert!(named.allows("Gurren", "app", Capability::Context, NOW));
+        for other in [Some("t-20261224-100000-hermes-9999"), None] {
+            let other = peer.for_session(other);
+            assert!(
+                !other.allows("Gurren", "app", Capability::Workspace, NOW),
+                "another session, or the node itself, used a session grant"
+            );
+            assert!(other.allows("Gurren", "app", Capability::Context, NOW));
+        }
+    }
+
+    #[test]
     fn a_grant_narrowed_to_projects_covers_only_those() {
         let peer = peer(vec![Grant {
             organization: "Gurren".to_owned(),
@@ -337,6 +380,7 @@ mod tests {
             expires: None,
             projects: vec!["igris".to_owned()],
             shares: Vec::new(),
+            session: None,
         }]);
         assert!(peer.allows("Gurren", "igris", Capability::Workspace, NOW));
         assert!(!peer.allows("Gurren", "layoros", Capability::Workspace, NOW));
@@ -350,6 +394,7 @@ mod tests {
             expires: expires.map(str::to_owned),
             projects: vec!["billing".to_owned()],
             shares: shares.into_iter().map(str::to_owned).collect(),
+            session: None,
         };
         let peer = peer(vec![grant(vec!["eng"], None)]);
         assert_eq!(

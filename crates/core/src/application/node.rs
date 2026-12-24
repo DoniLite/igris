@@ -65,6 +65,9 @@ pub struct GrantChange<'a> {
     pub projects: &'a [String],
     /// When given, replaces the shares a `shares` grant is narrowed to.
     pub shares: &'a [String],
+    /// A grant for one task or observed session of the peer: kept apart
+    /// from the node's grant for the same organization.
+    pub session: Option<&'a str>,
 }
 
 /// Adds `change.capabilities` to a peer's grant for the organization. An
@@ -83,15 +86,21 @@ pub fn grant(
         expires,
         projects,
         shares,
+        session,
     } = *change;
+    if let Some(session) = session
+        && !crate::domain::task::is_task_id(session)
+    {
+        return Err(format!("`{session}` is not a task or session id"));
+    }
     let mut ends = expires.map(str::to_owned);
     registry_file::update(registry_path, |document| {
         let peer = peer_table(document, peer_id)?;
         let grants = grants(peer)?;
-        if let Some(grant) = grants
-            .iter_mut()
-            .find(|grant| grant.get("organization").and_then(Item::as_str) == Some(organization))
-        {
+        if let Some(grant) = grants.iter_mut().find(|grant| {
+            grant.get("organization").and_then(Item::as_str) == Some(organization)
+                && grant.get("session").and_then(Item::as_str) == session
+        }) {
             let previous = grant
                 .get("expires")
                 .and_then(Item::as_str)
@@ -131,6 +140,9 @@ pub fn grant(
         }
         if !shares.is_empty() {
             grant["shares"] = project_array(shares);
+        }
+        if let Some(session) = session {
+            grant["session"] = value(session);
         }
         grants.push(grant);
         Ok(())
@@ -173,6 +185,26 @@ pub fn revoke(
         *grants = kept;
         Ok(())
     })
+}
+
+/// Removes the grants a peer holds for one of its sessions, once that
+/// session ended; how many were removed. Node grants stay.
+pub fn end_session(registry_path: &Path, peer_id: &str, session: &str) -> Result<usize, String> {
+    let mut removed = 0;
+    registry_file::update(registry_path, |document| {
+        let grants = grants(peer_table(document, peer_id)?)?;
+        let mut kept = ArrayOfTables::new();
+        for grant in grants.iter() {
+            if grant.get("session").and_then(Item::as_str) == Some(session) {
+                removed += 1;
+            } else {
+                kept.push(grant.clone());
+            }
+        }
+        *grants = kept;
+        Ok(())
+    })?;
+    Ok(removed)
 }
 
 /// Forgets a peer and its grants.
@@ -301,6 +333,7 @@ mod tests {
                 expires: None,
                 projects: &[],
                 shares: &[],
+                session: None,
             },
             "2026-01-01T00:00:00Z",
         )
@@ -314,6 +347,7 @@ mod tests {
                 expires: None,
                 projects: &[],
                 shares: &[],
+                session: None,
             },
             "2026-01-01T00:00:00Z",
         )
@@ -338,6 +372,88 @@ mod tests {
     }
 
     #[test]
+    fn a_session_grant_stands_apart_and_ends_with_its_session() {
+        let fixture = Fixture::new("session-grant");
+        add_peer(&fixture.path(), &cloud(), false).expect("pair");
+        let change = |capabilities, session| GrantChange {
+            organization: "Gurren",
+            capabilities,
+            expires: None,
+            projects: &[],
+            shares: &[],
+            session,
+        };
+        let now = "2026-01-01T00:00:00Z";
+        let task = "t-20261224-100000-hermes-3f2a";
+        grant(
+            &fixture.path(),
+            "cloud-1",
+            &change(&[Capability::Context], None),
+            now,
+        )
+        .expect("node grant");
+        grant(
+            &fixture.path(),
+            "cloud-1",
+            &change(&[Capability::Workspace], Some(task)),
+            now,
+        )
+        .expect("session grant");
+        let peer = registry::load(&fixture.path())
+            .expect("valid")
+            .peer("cloud-1")
+            .cloned()
+            .expect("peer");
+        assert!(
+            !peer
+                .for_session(None)
+                .allows("Gurren", "app", Capability::Workspace, now)
+        );
+        assert!(
+            peer.for_session(Some(task))
+                .allows("Gurren", "app", Capability::Workspace, now)
+        );
+        assert!(
+            peer.for_session(None)
+                .allows("Gurren", "app", Capability::Context, now)
+        );
+
+        assert_eq!(
+            end_session(&fixture.path(), "cloud-1", "t-other").expect("end"),
+            0
+        );
+        assert_eq!(
+            end_session(&fixture.path(), "cloud-1", task).expect("end"),
+            1
+        );
+        let peer = registry::load(&fixture.path())
+            .expect("valid")
+            .peer("cloud-1")
+            .cloned()
+            .expect("peer");
+        assert!(
+            !peer
+                .for_session(Some(task))
+                .allows("Gurren", "app", Capability::Workspace, now)
+        );
+        assert!(
+            peer.for_session(Some(task))
+                .allows("Gurren", "app", Capability::Context, now),
+            "the node grant stays"
+        );
+        assert!(
+            grant(
+                &fixture.path(),
+                "cloud-1",
+                &change(&[Capability::Workspace], Some("../x")),
+                now
+            )
+            .is_err(),
+            "a session that is not a task id"
+        );
+    }
+
+    #[test]
     fn revoking_takes_back_capabilities_then_organizations() {
         let fixture = Fixture::new("revoke");
         add_peer(&fixture.path(), &cloud(), false).expect("pair");
@@ -350,6 +466,7 @@ mod tests {
                 expires: None,
                 projects: &[],
                 shares: &[],
+                session: None,
             },
             "2026-01-01T00:00:00Z",
         )
@@ -363,6 +480,7 @@ mod tests {
                 expires: None,
                 projects: &[],
                 shares: &[],
+                session: None,
             },
             "2026-01-01T00:00:00Z",
         )
@@ -427,6 +545,7 @@ mod tests {
                 expires: Some("2027-01-01T00:00:00Z"),
                 projects: &[],
                 shares: &[],
+                session: None,
             },
             "2026-01-01T00:00:00Z",
         )
@@ -458,6 +577,7 @@ mod tests {
                 expires: Some("2026-06-01T00:00:00Z"),
                 projects: &[],
                 shares: &[],
+                session: None,
             },
             "2026-01-01T00:00:00Z",
         );
@@ -471,6 +591,7 @@ mod tests {
                 expires: None,
                 projects: &[],
                 shares: &[],
+                session: None,
             },
             "2026-02-01T00:00:00Z",
         );
@@ -488,6 +609,7 @@ mod tests {
                 expires: None,
                 projects: &[],
                 shares: &[],
+                session: None,
             },
             "2026-07-01T00:00:00Z",
         );
@@ -518,6 +640,7 @@ mod tests {
                 expires: None,
                 projects: &narrowed,
                 shares: &[],
+                session: None,
             },
             "2026-01-01T00:00:00Z",
         )

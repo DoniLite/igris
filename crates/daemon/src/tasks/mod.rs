@@ -96,7 +96,12 @@ pub struct Tasks {
     /// Where messages queued for tasks go, beside `signals`.
     pub(crate) messages: PathBuf,
     pub(crate) entries: Mutex<Vec<Arc<Entry>>>,
+    /// Told the id of each task or observed session that ends.
+    pub(crate) ended: std::sync::OnceLock<Ended>,
 }
+
+/// What hears that a task or observed session ended.
+pub type Ended = Arc<dyn Fn(&str) + Send + Sync>;
 
 impl Tasks {
     /// Loads the records under `dir`. Launched tasks found unfinished are
@@ -137,6 +142,7 @@ impl Tasks {
             messages: signals.parent().unwrap_or(Path::new(".")).join("messages"),
             signals,
             entries: Mutex::new(entries),
+            ended: std::sync::OnceLock::new(),
         })
     }
 
@@ -145,6 +151,17 @@ impl Tasks {
     }
 
     /// Starts a prepared task on its own supervising thread.
+    /// Sets what hears that a task or observed session ended; once.
+    pub fn on_end(&self, ended: Ended) {
+        let _ = self.ended.set(ended);
+    }
+
+    pub(crate) fn announce_end(&self, id: &str) {
+        if let Some(ended) = self.ended.get() {
+            ended(id);
+        }
+    }
+
     pub fn start(&self, launch: Launch) -> Result<Arc<Entry>, String> {
         let entry = Arc::new(Entry {
             task: Mutex::new(launch.task.clone()),
@@ -155,9 +172,16 @@ impl Tasks {
         save(&record, &launch.task)?;
         lock(&self.entries).push(entry.clone());
         let worker = entry.clone();
+        let ended = self.ended.get().cloned();
+        let id = launch.task.id.clone();
         std::thread::Builder::new()
             .name(format!("igris-{}", launch.task.id))
-            .spawn(move || supervise(worker, launch, &record))
+            .spawn(move || {
+                supervise(worker, launch, &record);
+                if let Some(ended) = ended {
+                    ended(&id);
+                }
+            })
             .map_err(|error| format!("cannot start the task: {error}"))?;
         Ok(entry)
     }

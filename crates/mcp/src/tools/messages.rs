@@ -90,7 +90,7 @@ mod tests {
         assert_eq!(calls[0].0, "POST");
         assert_eq!(
             calls[0].1,
-            "/v1/tasks/o-codex-s1/messages?organization=Gurren&by=task%3At-0&node=cloud-1"
+            "/v1/tasks/o-codex-s1/messages?organization=Gurren&by=task%3At-0&node=cloud-1&session=t-0"
         );
         assert_eq!(calls[0].2, Some(json!({"text":"rebase on main first"})));
         drop(calls);

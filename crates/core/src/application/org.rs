@@ -390,6 +390,7 @@ pub fn admit(
             expires: grant_expires,
             projects: std::slice::from_ref(&request.project),
             shares,
+            session: None,
         },
         now,
     )?;
