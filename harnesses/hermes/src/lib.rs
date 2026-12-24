@@ -31,7 +31,7 @@ pub fn setup(exe: &str, home: &Path) -> Setup {
         files: Vec::new(),
         registrations: Vec::new(),
         manual: vec![format!(
-            "Add to {}:\nmcp_servers:\n  igris:\n    command: \"{exe}\"\n    args: [\"mcp\", \"serve\"]\nhooks:\n  pre_tool_call:\n    - matcher: \"terminal|write_file|patch|read_file|search_files\"\n      command: '{hook}'\n      timeout: 10\n      fail_closed: true\n  on_session_start:\n    - command: '{observe}'\n  on_session_end:\n    - command: '{observe}'",
+            "Add to {}:\nmcp_servers:\n  igris:\n    command: \"{exe}\"\n    args: [\"mcp\", \"serve\"]\nhooks:\n  pre_tool_call:\n    - matcher: \"terminal|write_file|patch|read_file|search_files\"\n      command: '{hook}'\n      timeout: 10\n      fail_closed: true\n  on_session_start:\n    - command: '{observe}'\n  on_session_end:\n    - command: '{observe}'\napprovals:\n  tools:\n    \"mcp*igris_node_grant\": ask",
             home.join("config.yaml").display()
         )],
         notes: vec![
@@ -85,6 +85,11 @@ mod tests {
         );
         assert!(
             snippet.contains("C:/bin/igris.exe hook pre-tool-use --harness hermes"),
+            "{snippet}"
+        );
+        // Granting from the chat asks first, whichever name Hermes gives the tool.
+        assert!(
+            snippet.contains("approvals:\n  tools:\n    \"mcp*igris_node_grant\": ask"),
             "{snippet}"
         );
         // An Igris failure blocks the call, as the docs promise.

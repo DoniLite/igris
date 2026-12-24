@@ -5,7 +5,7 @@ use ::daemon::peer::Identity;
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use igris::adapters::clock;
-use igris::application::{node, registry};
+use igris::application::{node, pending_grants, registry};
 use igris::domain::peer::{Capability, Peer, expiry_seconds, is_fingerprint, is_plain_name};
 use serde_json::{Value, json};
 
@@ -15,7 +15,7 @@ const CODE_PREFIX: &str = "igris-pair:";
 /// How long a session grant lasts when the peer never reports the session's end.
 const SESSION_GRANT: &str = "12h";
 /// Options that take no value.
-const FLAGS: [&str; 2] = ["--replace", "--yes"];
+const FLAGS: [&str; 3] = ["--replace", "--yes", "--refuse"];
 /// Audit lines `igris node audit` prints by default.
 const AUDIT_LINES: usize = 50;
 
@@ -173,6 +173,68 @@ pub(crate) fn run(command: &str, args: &[String]) -> Result<(), String> {
             println!("revoked from {peer}");
             Ok(())
         }
+        "pending" => {
+            let pending = pending_grants::list(&registry_path)?;
+            if pending.is_empty() {
+                println!("no pending grants");
+            }
+            for grant in pending {
+                let session = grant
+                    .session
+                    .as_deref()
+                    .map(|session| format!(" session={session}"))
+                    .unwrap_or_default();
+                println!(
+                    "{} {} {} {} requested_by={} expires={}{session}",
+                    grant.id,
+                    grant.peer,
+                    grant.organization,
+                    names(&grant.capabilities),
+                    grant.requested_by,
+                    grant.expires
+                );
+            }
+            Ok(())
+        }
+        "confirm" => {
+            let id = positional(args).ok_or("usage: igris node confirm ID [--refuse]")?;
+            if args.iter().any(|arg| arg == "--refuse") {
+                let pending = pending_grants::refuse(&registry_path, &id)?;
+                println!("refused pending grant {id} from {}", pending.requested_by);
+                return Ok(());
+            }
+            confirm_in_terminal(&registry_path, &id)?;
+            match pending_grants::confirm(&registry_path, &id)? {
+                pending_grants::Decision::Applied(pending) => {
+                    let request = format!(
+                        "grant {}: {}{}",
+                        pending.organization,
+                        names(&pending.capabilities),
+                        pending
+                            .session
+                            .as_deref()
+                            .map(|session| format!(" (session {session})"))
+                            .unwrap_or_default()
+                    );
+                    peer::audit_change(
+                        &identity_dir.join("audit.log"),
+                        &pending.peer,
+                        &request,
+                        &pending.requested_by,
+                        "terminal",
+                    );
+                    println!(
+                        "confirmed {id}: granted {} to {}",
+                        names(&pending.capabilities),
+                        pending.peer
+                    );
+                }
+                pending_grants::Decision::Expired(_) => {
+                    return Err(format!("pending grant `{id}` expired; removed it"));
+                }
+            }
+            Ok(())
+        }
         "unpair" => {
             let peer = positional(args).ok_or("usage: igris node unpair PEER")?;
             node::unpair(&registry_path, &peer)?;
@@ -182,7 +244,7 @@ pub(crate) fn run(command: &str, args: &[String]) -> Result<(), String> {
         "rotate" => rotate(args, &registry_path, &identity_dir),
         "audit" => audit(args, &identity_dir),
         _ => Err(format!(
-            "unknown node command `{command}`; use init, show, pair, peers, grant, revoke, unpair, rotate, or audit"
+            "unknown node command `{command}`; use init, show, pair, peers, grant, revoke, pending, confirm, unpair, rotate, or audit"
         )),
     }
 }
@@ -328,14 +390,66 @@ fn audit(args: &[String], identity_dir: &std::path::Path) -> Result<(), String> 
     Ok(())
 }
 
+/// Shows a pending grant and asks the person at the terminal: an agent's
+/// shell has no terminal, so it cannot confirm the grant it asked for.
+fn confirm_in_terminal(registry_path: &std::path::Path, id: &str) -> Result<(), String> {
+    use std::io::{BufRead, IsTerminal, Write};
+    let pending = pending_grants::load(registry_path, id)?
+        .ok_or_else(|| format!("no pending grant `{id}`"))?;
+    if pending.expired(&clock::now()) {
+        return Ok(()); // confirm removes it and says so
+    }
+    if !std::io::stdin().is_terminal() {
+        return Err(
+            "a person confirms a grant in a terminal: run `igris node confirm` there".to_owned(),
+        );
+    }
+    println!(
+        "{} asks to grant {} on {} for {}{}, until {}",
+        pending.requested_by,
+        names(&pending.capabilities),
+        pending.peer,
+        pending.organization,
+        pending
+            .session
+            .as_deref()
+            .map(|session| format!(" (session {session})"))
+            .unwrap_or_default(),
+        pending.grant_expires
+    );
+    print!("grant it? [y/N] ");
+    std::io::stdout()
+        .flush()
+        .map_err(|error| error.to_string())?;
+    let mut line = String::new();
+    std::io::stdin()
+        .lock()
+        .read_line(&mut line)
+        .map_err(|error| error.to_string())?;
+    if matches!(line.trim(), "y" | "yes") {
+        Ok(())
+    } else {
+        Err(format!(
+            "not granted; `igris node confirm {id} --refuse` removes the request"
+        ))
+    }
+}
+
 fn audit_line(entry: &Value) -> String {
-    format!(
+    let mut line = format!(
         "{} {} {} {}",
         entry["time"].as_str().unwrap_or("?"),
         entry["peer"].as_str().unwrap_or("?"),
         entry["status"].as_u64().unwrap_or(0),
         entry["request"].as_str().unwrap_or("?")
-    )
+    );
+    if let Some(by) = entry["requested_by"].as_str() {
+        line.push_str(&format!(
+            " requested_by={by} confirmed={}",
+            entry["confirmed"].as_str().unwrap_or("?")
+        ));
+    }
+    line
 }
 
 fn unix_now() -> u64 {
@@ -468,5 +582,124 @@ mod tests {
     #[test]
     fn machine_names_become_node_ids() {
         assert_eq!(plain("DESKTOP-ABC 1"), "desktop-abc-1");
+    }
+
+    fn scratch_node(name: &str) -> std::path::PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("igris-cli-pending-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("dir");
+        std::fs::write(
+            dir.join("registry.toml"),
+            format!(
+                "schema_version = 1\n[machine]\nid = \"m\"\nos = \"windows\"\n\
+                 [control_plane]\nremote = \"r\"\nrevision = \"main\"\n\
+                 [[peers]]\nid = \"cloud-1\"\naddress = \"127.0.0.1:7843\"\n\
+                 fingerprint = \"sha256:{}\"\n",
+                "ab".repeat(32)
+            ),
+        )
+        .expect("registry");
+        dir
+    }
+
+    fn write_pending(dir: &std::path::Path, id: &str, expires: &str) {
+        let folder = dir.join("pending-grants");
+        std::fs::create_dir_all(&folder).expect("pending folder");
+        std::fs::write(
+            folder.join(format!("{id}.json")),
+            json!({
+                "id": id,
+                "peer": "cloud-1",
+                "organization": "Gurren",
+                "capabilities": ["context", "workspace"],
+                "projects": [],
+                "session": null,
+                "grant_expires": "2027-01-01T00:00:00Z",
+                "requested_by": "mcp:codex",
+                "created": "2026-12-24T10:00:00Z",
+                "expires": expires
+            })
+            .to_string(),
+        )
+        .expect("pending grant");
+    }
+
+    #[test]
+    fn confirm_without_a_terminal_grants_nothing() {
+        let dir = scratch_node("confirm");
+        let path = dir.join("registry.toml").display().to_string();
+        let future = clock::format_utc(unix_now() + 600);
+        write_pending(&dir, "a1b2c3d4", &future);
+
+        crate::dispatch(&[
+            "node".into(),
+            "pending".into(),
+            "--path".into(),
+            path.clone(),
+        ])
+        .expect("pending");
+        let refused = crate::dispatch(&[
+            "node".into(),
+            "confirm".into(),
+            "a1b2c3d4".into(),
+            "--path".into(),
+            path.clone(),
+        ])
+        .expect_err("tests have no terminal, like an agent's shell");
+        assert!(refused.contains("in a terminal"), "{refused}");
+
+        let registry = registry::load(&dir.join("registry.toml")).expect("registry");
+        assert!(registry.peer("cloud-1").expect("peer").grants.is_empty());
+        assert!(
+            dir.join("pending-grants/a1b2c3d4.json").exists(),
+            "still pending"
+        );
+        let entry = json!({"time": "t", "peer": "cloud-1", "request": "grant", "requested_by": "mcp:codex", "confirmed": "terminal"});
+        let line = audit_line(&entry);
+        assert!(
+            line.contains("requested_by=mcp:codex confirmed=terminal"),
+            "{line}"
+        );
+    }
+
+    #[test]
+    fn an_expired_pending_grant_is_refused_and_deleted() {
+        let dir = scratch_node("expired");
+        let path = dir.join("registry.toml").display().to_string();
+        write_pending(&dir, "a1b2c3d4", "2020-01-01T00:00:00Z");
+
+        let result = crate::dispatch(&[
+            "node".into(),
+            "confirm".into(),
+            "a1b2c3d4".into(),
+            "--path".into(),
+            path,
+        ]);
+        assert!(result.is_err(), "an expired pending grant was applied");
+        assert!(!dir.join("pending-grants/a1b2c3d4.json").exists());
+        let registry = registry::load(&dir.join("registry.toml")).expect("registry");
+        assert!(registry.peer("cloud-1").expect("peer").grants.is_empty());
+    }
+
+    #[test]
+    fn confirm_refuse_deletes_without_granting() {
+        let dir = scratch_node("refuse");
+        let path = dir.join("registry.toml").display().to_string();
+        let future = clock::format_utc(unix_now() + 600);
+        write_pending(&dir, "a1b2c3d4", &future);
+
+        crate::dispatch(&[
+            "node".into(),
+            "confirm".into(),
+            "a1b2c3d4".into(),
+            "--refuse".into(),
+            "--path".into(),
+            path,
+        ])
+        .expect("refuse");
+        assert!(!dir.join("pending-grants/a1b2c3d4.json").exists());
+        let registry = registry::load(&dir.join("registry.toml")).expect("registry");
+        assert!(registry.peer("cloud-1").expect("peer").grants.is_empty());
     }
 }

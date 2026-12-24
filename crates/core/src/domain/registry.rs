@@ -4,6 +4,20 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
 
 pub const SCHEMA_VERSION: u32 = 1;
+/// Lowest and highest lifetime, in hours, the owner may allow for a chat grant.
+pub const MIN_CHAT_GRANT_HOURS: u64 = 1;
+pub const MAX_CHAT_GRANT_HOURS: u64 = 720;
+/// Default lifetime, in hours, of a peer grant made from chat.
+pub const CHAT_GRANT_HOURS: u64 = 12;
+
+/// Owner's settings for grants requested from chat (`[nodes]`).
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct NodesConfig {
+    /// Longest (and default) lifetime, in hours, of a grant made from chat.
+    #[serde(default)]
+    pub chat_grant_hours: Option<u64>,
+}
 
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -25,6 +39,9 @@ pub struct Registry {
     pub daemon: Option<DaemonConfig>,
     #[serde(default)]
     pub node: Option<NodeConfig>,
+    /// Owner's settings for grants requested from chat.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nodes: Option<NodesConfig>,
     #[serde(default)]
     pub peers: Vec<Peer>,
     /// The owner's settings per task executor, by harness id.
@@ -297,6 +314,16 @@ impl Registry {
             .map_or(crate::domain::context::PACKAGE_LIMIT, |size| size * 1024)
     }
 
+    /// Longest (and default) lifetime, in seconds, of a peer grant made from
+    /// chat; the owner may raise it in `[nodes]`.
+    pub fn chat_grant_seconds(&self) -> u64 {
+        self.nodes
+            .as_ref()
+            .and_then(|nodes| nodes.chat_grant_hours)
+            .unwrap_or(CHAT_GRANT_HOURS)
+            * 3600
+    }
+
     pub fn validate(&self) -> Result<(), String> {
         if self.schema_version != SCHEMA_VERSION {
             return Err(format!(
@@ -354,6 +381,13 @@ impl Registry {
             && !is_plain_name(&node.id)
         {
             return Err(format!("node id `{}` must be a plain name", node.id));
+        }
+        if let Some(hours) = self.nodes.as_ref().and_then(|nodes| nodes.chat_grant_hours)
+            && !(MIN_CHAT_GRANT_HOURS..=MAX_CHAT_GRANT_HOURS).contains(&hours)
+        {
+            return Err(format!(
+                "nodes.chat_grant_hours is {hours}; use {MIN_CHAT_GRANT_HOURS} to {MAX_CHAT_GRANT_HOURS}"
+            ));
         }
         let mut peer_ids = HashSet::new();
         let mut fingerprints = HashSet::new();
@@ -615,6 +649,20 @@ mod tests {
         ))
         .expect("parses");
         assert!(registry.validate().is_err());
+    }
+
+    #[test]
+    fn chat_grant_hours_is_validated() {
+        let base = "schema_version = 1\n[machine]\nid = \"m\"\nos = \"windows\"\n[control_plane]\nremote = \"r\"\nrevision = \"main\"\n";
+        let with: Registry =
+            toml::from_str(&format!("{base}[nodes]\nchat_grant_hours = 24\n")).expect("parses");
+        with.validate().expect("valid");
+        for hours in [0, 721] {
+            let bad: Registry =
+                toml::from_str(&format!("{base}[nodes]\nchat_grant_hours = {hours}\n"))
+                    .expect("parses");
+            assert!(bad.validate().is_err(), "chat_grant_hours = {hours}");
+        }
     }
 
     #[test]

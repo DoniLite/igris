@@ -2,6 +2,7 @@
 //! `tools/list` descriptions, and its tests.
 
 pub(crate) mod focus;
+pub(crate) mod grants;
 pub(crate) mod ideas;
 pub(crate) mod kits;
 pub(crate) mod memory;
@@ -21,6 +22,7 @@ pub(crate) fn all() -> Vec<Value> {
     tools.extend(memory::tools());
     tools.extend(space::tools());
     tools.extend(tasks::tools());
+    tools.extend(grants::tools());
     tools.extend(messages::tools());
     tools.extend(workspace::tools());
     tools.extend(kits::tools());

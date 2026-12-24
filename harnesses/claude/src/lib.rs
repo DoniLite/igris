@@ -100,6 +100,12 @@ pub fn setup(exe: &str, home: &Path) -> Setup {
                     path: vec!["hooks", "SessionEnd"],
                     entries: vec![observe()],
                 },
+                // A grant asked from the chat waits for the person; ask
+                // outranks any allow the user has for Igris's tools.
+                ManagedList {
+                    path: vec!["permissions", "ask"],
+                    entries: vec![json!("mcp__igris__igris_node_grant")],
+                },
             ],
             keys: Vec::new(),
         }],
@@ -219,6 +225,27 @@ mod setup_tests {
                 serde_json::json!(["hook", "observe", "--harness", "claude-code"])
             );
         }
+    }
+
+    #[test]
+    fn granting_from_the_chat_asks_the_person_first() {
+        let setup = setup("C:/bin/igris.exe", Path::new("C:/home/.claude"));
+        let ask = setup.files[0]
+            .lists
+            .iter()
+            .find(|list| list.path == ["permissions", "ask"])
+            .expect("ask rule");
+        assert_eq!(
+            ask.entries,
+            [serde_json::json!("mcp__igris__igris_node_grant")]
+        );
+        assert!(
+            setup.files[0]
+                .lists
+                .iter()
+                .all(|list| list.path != ["permissions", "allow"]),
+            "Igris never adds an allow"
+        );
     }
 
     #[test]

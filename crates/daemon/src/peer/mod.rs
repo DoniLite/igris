@@ -330,15 +330,37 @@ fn error(status: StatusCode, message: &str) -> Response {
 
 /// Appends one line to the audit log, rotating it past its size limit.
 fn audit(path: &Path, peer: &str, target: &str, status: u16) {
+    write_audit(
+        path,
+        json!({
+            "time": clock::now(),
+            "peer": peer,
+            "request": target,
+            "status": status,
+        }),
+    );
+}
+
+/// Records a grant or revocation made from chat or confirmed in a terminal,
+/// so `igris node audit` shows who asked and how a person confirmed it.
+pub fn audit_change(path: &Path, peer: &str, request: &str, requested_by: &str, confirmed: &str) {
+    write_audit(
+        path,
+        json!({
+            "time": clock::now(),
+            "peer": peer,
+            "request": request,
+            "status": 200,
+            "requested_by": requested_by,
+            "confirmed": confirmed,
+        }),
+    );
+}
+
+fn write_audit(path: &Path, line: Value) {
     if fs::metadata(path).is_ok_and(|metadata| metadata.len() > AUDIT_LIMIT) {
         let _ = fs::rename(path, path.with_extension("log.1"));
     }
-    let line = json!({
-        "time": igris::adapters::clock::now(),
-        "peer": peer,
-        "request": target,
-        "status": status,
-    });
     if let Some(dir) = path.parent() {
         let _ = fs::create_dir_all(dir);
     }

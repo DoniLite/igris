@@ -221,6 +221,16 @@ Hermes runs a hook command only after the person approves it once in an interact
 
 Codex reads hooks from `hooks.json` or `[hooks]` in `config.toml`, and runs a new or changed hook only after the person trusts it with `/hooks`. Igris registers `PreToolUse`, `SessionStart`, `SubagentStart`, `SubagentStop`, and `SessionEnd` (3 seconds, the most Codex allows; it ends the session's focus). Codex does not support an `ask` decision yet (it marks the hook failed and lets the tool run), so Igris answers deny where its policy says ask; a hook error, timeout, or malformed answer can let the tool run, so only Codex's own rules and sandbox are hard limits. Checked against codex-cli 0.180.0-alpha.5 and the Codex hooks documentation on 2026-12-23.
 
+## Grants from chat
+
+An agent asks for a grant on a peer node with `igris_node_grant` (spec 0010 G2); a person confirms every one, and the agent only ever acts for its project's organization. `control` and `shares` are granted in a terminal only. Chat grants end after 12 hours unless the owner sets `[nodes] chat_grant_hours` in the registry.
+
+- Claude Code and OpenCode confirm through their own approval: `igris setup` adds an ask rule for the tool, which Igris owns and removes on `--remove` (`"mcp__igris__igris_node_grant"` in Claude Code's `permissions.ask`; `{"action": "igris_igris_node_grant", "resource": "*", "effect": "ask"}` in OpenCode's `permissions`). The grant applies when the person approves the call. A session run with its approvals bypassed bypasses this one too.
+- Every other harness (Codex, Hermes, Antigravity) gets a pending request: nothing is granted until a person runs `igris node confirm ID` in a terminal, which shows the request and asks; without a terminal, as in an agent's shell, it refuses. Requests expire after 10 minutes; `igris node pending` lists them and `--refuse` removes one. Hermes also gets `"mcp*igris_node_grant": ask` under `approvals.tools`, so it asks before the request is even made.
+- `igris_node_revoke` needs no confirmation: it only takes access away.
+
+Every grant and revocation made this way is in `igris node audit`, with who asked and how it was confirmed.
+
 ## Control capability matrix
 
 What each harness can enforce through its documented configuration, verified against official documentation on 2026-12-22. "Not documented" means Igris must not rely on it. Igris reports a policy rule a harness cannot express instead of claiming it is enforced.

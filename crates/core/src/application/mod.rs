@@ -7,6 +7,7 @@ pub mod memory;
 pub mod model_profile;
 pub mod node;
 pub mod org;
+pub mod pending_grants;
 pub mod policy;
 pub mod project_files;
 pub mod registry;

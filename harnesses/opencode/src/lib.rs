@@ -128,7 +128,11 @@ pub fn setup(exe: &str, home: &Path) -> Setup {
         files: vec![SetupFile {
             format: Format::Json,
             path: home.join("opencode.json"),
-            lists: Vec::new(),
+            // A grant asked from the chat waits for the person.
+            lists: vec![ManagedList {
+                path: vec!["permissions"],
+                entries: vec![json!({"action": "igris_igris_node_grant", "resource": "*", "effect": "ask"})],
+            }],
             keys: vec![ManagedKey {
                 path: vec!["mcp", "servers", "igris"],
                 value: json!({"type": "local", "command": [exe, "mcp", "serve"], "codemode": false}),
@@ -306,6 +310,14 @@ mod setup_tests {
             // Igris's tools are called directly, not through Code Mode.
             serde_json::json!({"type": "local", "command": ["C:/bin/igris.exe", "mcp", "serve"], "codemode": false})
         );
-        assert!(file.lists.is_empty());
+        // Granting from the chat waits for the person (OpenCode's last
+        // matching rule wins, so Igris's rule goes after the user's).
+        assert_eq!(file.lists[0].path, ["permissions"]);
+        assert_eq!(
+            file.lists[0].entries,
+            [
+                serde_json::json!({"action": "igris_igris_node_grant", "resource": "*", "effect": "ask"})
+            ]
+        );
     }
 }

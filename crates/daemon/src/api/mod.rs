@@ -3,6 +3,7 @@
 //! at once.
 
 mod doctor;
+mod grants;
 mod jobs;
 mod kits;
 mod memory;
@@ -38,6 +39,7 @@ pub(crate) fn routes() -> Router<AppState> {
         .merge(memory::routes())
         .merge(tasks::routes())
         .merge(peers::routes())
+        .merge(grants::routes())
         .merge(workspace::routes())
         .merge(kits::routes())
 }
