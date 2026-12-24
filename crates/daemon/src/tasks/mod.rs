@@ -98,6 +98,9 @@ pub struct Tasks {
     pub(crate) entries: Mutex<Vec<Arc<Entry>>>,
     /// Told the id of each task or observed session that ends.
     pub(crate) ended: std::sync::OnceLock<Ended>,
+    /// Launched tasks found unfinished at start: they ended with the node,
+    /// told once something listens.
+    restarted: Mutex<Vec<String>>,
 }
 
 /// What hears that a task or observed session ended.
@@ -109,6 +112,7 @@ impl Tasks {
     /// run, so they keep their status.
     pub fn open(dir: PathBuf, signals: PathBuf) -> Result<Tasks, String> {
         let mut entries = Vec::new();
+        let mut restarted = Vec::new();
         if dir.is_dir() {
             let read = fs::read_dir(&dir)
                 .map_err(|error| format!("cannot read {}: {error}", dir.display()))?;
@@ -125,6 +129,7 @@ impl Tasks {
                     task.error = Some("node restarted".to_owned());
                     task.ended.get_or_insert_with(clock::now);
                     save(&record, &task)?;
+                    restarted.push(task.id.clone());
                 }
                 let lines: VecDeque<String> = fs::read_to_string(item.path().join("log.txt"))
                     .map(|text| text.lines().map(str::to_owned).collect())
@@ -143,6 +148,7 @@ impl Tasks {
             signals,
             entries: Mutex::new(entries),
             ended: std::sync::OnceLock::new(),
+            restarted: Mutex::new(restarted),
         })
     }
 
@@ -154,6 +160,9 @@ impl Tasks {
     /// Sets what hears that a task or observed session ended; once.
     pub fn on_end(&self, ended: Ended) {
         let _ = self.ended.set(ended);
+        for id in std::mem::take(&mut *lock(&self.restarted)) {
+            self.announce_end(&id);
+        }
     }
 
     pub(crate) fn announce_end(&self, id: &str) {
@@ -263,5 +272,19 @@ mod tests {
                 .expect("json");
         assert_eq!(saved.status, TaskStatus::Failed);
         assert!(tasks.list(Some("other")).is_empty());
+        // Grants peers gave the task end with it, once something listens.
+        let heard: Arc<Mutex<Vec<String>>> = Arc::default();
+        let sink = heard.clone();
+        tasks.on_end(Arc::new(move |id: &str| {
+            sink.lock().expect("heard").push(id.to_owned())
+        }));
+        assert_eq!(*heard.lock().expect("heard"), ["t-1"]);
+        let again = Tasks::open(dir, scratch.dir.join("signals")).expect("reopen");
+        let quiet: Arc<Mutex<Vec<String>>> = Arc::default();
+        let sink = quiet.clone();
+        again.on_end(Arc::new(move |id: &str| {
+            sink.lock().expect("quiet").push(id.to_owned())
+        }));
+        assert!(quiet.lock().expect("quiet").is_empty(), "announced twice");
     }
 }
