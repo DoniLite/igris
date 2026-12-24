@@ -1,7 +1,11 @@
-//! Repository tasks. `cargo xtask docs` writes the generated documentation
+//! Repository tasks: `cargo xtask release` and `changes check` (see
+//! `release.rs`), and the documentation. `cargo xtask docs` writes the generated documentation
 //! (`docs/reference/mcp.md`, `llms.txt`, `llms-full.txt`); `--check` fails
 //! when it is stale, when a page has no front matter, when a page is
 //! missing from `docs/SUMMARY.md`, or when the summary links a missing page.
+
+mod changes;
+mod release;
 
 use serde_json::Value;
 use std::path::Path;
@@ -11,9 +15,24 @@ const BASE_URL: &str = "https://github.com/DoniLite/igris/blob/main/";
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    if args.first().map(String::as_str) != Some("docs") {
-        eprintln!("usage: cargo xtask docs [--check]");
-        std::process::exit(2);
+    let words: Vec<&str> = args.iter().map(String::as_str).collect();
+    let done = match words.as_slice() {
+        ["docs", ..] => None,
+        ["release", "preview"] => Some(release::preview()),
+        ["release", "prepare"] => Some(release::prepare(false)),
+        ["release", "prepare", "--local"] => Some(release::prepare(true)),
+        ["changes", "check", rest @ ..] => Some(changes_check(rest)),
+        _ => {
+            eprintln!("{USAGE}");
+            std::process::exit(2);
+        }
+    };
+    if let Some(done) = done {
+        if let Err(error) = done {
+            eprintln!("xtask: {error}");
+            std::process::exit(1);
+        }
+        return;
     }
     let check = args.iter().any(|arg| arg == "--check");
     let root = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -35,6 +54,31 @@ fn main() {
             std::process::exit(1);
         }
     }
+}
+
+const USAGE: &str = "usage: cargo xtask docs [--check] | release preview | release prepare [--local] | changes check [--base REF --head-ref NAME --body-file FILE]";
+
+/// `changes check` with its optional pull request arguments.
+fn changes_check(rest: &[&str]) -> Result<(), String> {
+    let mut base = None;
+    let mut head_ref = String::new();
+    let mut body = String::new();
+    let mut words = rest.iter();
+    while let Some(word) = words.next() {
+        let value = words
+            .next()
+            .ok_or_else(|| format!("{word} needs a value\n{USAGE}"))?;
+        match *word {
+            "--base" => base = Some(value.to_string()),
+            "--head-ref" => head_ref = value.to_string(),
+            "--body-file" => {
+                body = std::fs::read_to_string(value)
+                    .map_err(|error| format!("cannot read {value}: {error}"))?
+            }
+            _ => return Err(USAGE.to_owned()),
+        }
+    }
+    release::check(base.as_deref(), &head_ref, &body)
 }
 
 /// A page's `title` and `description` from its leading `---` block.

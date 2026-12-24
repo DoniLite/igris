@@ -1,0 +1,25 @@
+type = "kit"
+schema = 1
+name = "release"
+version = "0.1.0"
+description = "Prepares an Igris release from the changelog fragments: computes the version, writes the changelog section, bumps the version, starts the release build without publishing, and opens the release pull request. It never tags and never merges; it runs the repository's own `cargo xtask release`."
+
+[runtime]
+kind = "none"
+
+[[functions]]
+name = "preview"
+description = "The next version and the changelog section the fragments in changes/ make, without changing anything."
+run = ["cargo", "xtask", "release", "preview"]
+input = "args"
+time_limit = 900
+
+[[functions]]
+name = "prepare"
+description = "From an up-to-date, clean main: the release/vX.Y.Z branch with the changelog section, fragments removed, and version bumped, pushed; the release build started on it without publishing; the release pull request opened. A person merges it, which tags and publishes."
+run = ["cargo", "xtask", "release", "prepare"]
+input = "args"
+time_limit = 1800
+
+[uses]
+env = ["CARGO_HOME", "RUSTUP_HOME"]

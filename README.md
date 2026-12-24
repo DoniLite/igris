@@ -5,7 +5,7 @@
 
 Igris is a local control plane for AI coding harnesses. It gives Claude Code, Codex, OpenCode, Hermes Agent, and Antigravity CLI one shared place for your project context, your rules, and the work they hand to each other, on one machine or across several. Each harness keeps its model, its tools, and its own permissions.
 
-> **Status: pre-release.** Igris is approaching its first release, v0.1.0. Until then, build it from source; the install scripts below work from that release on. Formats and interfaces may still change.
+> **Status: v0.1.0, the first release.** Releases in 0.x keep your files, the MCP tools, and the documented commands working; a change that breaks one comes with a migration and a deprecation period. [Releases and compatibility](docs/releases.md) says exactly what is promised.
 
 ## What it does
 
@@ -37,25 +37,19 @@ Any other harness or script can run tasks too: declare it as an executor in the 
 
 ## Quick start
 
-Build from source with a current stable Rust toolchain:
-
-```sh
-git clone https://github.com/DoniLite/igris
-cd igris
-cargo build --release      # target/release/igris(.exe)
-```
-
-From v0.1.0, install a release instead; the scripts verify each download against the release's `SHA256SUMS`:
+On Windows, run this in PowerShell (not the Command Prompt):
 
 ```powershell
-irm https://github.com/DoniLite/igris/releases/latest/download/install.ps1 | iex       # Windows
+irm https://github.com/DoniLite/igris/releases/latest/download/install.ps1 | iex
 ```
+
+On Linux or macOS, in a shell:
 
 ```sh
-curl -fsSL https://github.com/DoniLite/igris/releases/latest/download/install.sh | sh  # Linux, macOS
+curl -fsSL https://github.com/DoniLite/igris/releases/latest/download/install.sh | sh
 ```
 
-Then connect your harnesses and create your workspace:
+The scripts verify the download against the release's `SHA256SUMS`, and its build provenance when the GitHub CLI is signed in. Open a new terminal, then connect your harnesses and create your workspace:
 
 ```sh
 igris setup              # preview what would change
@@ -63,7 +57,9 @@ igris setup --apply      # add the MCP server and hooks; start the daemon at log
 igris space start        # guided first run: create or join a workspace, find your projects
 ```
 
-Open any connected harness in one of your projects and ask it what the project is about: it reads the context package through `igris_context`. `igris setup --remove --apply` takes every Igris entry out again.
+Open any connected harness in one of your projects and ask it what the project is about: it reads the context package through `igris_context`. `igris setup --remove --apply` takes every Igris entry out again. `igris update` installs the next release.
+
+To build from source instead, with a current stable Rust toolchain: `git clone https://github.com/DoniLite/igris`, then `cargo build --release` in it (`target/release/igris`, `igris.exe` on Windows).
 
 ## Learn more
 

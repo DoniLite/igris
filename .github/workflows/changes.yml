@@ -1,0 +1,45 @@
+name: Changelog fragments
+
+# Every fragment in changes/ is valid, and a pull request that changes code
+# or configuration carries one, or the line "No user-visible change." in
+# its description (spec 0016 §6). Editing the description runs it again.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    types: [opened, synchronize, reopened, edited]
+
+permissions: {}
+
+concurrency:
+  group: changes-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  fragments:
+    name: Changelog fragments
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Check out source
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+      - name: Install stable Rust
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: stable
+      - name: Check the fragments
+        if: github.event_name != 'pull_request'
+        run: cargo xtask changes check
+      - name: Check the pull request
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          BODY: ${{ github.event.pull_request.body }}
+        run: |
+          printf '%s' "$BODY" > "$RUNNER_TEMP/body.md"
+          cargo xtask changes check --base "$BASE_SHA" --head-ref "$HEAD_REF" --body-file "$RUNNER_TEMP/body.md"

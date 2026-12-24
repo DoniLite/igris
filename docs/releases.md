@@ -57,14 +57,14 @@ The version a release gets comes from its changelog entries, not from commit mes
 
 ## How a change reaches a release
 
-**Until v0.1.0**, changes land on `main` as they pass CI, and the changelog is written by hand.
+Up to v0.1.0, changes landed on `main` as they passed CI, and the changelog was written by hand. Since v0.1.0:
 
-**After v0.1.0:**
+1. Every change goes through a pull request. `main` is protected: CI on Linux and Windows and the fragment check must pass, nothing is pushed directly, and the branch is never force-pushed or deleted. macOS is checked too but not required, because GitHub does not always find a macOS runner.
+2. A pull request that changes code or configuration adds a changelog fragment, `changes/<short-name>.md`: its type in front matter (`added`, `changed`, `fixed`, `deprecated`, `removed`, `security`, or `breaking`), then one to three sentences for the people using Igris (format in [changes/README.md](../changes/README.md)). A pull request without a user-visible change says `No user-visible change.` on a line of its description. Changes to `docs/`, tests, and Markdown files need no fragment. CI checks every fragment and runs the check again when the description is edited.
+3. To release, a person runs the repository's `release` kit from an up-to-date `main`: `igris kit call release preview` shows the next version and its changelog section, and `igris kit call release prepare` writes that section, removes the fragments, bumps the version, pushes the `release/vX.Y.Z` branch, starts the release build without publishing on it, and opens the release pull request. `igris kit accept release` approves each version of the kit once; without Igris, `cargo xtask release preview|prepare` does the same. It never tags and never merges.
+4. A person reviews and merges the release pull request. Merging it tags the merge commit and publishes the release in the same run (`tag.yml` calls `release.yml`); the release notes are the version's changelog section.
 
-1. Every change goes through a pull request. `main` is protected: CI must be green and nothing is pushed directly.
-2. A pull request that changes behaviour adds a changelog fragment, `changes/<short-name>.md`: its type in front matter (`added`, `changed`, `fixed`, `deprecated`, `removed`, `security`, or `breaking`), then one to three sentences for the people using Igris. A pull request without a user-visible change says `No user-visible change.` in its description.
-3. To release, the repository's `release` kit gathers the fragments into a new changelog section, computes the version, bumps it, runs the release build without publishing, and opens a release pull request. It never tags and never merges.
-4. A person reviews and merges the release pull request. Merging it tags the version and publishes the release in the same run.
+The version comes from the fragments: `breaking` or `removed` makes the next `0.X.0`, any other type the next `0.x.Y`.
 
 GitHub sometimes cannot find a macOS runner. Publishing waits for all five builds, so nothing is released half-built; re-running the failed jobs (`gh run rerun <run> --failed`) completes it.
 
