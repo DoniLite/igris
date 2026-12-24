@@ -26,6 +26,8 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
         if current != Some(&finding.project) {
             if finding.project == autostart::TARGET {
                 println!("daemon");
+            } else if finding.project == INSTALL {
+                println!("install");
             } else if harnesses::find(&finding.project).is_some() {
                 println!("setup {}", finding.project);
             } else {
@@ -65,8 +67,31 @@ fn findings(args: &[String]) -> Result<(PathBuf, Vec<doctor::Finding>), String> 
     );
     findings.extend(setup_findings(args, &state_dir)?);
     findings.extend(daemon_findings(args, &registry_path, &state_dir)?);
+    findings.push(install_finding(&registry_path));
     Ok((registry_path, findings))
 }
+
+/// What is installed: the channel updates follow and what a rollback
+/// goes back to (spec 0015 E1).
+fn install_finding(registry_path: &Path) -> doctor::Finding {
+    let (severity, message) = match ::update::install::load(&::update::install::path(registry_path))
+    {
+        Ok(install) => (
+            Severity::Ok,
+            super::update::status_text(&install).replace('\n', "; "),
+        ),
+        Err(problem) => (Severity::Problem, problem),
+    };
+    doctor::Finding {
+        severity,
+        project: INSTALL.to_owned(),
+        harness: None,
+        message,
+    }
+}
+
+/// The doctor group of the install state.
+const INSTALL: &str = "install";
 
 fn label(severity: Severity) -> &'static str {
     match severity {

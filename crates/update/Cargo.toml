@@ -7,5 +7,7 @@ repository.workspace = true
 description = "Release download, verification, and self-replacement for Igris"
 
 [dependencies]
+serde = { version = "1", features = ["derive"] }
 sha2 = "0.10"
+toml = "0.9"
 ureq = "3"
