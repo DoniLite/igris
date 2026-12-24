@@ -915,8 +915,10 @@ dependencies = [
  "igris-mcp",
  "igris-opencode",
  "igris-update",
+ "libc",
  "rpassword",
  "serde_json",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

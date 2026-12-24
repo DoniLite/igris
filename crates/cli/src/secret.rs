@@ -168,28 +168,72 @@ fn launch(program: &str, args: &[String], given: &[secrets::Given]) -> Result<i3
     for secret in given {
         command.env(&secret.env, &secret.value);
     }
+    process_tree::prepare(&mut command);
+    let mut signals = process_tree::Signals::install()?;
     let mut child = command
         .spawn()
         .map_err(|error| format!("cannot start `{program}`: {error}"))?;
+    let mut tree = process_tree::ProcessTree::contain(&mut child)?;
+    signals.activate(&tree);
+
     let pairs: Vec<(String, String)> = given
         .iter()
         .map(|secret| (secret.id.clone(), secret.value.clone()))
         .collect();
     let redactor = std::sync::Arc::new(igris::domain::redact::Redactor::new(&pairs));
+    let (relay_tx, relay_rx) = std::sync::mpsc::channel();
     let out = child.stdout.take().map(|pipe| {
         let redactor = redactor.clone();
-        std::thread::spawn(move || relay(pipe, std::io::stdout(), &redactor))
+        let relay_tx = relay_tx.clone();
+        std::thread::spawn(move || {
+            let result = relay(pipe, std::io::stdout(), &redactor);
+            if let Err(error) = &result {
+                let _ = relay_tx.send(error.to_string());
+            }
+            result
+        })
     });
     let err = child.stderr.take().map(|pipe| {
         let redactor = redactor.clone();
-        std::thread::spawn(move || relay(pipe, std::io::stderr(), &redactor))
+        let relay_tx = relay_tx.clone();
+        std::thread::spawn(move || {
+            let result = relay(pipe, std::io::stderr(), &redactor);
+            if let Err(error) = &result {
+                let _ = relay_tx.send(error.to_string());
+            }
+            result
+        })
     });
+    drop(relay_tx);
+
+    let mut relay_error = None;
+    let status = loop {
+        while let Ok(error) = relay_rx.try_recv() {
+            relay_error.get_or_insert(error);
+            tree.terminate();
+        }
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) => std::thread::sleep(std::time::Duration::from_millis(10)),
+            Err(error) => return Err(format!("`{program}` did not finish: {error}")),
+        }
+    };
+    drop(tree);
     for handle in [out, err].into_iter().flatten() {
-        let _ = handle.join();
+        match handle.join() {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => {
+                relay_error.get_or_insert_with(|| error.to_string());
+            }
+            Err(_) => {
+                relay_error.get_or_insert_with(|| "output relay thread panicked".to_owned());
+            }
+        }
     }
-    let status = child
-        .wait()
-        .map_err(|error| format!("`{program}` did not finish: {error}"))?;
+    drop(signals);
+    if let Some(error) = relay_error {
+        return Err(format!("cannot relay `{program}` output: {error}"));
+    }
     #[cfg(unix)]
     {
         use std::os::unix::process::ExitStatusExt;
@@ -206,7 +250,7 @@ fn relay(
     mut from: impl Read,
     mut to: impl std::io::Write,
     redactor: &igris::domain::redact::Redactor,
-) {
+) -> std::io::Result<()> {
     let mut stream = redactor.stream();
     let mut pending: Vec<u8> = Vec::new();
     let mut buffer = [0u8; 8192];
@@ -215,18 +259,332 @@ fn relay(
             Ok(0) => break,
             Ok(read) => read,
             Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
-            Err(_) => break,
+            Err(error) => return Err(error),
         };
         pending.extend_from_slice(&buffer[..read]);
         let text = igris::domain::redact::take_utf8(&mut pending);
-        let _ = to.write_all(stream.push(&text).as_bytes());
-        let _ = to.flush();
+        to.write_all(stream.push(&text).as_bytes())?;
+        to.flush()?;
     }
     let rest = String::from_utf8_lossy(&pending).into_owned();
     let mut tail = stream.push(&rest);
     tail.push_str(&stream.finish());
-    let _ = to.write_all(tail.as_bytes());
-    let _ = to.flush();
+    to.write_all(tail.as_bytes())?;
+    to.flush()
+}
+
+#[cfg(windows)]
+mod process_tree {
+    use std::os::windows::io::AsRawHandle;
+    use std::os::windows::process::CommandExt;
+    use std::process::{Child, Command};
+    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::System::Console::{
+        CTRL_BREAK_EVENT, CTRL_C_EVENT, SetConsoleCtrlHandler,
+    };
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next,
+    };
+    use windows_sys::Win32::System::JobObjects::{
+        AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
+        SetInformationJobObject, TerminateJobObject,
+    };
+    use windows_sys::Win32::System::Threading::{
+        CREATE_SUSPENDED, OpenThread, ResumeThread, THREAD_SUSPEND_RESUME,
+    };
+
+    pub fn prepare(command: &mut Command) {
+        command.creation_flags(CREATE_SUSPENDED);
+    }
+
+    pub struct Signals;
+
+    impl Signals {
+        pub fn install() -> Result<Self, String> {
+            // SAFETY: a static handler that ignores console Ctrl+C and Ctrl+Break
+            // for this process while the launched child remains in the console.
+            let installed = unsafe { SetConsoleCtrlHandler(Some(control_handler), 1) };
+            if installed == 0 {
+                return Err(format!(
+                    "cannot handle console control events: {}",
+                    std::io::Error::last_os_error()
+                ));
+            }
+            Ok(Self)
+        }
+
+        pub fn activate(&mut self, _tree: &ProcessTree) {}
+    }
+
+    unsafe extern "system" fn control_handler(event: u32) -> i32 {
+        i32::from(event == CTRL_C_EVENT || event == CTRL_BREAK_EVENT)
+    }
+
+    impl Drop for Signals {
+        fn drop(&mut self) {
+            // SAFETY: removes the same static handler installed above.
+            unsafe {
+                SetConsoleCtrlHandler(Some(control_handler), 0);
+            }
+        }
+    }
+
+    pub struct ProcessTree(HANDLE);
+
+    impl ProcessTree {
+        pub fn contain(child: &mut Child) -> Result<Self, String> {
+            // SAFETY: Win32 calls operate on the newly-created job and child handles.
+            unsafe {
+                let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+                if job.is_null() {
+                    let error = std::io::Error::last_os_error();
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(format!("cannot create a job object: {error}"));
+                }
+                let tree = Self(job);
+                let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+                limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+                let set = SetInformationJobObject(
+                    job,
+                    JobObjectExtendedLimitInformation,
+                    (&limits as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(),
+                    std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+                );
+                if set == 0 || AssignProcessToJobObject(job, child.as_raw_handle() as HANDLE) == 0 {
+                    let error = std::io::Error::last_os_error();
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(format!("cannot contain the child process tree: {error}"));
+                }
+                if let Err(error) = resume_initial_thread(child.id()) {
+                    TerminateJobObject(job, 1);
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(format!("cannot resume the contained child: {error}"));
+                }
+                Ok(tree)
+            }
+        }
+
+        pub fn terminate(&mut self) {
+            // SAFETY: the job handle remains open until this value is dropped.
+            unsafe {
+                TerminateJobObject(self.0, 1);
+            }
+        }
+    }
+
+    fn resume_initial_thread(process_id: u32) -> std::io::Result<()> {
+        // The child was created suspended, so its primary thread is the only
+        // thread it can have. Assigning the process to the job before resuming
+        // closes the otherwise-uncontained child-spawn race.
+        unsafe {
+            let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+            if snapshot == INVALID_HANDLE_VALUE {
+                return Err(std::io::Error::last_os_error());
+            }
+            let mut entry: THREADENTRY32 = std::mem::zeroed();
+            entry.dwSize = std::mem::size_of::<THREADENTRY32>() as u32;
+            let mut found = false;
+            let mut failure = None;
+            if Thread32First(snapshot, &mut entry) != 0 {
+                loop {
+                    if entry.th32OwnerProcessID == process_id {
+                        found = true;
+                        let thread = OpenThread(THREAD_SUSPEND_RESUME, 0, entry.th32ThreadID);
+                        if thread.is_null() {
+                            failure = Some(std::io::Error::last_os_error());
+                            break;
+                        }
+                        loop {
+                            let previous = ResumeThread(thread);
+                            if previous == u32::MAX {
+                                failure = Some(std::io::Error::last_os_error());
+                                break;
+                            }
+                            if previous <= 1 {
+                                break;
+                            }
+                        }
+                        CloseHandle(thread);
+                        break;
+                    }
+                    if Thread32Next(snapshot, &mut entry) == 0 {
+                        break;
+                    }
+                }
+            }
+            CloseHandle(snapshot);
+            if let Some(error) = failure {
+                return Err(error);
+            }
+            if !found {
+                return Err(std::io::Error::other(
+                    "the suspended child thread was not found",
+                ));
+            }
+            Ok(())
+        }
+    }
+
+    impl Drop for ProcessTree {
+        fn drop(&mut self) {
+            // Closing the job kills every process it contains.
+            unsafe {
+                CloseHandle(self.0);
+            }
+        }
+    }
+}
+
+#[cfg(unix)]
+mod process_tree {
+    use std::process::{Child, Command};
+    use std::sync::atomic::{AtomicI32, AtomicUsize, Ordering};
+
+    static ACTIVE_GROUP: AtomicI32 = AtomicI32::new(0);
+    static PENDING_SIGNALS: AtomicUsize = AtomicUsize::new(0);
+    const SIGNALS: [libc::c_int; 4] = [libc::SIGINT, libc::SIGTERM, libc::SIGHUP, libc::SIGQUIT];
+
+    pub fn prepare(command: &mut Command) {
+        use std::os::unix::process::CommandExt;
+        command.process_group(0);
+    }
+
+    pub struct Signals(Vec<(libc::c_int, libc::sigaction)>);
+
+    impl Signals {
+        pub fn install() -> Result<Self, String> {
+            ACTIVE_GROUP.store(0, Ordering::SeqCst);
+            PENDING_SIGNALS.store(0, Ordering::SeqCst);
+            let mut old = Vec::new();
+            for signal in SIGNALS {
+                // SAFETY: sigaction is initialized before registration and each old
+                // handler is retained so it can be restored when launch finishes.
+                unsafe {
+                    let mut action: libc::sigaction = std::mem::zeroed();
+                    action.sa_sigaction = std::mem::transmute::<
+                        extern "C" fn(libc::c_int),
+                        libc::sighandler_t,
+                    >(forward_signal);
+                    action.sa_flags = 0;
+                    libc::sigemptyset(&mut action.sa_mask);
+                    let mut previous: libc::sigaction = std::mem::zeroed();
+                    if libc::sigaction(signal, &action, &mut previous) != 0 {
+                        for (installed, previous) in old.drain(..) {
+                            libc::sigaction(installed, &previous, std::ptr::null_mut());
+                        }
+                        return Err(format!(
+                            "cannot forward signals: {}",
+                            std::io::Error::last_os_error()
+                        ));
+                    }
+                    old.push((signal, previous));
+                }
+            }
+            Ok(Self(old))
+        }
+
+        pub fn activate(&mut self, tree: &ProcessTree) {
+            ACTIVE_GROUP.store(tree.0, Ordering::SeqCst);
+            let pending = PENDING_SIGNALS.swap(0, Ordering::SeqCst);
+            for signal in SIGNALS {
+                if pending & signal_bit(signal) != 0 {
+                    // SAFETY: forwards a queued signal to this launch's process group.
+                    unsafe {
+                        libc::kill(-tree.0, signal);
+                    }
+                }
+            }
+        }
+    }
+
+    impl Drop for Signals {
+        fn drop(&mut self) {
+            ACTIVE_GROUP.store(0, Ordering::SeqCst);
+            for (signal, previous) in self.0.drain(..) {
+                // SAFETY: restores the disposition saved when the launch began.
+                unsafe {
+                    libc::sigaction(signal, &previous, std::ptr::null_mut());
+                }
+            }
+        }
+    }
+
+    fn signal_bit(signal: libc::c_int) -> usize {
+        1usize << signal as usize
+    }
+
+    extern "C" fn forward_signal(signal: libc::c_int) {
+        let group = ACTIVE_GROUP.load(Ordering::SeqCst);
+        if group != 0 {
+            // SAFETY: kill is async-signal-safe and targets only this child group.
+            unsafe {
+                libc::kill(-group, signal);
+            }
+            return;
+        }
+        let bit = signal_bit(signal);
+        PENDING_SIGNALS.fetch_or(bit, Ordering::SeqCst);
+        let group = ACTIVE_GROUP.load(Ordering::SeqCst);
+        if group != 0 && PENDING_SIGNALS.fetch_and(!bit, Ordering::SeqCst) & bit != 0 {
+            // SAFETY: closes the race where activation overlaps signal delivery.
+            unsafe {
+                libc::kill(-group, signal);
+            }
+        }
+    }
+
+    pub struct ProcessTree {
+        pgid: libc::pid_t,
+        terminated: bool,
+    }
+
+    impl ProcessTree {
+        pub fn contain(child: &mut Child) -> Result<Self, String> {
+            let pgid = match libc::pid_t::try_from(child.id()) {
+                Ok(pgid) => pgid,
+                Err(error) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(error.to_string());
+                }
+            };
+            Ok(Self {
+                pgid,
+                terminated: false,
+            })
+        }
+
+        pub fn terminate(&mut self) {
+            if self.terminated {
+                return;
+            }
+            self.terminated = true;
+            // SAFETY: signals the process group created for this launch.
+            let term_sent = unsafe { libc::kill(-self.pgid, libc::SIGTERM) } == 0;
+            if term_sent {
+                std::thread::sleep(std::time::Duration::from_millis(100));
+                // Do not signal a group that has already disappeared.
+                // SAFETY: probes and then kills only this launch's process group.
+                let remains = unsafe { libc::kill(-self.pgid, 0) } == 0
+                    || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM);
+                if remains {
+                    unsafe {
+                        libc::kill(-self.pgid, libc::SIGKILL);
+                    }
+                }
+            }
+        }
+    }
+
+    impl Drop for ProcessTree {
+        fn drop(&mut self) {
+            self.terminate();
+        }
+    }
 }
 
 /// The value, typed without being shown or read from standard input; never
@@ -312,5 +670,141 @@ mod tests {
             .map(str::to_owned)
             .to_vec();
         assert_eq!(positional(&args).as_deref(), Some("acme.coolify"));
+    }
+
+    fn test_path(name: &str) -> std::path::PathBuf {
+        std::env::temp_dir().join(format!("igris-secret-run-{name}-{}", std::process::id()))
+    }
+
+    fn marker_secret(name: &str, path: &std::path::Path) -> igris::application::secrets::Given {
+        igris::application::secrets::Given {
+            id: name.to_owned(),
+            env: name.to_owned(),
+            value: path.display().to_string(),
+        }
+    }
+
+    #[test]
+    fn launch_kills_a_grandchild_before_returning() {
+        let marker = test_path("grandchild-marker");
+        let _ = std::fs::remove_file(&marker);
+        let executable = std::env::current_exe().unwrap();
+        let args = [
+            "--exact".to_owned(),
+            "secret::tests::tree_test_child".to_owned(),
+            "--nocapture".to_owned(),
+        ];
+        let given = [marker_secret("IGRIS_TREE_MARKER", &marker)];
+
+        assert_eq!(
+            super::launch(executable.to_str().unwrap(), &args, &given).unwrap(),
+            0
+        );
+        std::thread::sleep(std::time::Duration::from_millis(900));
+        assert!(!marker.exists(), "grandchild survived launch");
+        let _ = std::fs::remove_file(marker);
+    }
+
+    // This test child must exit without waiting so the parent can verify cleanup.
+    #[allow(clippy::zombie_processes)]
+    #[test]
+    fn tree_test_child() {
+        let Ok(marker) = std::env::var("IGRIS_TREE_MARKER") else {
+            return;
+        };
+        let executable = std::env::current_exe().unwrap();
+        std::process::Command::new(executable)
+            .args([
+                "--exact",
+                "secret::tests::tree_test_grandchild",
+                "--nocapture",
+            ])
+            .env("IGRIS_TREE_MARKER", marker)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+    }
+
+    #[test]
+    fn tree_test_grandchild() {
+        let Ok(marker) = std::env::var("IGRIS_TREE_MARKER") else {
+            return;
+        };
+        std::thread::sleep(std::time::Duration::from_millis(600));
+        std::fs::write(marker, "survived").unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn sigterm_ends_the_child_process_group() {
+        let pid_file = test_path("sleep-pids");
+        let _ = std::fs::remove_file(&pid_file);
+        let executable = std::env::current_exe().unwrap();
+        let mut parent = std::process::Command::new(executable)
+            .args(["--exact", "secret::tests::signal_test_child", "--nocapture"])
+            .env("IGRIS_SIGNAL_PIDS", &pid_file)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let pids = loop {
+            if let Ok(contents) = std::fs::read_to_string(&pid_file) {
+                let pids: Vec<u32> = contents
+                    .lines()
+                    .filter_map(|line| line.parse().ok())
+                    .collect();
+                if pids.len() == 2 {
+                    break pids;
+                }
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "child sleeps did not start"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        };
+        assert!(
+            std::process::Command::new("kill")
+                .args(["-TERM", &parent.id().to_string()])
+                .status()
+                .unwrap()
+                .success()
+        );
+        let status = parent.wait().unwrap();
+        let survivors: Vec<u32> = pids
+            .iter()
+            .copied()
+            .filter(|pid| {
+                std::process::Command::new("kill")
+                    .args(["-0", &pid.to_string()])
+                    .status()
+                    .is_ok_and(|status| status.success())
+            })
+            .collect();
+        for pid in &survivors {
+            let _ = std::process::Command::new("kill")
+                .args(["-KILL", &pid.to_string()])
+                .status();
+        }
+        let _ = std::fs::remove_file(pid_file);
+        assert_eq!(status.code(), Some(128 + 15));
+        assert!(
+            survivors.is_empty(),
+            "sleep processes survived: {survivors:?}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn signal_test_child() {
+        let Ok(pid_file) = std::env::var("IGRIS_SIGNAL_PIDS") else {
+            return;
+        };
+        let shell =
+            format!("sleep 30 & echo $! >> '{pid_file}'; sleep 30 & echo $! >> '{pid_file}'; wait");
+        let code = super::launch("sh", &["-c".to_owned(), shell], &[]).unwrap();
+        std::process::exit(code);
     }
 }
