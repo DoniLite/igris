@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.2 (2026-12-24)
+
+### Changed
+
+- Both macOS binaries of a release now build in one job on one Apple silicon runner, so a release waits for one macOS runner instead of two.
+
 ## 0.1.1 (2026-12-24)
 
 ### Changed
