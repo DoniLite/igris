@@ -1,6 +1,7 @@
 # Igris
 
 [![Rust CI](https://github.com/DoniLite/igris/actions/workflows/ci.yml/badge.svg)](https://github.com/DoniLite/igris/actions/workflows/ci.yml)
+[![Latest tag](https://img.shields.io/github/v/tag/DoniLite/igris?sort=semver&label=tag)](https://github.com/DoniLite/igris/tags)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
 Igris is a local control plane for AI coding harnesses. It gives Claude Code, Codex, OpenCode, Hermes Agent, and Antigravity CLI one shared place for your project context, your rules, and the work they hand to each other, on one machine or across several. Each harness keeps its model, its tools, and its own permissions.
@@ -37,6 +38,8 @@ Any other harness or script can run tasks too: declare it as an executor in the 
 
 ## Quick start
 
+You need Git and at least one supported harness, signed in. [Getting started](docs/getting-started.md#prerequisites) lists every prerequisite.
+
 On Windows, run this in PowerShell (not the Command Prompt):
 
 ```powershell
@@ -64,14 +67,10 @@ To build from source instead, with a current stable Rust toolchain: `git clone h
 ## Learn more
 
 - [Getting started](docs/getting-started.md): from install to a first task in a few minutes.
-- [Guide](docs/guide.md): the MCP tools, the workspace, kits, secrets, memory, nodes and grants, organization sharing, tasks, extensions, and ideas.
-- [Integrations](docs/integrations.md): how agents set up reactions to forge issues, CI, or a schedule with kits.
-- [Harnesses](docs/harnesses.md): what `igris setup` writes for each harness, and how policies apply.
-- [HTTP API](docs/api.md): the daemon's loopback API.
-- [Workspace formats](docs/formats/workspace.md) and [kit manifests](docs/formats/kits.md).
-- [Releases and compatibility](docs/releases.md): what a release contains, what never breaks, and how changes ship.
-- [Distribution and updates](docs/distribution.md), [architecture](docs/architecture.md), and [source evolution](docs/evolution.md).
-- [CHANGELOG](CHANGELOG.md).
+- [Overview](docs/index.md) and [concepts](docs/concepts.md): how the pieces fit, and the words Igris uses.
+- Guides, one per task: [context and memory](docs/guides/context-and-memory.md), [workspace](docs/guides/workspace.md), [kits](docs/guides/kits.md), [secrets](docs/guides/secrets.md), [tasks and fleet](docs/guides/tasks-and-fleet.md), [machines and grants](docs/guides/machines-and-grants.md), [organizations](docs/guides/organizations.md), [integrations](docs/guides/integrations.md), [ideas and focus](docs/guides/ideas-and-focus.md), [extensions](docs/guides/extensions.md), and [updating and evolving Igris](docs/guides/updating-and-evolving.md).
+- Reference: [CLI](docs/reference/cli.md), [MCP tools](docs/reference/mcp.md), [HTTP API](docs/reference/api.md), [harness setup](docs/reference/harnesses.md), [workspace formats](docs/reference/formats/workspace.md), and [kit manifests](docs/reference/formats/kits.md).
+- [Security](docs/security.md), [releases and compatibility](docs/releases.md), and the [CHANGELOG](CHANGELOG.md).
 
 ## Contributing
 

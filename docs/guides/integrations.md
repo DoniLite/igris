@@ -11,7 +11,7 @@ This guide is for coding agents (and the people asking them) who want Igris to r
 
 | Need | Use |
 |---|---|
-| Start a task, here or on another node | `"$IGRIS_EXE" task spawn --harness H --project P --title T --instruction-file F [--node PEER] [--group G]` from inside a kit that lists `tasks` in `uses.igris` ([kits](formats/kits.md#calling-a-kit)) |
+| Start a task, here or on another node | `"$IGRIS_EXE" task spawn --harness H --project P --title T --instruction-file F [--node PEER] [--group G]` from inside a kit that lists `tasks` in `uses.igris` ([kits](../reference/formats/kits.md#calling-a-kit)) |
 | Talk to the forge | its own CLI and login (`gh`, `glab`), run by the kit like any program; or a token the person stores with `igris secret set` for the project, given by `igris secret run` |
 | Run it on a schedule | what the machine has: a cron entry or systemd timer (Linux), launchd (macOS), Task Scheduler (Windows), or a job of the CI the user already runs |
 | Follow what started | `igris fleet --group G --follow`, the group's board (`igris group notes G`) |

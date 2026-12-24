@@ -35,7 +35,7 @@ The local registry describes which repositories, tools, contexts, and model prof
 
 ## Installation and updates
 
-Igris is installed per user from a stable release and updated through its own CLI, independently of harness updates. Harnesses point to a stable Igris executable path, while machine registry and index data live outside the installation directory. See [Distribution and updates](distribution.md) for the release, verification, setup, and uninstall contract, and [Local Igris evolution](evolution.md) for agent-driven source changes shared across machines.
+Igris is installed per user from a stable release and updated through its own CLI, independently of harness updates. Harnesses point to a stable Igris executable path, while machine registry and index data live outside the installation directory. See [Distribution and updates](guides/updating-and-evolving.md) for the release, verification, setup, and uninstall contract, and [Local Igris evolution](guides/updating-and-evolving.md#evolving-igris-itself) for agent-driven source changes shared across machines.
 
 ## Data and trust rules
 

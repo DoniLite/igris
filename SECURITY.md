@@ -1,6 +1,6 @@
 # Security policy
 
-Igris is pre-release software. It is not a sandbox and does not replace operating-system or harness permissions: agents run as your user, and a harness's own approvals remain the barrier around what an agent may run.
+This file is the reporting policy; [docs/security.md](docs/security.md) explains the guarantees in more detail. Igris is not a sandbox and does not replace operating-system or harness permissions: agents run as your user, and a harness's own approvals remain the barrier around what an agent may run.
 
 A process running as your user, an agent's shell command included, can do what you can: read the daemon's loopback token, edit the registry, or call the local API as you. The organization scoping of that API and of the MCP tools keeps well-behaved agents inside their project; it is not a barrier against code that runs as you. That barrier is the harness's approvals and sandbox, and the operating system.
 

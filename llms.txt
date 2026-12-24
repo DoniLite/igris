@@ -6,16 +6,26 @@ The whole documentation in one file: llms-full.txt.
 
 ## Docs
 
+- [Overview](https://github.com/DoniLite/igris/blob/main/docs/index.md): What Igris adds to the coding harnesses you already use, and how its pieces fit together.
 - [Getting started](https://github.com/DoniLite/igris/blob/main/docs/getting-started.md): Install Igris, connect your harnesses, create your workspace, and see it work in a few minutes.
-- [Guide](https://github.com/DoniLite/igris/blob/main/docs/guide.md): The MCP tools, the workspace, kits, secrets, memory, nodes and grants, organization sharing, tasks, extensions, and ideas, with examples.
-- [Integrations with kits](https://github.com/DoniLite/igris/blob/main/docs/integrations.md): How an agent makes Igris react to forge issues, CI, or a schedule with a kit and the machine's own scheduler.
-- [Harness setup](https://github.com/DoniLite/igris/blob/main/docs/harnesses.md): What igris setup writes for each harness, how policies apply, and how each harness is launched for tasks.
+- [Concepts](https://github.com/DoniLite/igris/blob/main/docs/concepts.md): The words Igris uses (workspace, project, kit, node, grant, task, and more), each explained once.
+- [Context and memory](https://github.com/DoniLite/igris/blob/main/docs/guides/context-and-memory.md): How every harness gets the same project context, keeps a living session record, and searches past work.
+- [Workspace](https://github.com/DoniLite/igris/blob/main/docs/guides/workspace.md): Your rules, contexts, projects, documents, and kits, in a Git repository of plain files that follows you to every machine.
+- [Kits](https://github.com/DoniLite/igris/blob/main/docs/guides/kits.md): Scripts and CLIs packaged with their runtime, which follow you to every machine and run for whoever needs them.
+- [Secrets](https://github.com/DoniLite/igris/blob/main/docs/guides/secrets.md): Give Igris the tokens your work needs; they stay on the machine and reach only the processes Igris launches for the right project.
+- [Tasks and fleet](https://github.com/DoniLite/igris/blob/main/docs/guides/tasks-and-fleet.md): Start another harness on a task in its own worktree, here or on another machine, and follow many tasks at once.
+- [Machines and grants](https://github.com/DoniLite/igris/blob/main/docs/guides/machines-and-grants.md): Pair Igris nodes on several machines over mutual TLS and decide, per organization, project, or session, what each may do.
+- [Organizations](https://github.com/DoniLite/igris/blob/main/docs/guides/organizations.md): Serve an organization's rules, documents, and kits to the people working on its projects.
+- [Integrations with kits](https://github.com/DoniLite/igris/blob/main/docs/guides/integrations.md): How an agent makes Igris react to forge issues, CI, or a schedule with a kit and the machine's own scheduler.
+- [Ideas and focus](https://github.com/DoniLite/igris/blob/main/docs/guides/ideas-and-focus.md): Keep ideas out of the current work, and point a session at any project from wherever the harness started.
+- [Extensions](https://github.com/DoniLite/igris/blob/main/docs/guides/extensions.md): Add your own `igris <name>` commands, the way Git runs its subcommands.
+- [Updating and evolving Igris](https://github.com/DoniLite/igris/blob/main/docs/guides/updating-and-evolving.md): How Igris installs and updates itself, and how your agents can change Igris for you, safely, across machines.
 - [Releases and compatibility](https://github.com/DoniLite/igris/blob/main/docs/releases.md): What a release contains, what never breaks between versions, and how a change reaches a release.
-- [Distribution and updates](https://github.com/DoniLite/igris/blob/main/docs/distribution.md): How Igris is installed, verified, updated, and rolled back, independently of the harnesses.
-- [Source evolution](https://github.com/DoniLite/igris/blob/main/docs/evolution.md): Changing Igris itself on one machine and keeping the change across releases and machines.
+- [Security](https://github.com/DoniLite/igris/blob/main/docs/security.md): What Igris guarantees, what it does not, and where the real barriers are.
 - [Architecture](https://github.com/DoniLite/igris/blob/main/docs/architecture.md): The pieces of Igris and how they talk: the CLI, the MCP server, hooks, the daemon, and peers.
 - [CLI reference](https://github.com/DoniLite/igris/blob/main/docs/reference/cli.md): Every igris command and flag, with what it does and an example.
 - [MCP tools reference](https://github.com/DoniLite/igris/blob/main/docs/reference/mcp.md): Every tool the Igris MCP server offers to a harness, with its parameters.
-- [HTTP API](https://github.com/DoniLite/igris/blob/main/docs/api.md): The daemon's loopback HTTP API: authentication, scoping, and every endpoint.
-- [Workspace formats](https://github.com/DoniLite/igris/blob/main/docs/formats/workspace.md): The typed files of an Igris workspace and a repository's .igris/ files, field by field.
-- [Kit manifests](https://github.com/DoniLite/igris/blob/main/docs/formats/kits.md): The kit.toml format: runtimes, functions, parameters, and what a kit may use.
+- [HTTP API](https://github.com/DoniLite/igris/blob/main/docs/reference/api.md): The daemon's loopback HTTP API: authentication, scoping, and every endpoint.
+- [Harness setup](https://github.com/DoniLite/igris/blob/main/docs/reference/harnesses.md): What igris setup writes for each harness, how policies apply, and how each harness is launched for tasks.
+- [Workspace formats](https://github.com/DoniLite/igris/blob/main/docs/reference/formats/workspace.md): The typed files of an Igris workspace and a repository's .igris/ files, field by field.
+- [Kit manifests](https://github.com/DoniLite/igris/blob/main/docs/reference/formats/kits.md): The kit.toml format: runtimes, functions, parameters, and what a kit may use.

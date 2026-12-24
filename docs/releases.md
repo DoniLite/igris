@@ -16,7 +16,7 @@ Each release is one GitHub release of `DoniLite/igris`, built by CI from a versi
 - `VERSION`, `COMMIT` (the source commit the binaries were built from), and `SHA256SUMS` covering every file;
 - build provenance attestations, which `gh attestation verify` checks.
 
-There is one channel, `stable`. An install that carries your own changes to Igris (the `evolved` channel, see [source evolution](evolution.md)) follows `stable` and replays those changes on each release. The release notes are the version's section of the [CHANGELOG](../CHANGELOG.md).
+There is one channel, `stable`. An install that carries your own changes to Igris (the `evolved` channel, see [source evolution](guides/updating-and-evolving.md#evolving-igris-itself)) follows `stable` and replays those changes on each release. The release notes are the version's section of the [CHANGELOG](../CHANGELOG.md).
 
 ## Public surfaces
 
@@ -24,7 +24,7 @@ These are promises. A change to one follows the rules in [Versions](#versions):
 
 - **Files you own**: the registry (`registry.toml`), the workspace's typed files (`schema = 1`), `kit.toml`, a repository's `.igris/` files, secret declarations, and `igris.install.toml`.
 - **What harnesses see**: MCP tool names, parameters, and result shapes; the entries `igris setup` writes and removes; hook commands and their answers.
-- **What scripts see**: the documented CLI commands, flags, and exit status; the loopback HTTP API under `/v1` (it only grows, see [the API](api.md)); the `IGRIS_*` variables given to kits and tasks.
+- **What scripts see**: the documented CLI commands, flags, and exit status; the loopback HTTP API under `/v1` (it only grows, see [the API](reference/api.md)); the `IGRIS_*` variables given to kits and tasks.
 - **Between machines**: the peer API and pairing. Nodes one minor version apart keep working together; further apart, they say which version to update to instead of failing with an obscure error.
 
 Free to change at any time:
@@ -70,7 +70,7 @@ GitHub sometimes cannot find a macOS runner. Publishing waits for all five build
 
 ## If you evolve Igris locally
 
-Your changes are a patch series replayed on each release (see [source evolution](evolution.md)):
+Your changes are a patch series replayed on each release (see [source evolution](guides/updating-and-evolving.md#evolving-igris-itself)):
 
 - A change that only touches internals is yours to keep; a release that moved the same code may make it conflict on replay. Igris then keeps your current version running and tells you what to resolve.
 - A change to a public surface is the kind upstream promises to migrate; yours is not migrated by upstream. Keep such changes small, or propose them upstream.

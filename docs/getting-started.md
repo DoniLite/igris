@@ -5,7 +5,27 @@ description: Install Igris, connect your harnesses, create your workspace, and s
 
 # Getting started
 
-This page takes you from nothing to a harness that knows your project, keeps a record another harness can resume, and runs a task in the background. You need one of the supported harnesses (Claude Code, Codex, OpenCode, Hermes Agent, or Antigravity CLI) and Git.
+This page takes you from nothing to a harness that knows your project, keeps a record another harness can resume, and runs a task in the background.
+
+## Prerequisites
+
+Required:
+
+- **A supported system**: Windows on x86_64, Linux on x86_64 or ARM64, or macOS on Apple silicon or Intel.
+- **A shell to run the installer**: PowerShell on Windows (Windows PowerShell 5.1 or PowerShell 7; not the Command Prompt), or a POSIX shell with `curl` or `wget` and `sha256sum` or `shasum` on Linux and macOS.
+- **Git**, on `PATH`. Your workspace is a Git repository, and tasks run in Git worktrees.
+- **At least one supported harness**, installed and signed in with your own account: Claude Code, Codex, OpenCode, Hermes Agent, or Antigravity CLI. Igris never signs in for you and never reads a harness's credentials.
+
+Recommended:
+
+- **The GitHub CLI (`gh`)**, signed in with `gh auth login`. The installer and `igris update` then also check each release's build provenance. `igris space start --create github` uses it to create your workspace repository.
+- **A Git remote for your workspace**, on any forge or server you can push to, so your other machines can join it. You can add it later.
+
+Only for some features:
+
+- **Kits** with the `mise` runtime need [mise](https://mise.jdx.dev) 2026.10.2 or newer on `PATH`; kits with the `docker` runtime need Docker or Podman. Kits with the `none` runtime use what the machine has.
+- **Several machines** need a network between them (a LAN, a VPN, or a tailnet) and an open port for the node that listens.
+- **Rust** is needed only to build Igris from source, or to let agents evolve Igris itself.
 
 ## 1. Install
 
@@ -74,6 +94,6 @@ When it ends, review its branch (`igris/task/<id>`) and merge it if you like it.
 
 ## Next
 
-- [Guide](guide.md): kits, secrets, memory, several machines, organizations, and ideas.
+- [Concepts](concepts.md), then the guides: [kits](guides/kits.md), [secrets](guides/secrets.md), [tasks and fleet](guides/tasks-and-fleet.md), [machines and grants](guides/machines-and-grants.md), [organizations](guides/organizations.md), and [ideas and focus](guides/ideas-and-focus.md).
 - [CLI reference](reference/cli.md) and [MCP tools reference](reference/mcp.md).
 - [Releases and compatibility](releases.md): what an update keeps and how changes ship.
