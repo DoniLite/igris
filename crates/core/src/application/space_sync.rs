@@ -96,6 +96,20 @@ pub fn clone(url: &str, dir: &Path) -> Result<(), String> {
         &["sparse-checkout", "set", "--no-cone", "--stdin"],
         &base.join("\n"),
     )?;
+    // A remote made with `git init --bare` points HEAD at a branch Igris
+    // never pushes: take `main`, the branch Igris creates.
+    if git(dir, &["rev-parse", "--verify", "-q", "HEAD"]).is_err()
+        && git(
+            dir,
+            &["rev-parse", "--verify", "-q", "refs/remotes/origin/main"],
+        )
+        .is_ok()
+    {
+        git(
+            dir,
+            &["checkout", "-q", "-b", "main", "--track", "origin/main"],
+        )?;
+    }
     refresh_sparse(dir)
 }
 
@@ -789,6 +803,32 @@ mod tests {
         let b = dir.join("b");
         clone(&url, &b).expect("clone");
         (a, b)
+    }
+
+    #[test]
+    fn a_remote_made_with_git_defaults_still_clones_the_workspace() {
+        // `git init --bare` leaves HEAD on a branch Igris never pushes.
+        let dir = scratch("default-head");
+        let remote = dir.0.join("plain.git");
+        let status = Command::new("git")
+            .args(["init", "-q", "--bare", "-b", "trunk"])
+            .arg(&remote)
+            .status()
+            .expect("git");
+        assert!(status.success());
+        let url = remote.display().to_string().replace('\\', "/");
+        let a = dir.0.join("a");
+        space::init(&a, WorkspaceKind::Personal, "Doni").expect("init");
+        set_remote(&a, &url).expect("remote");
+        let path = document(&a, "notes", "Meeting notes");
+        assert!(sync(&a, "laptop").expect("first sync").pushed);
+        let b = dir.0.join("b");
+        clone(&url, &b).expect("clone");
+        assert!(
+            b.join("igris.toml").is_file(),
+            "the workspace is checked out"
+        );
+        assert!(!b.join(&path).exists(), "documents stay lazy");
     }
 
     #[test]

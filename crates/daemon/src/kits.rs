@@ -779,7 +779,7 @@ mod tests {
         let scratch = scratch("two-machines");
         let remote = scratch.0.join("remote.git");
         let status = std::process::Command::new("git")
-            .args(["init", "-q", "--bare"])
+            .args(["init", "-q", "--bare", "-b", "trunk"])
             .arg(&remote)
             .status()
             .expect("git");
