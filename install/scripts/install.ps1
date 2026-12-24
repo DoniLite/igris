@@ -41,7 +41,11 @@ try {
     Write-Host "Checksums of Igris $version verified."
 
     if ($Source -eq $DefaultSource) {
-        if (Get-Command gh -ErrorAction SilentlyContinue) {
+        $gh = Get-Command gh -ErrorAction SilentlyContinue
+        if ($gh) { & gh auth status *> $null }
+        if ($gh -and $LASTEXITCODE -ne 0) {
+            Write-Host "Note: build provenance not checked (gh is not signed in; run 'gh auth login' to check it)."
+        } elseif ($gh) {
             & gh attestation verify (Join-Path $work $Asset) --repo DoniLite/igris | Out-Null
             if ($LASTEXITCODE -ne 0) { throw "gh could not verify the build provenance of $Asset; refusing it." }
             Write-Host 'Build provenance verified with gh.'
@@ -67,7 +71,7 @@ try {
             Write-Host "Added $InstallDir to your user PATH; open a new terminal to use it."
         }
     }
-    Write-Host 'Next: igris registry init --apply, then igris setup (preview) and igris setup --apply.'
+    Write-Host 'Next: igris setup (preview), igris setup --apply, then igris space start.'
 } finally {
     Remove-Item -Recurse -Force $work -ErrorAction SilentlyContinue
 }

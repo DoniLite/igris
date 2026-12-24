@@ -60,7 +60,9 @@ version="$(head -n 1 "$work/VERSION")"
 echo "Checksums of Igris $version verified."
 
 if [ "$source" = "$default_source" ]; then
-    if command -v gh >/dev/null 2>&1; then
+    if command -v gh >/dev/null 2>&1 && ! gh auth status >/dev/null 2>&1; then
+        echo "Note: build provenance not checked (gh is not signed in; run 'gh auth login' to check it)."
+    elif command -v gh >/dev/null 2>&1; then
         gh attestation verify "$work/$asset" --repo DoniLite/igris >/dev/null \
             || fail "gh could not verify the build provenance of $asset; refusing it"
         echo "Build provenance verified with gh."
@@ -78,4 +80,4 @@ case ":$PATH:" in
     *":$install_dir:"*) ;;
     *) echo "Add $install_dir to your PATH to run igris." ;;
 esac
-echo "Next: igris registry init --apply, then igris setup (preview) and igris setup --apply."
+echo "Next: igris setup (preview), igris setup --apply, then igris space start."

@@ -290,29 +290,44 @@ pub(super) fn status_text(install: &update::install::Install) -> String {
     lines.join("\n")
 }
 
-/// Verifies the GitHub build attestation with `gh` when it is installed.
+/// Verifies the GitHub build attestation with `gh` when it is installed
+/// and signed in: `gh attestation verify` needs a login.
 fn check_provenance(asset: &str, bytes: &[u8]) -> Result<(), String> {
-    let run = setup::cli_runner();
+    provenance_with(&setup::cli_runner(), asset, bytes)
+}
+
+fn provenance_with<F>(run: &F, asset: &str, bytes: &[u8]) -> Result<(), String>
+where
+    F: Fn(&str, &[String]) -> Result<bool, String>,
+{
+    match run("gh", &["auth".to_owned(), "status".to_owned()]) {
+        Ok(true) => {}
+        Ok(false) => {
+            println!(
+                "note: build provenance not checked (`gh` is not signed in; run `gh auth login` to check it)"
+            );
+            return Ok(());
+        }
+        Err(_) => {
+            println!(
+                "note: build provenance not checked (install the GitHub CLI `gh` to check it)"
+            );
+            return Ok(());
+        }
+    }
     let file = env::temp_dir().join(format!("igris-update-{}-{asset}", std::process::id()));
     std::fs::write(&file, bytes)
         .map_err(|error| format!("cannot write {}: {error}", file.display()))?;
-    let args = verify_args(&file);
-    let result = run("gh", &args);
+    let result = run("gh", &verify_args(&file));
     let _ = std::fs::remove_file(&file);
     match result {
         Ok(true) => {
             println!("build provenance verified with gh");
             Ok(())
         }
-        Ok(false) => Err(format!(
+        _ => Err(format!(
             "gh could not verify the build provenance of {asset}; refusing it"
         )),
-        Err(_) => {
-            println!(
-                "note: build provenance not checked (install the GitHub CLI `gh` to check it)"
-            );
-            Ok(())
-        }
     }
 }
 
@@ -329,6 +344,36 @@ fn verify_args(file: &Path) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn provenance_is_noted_not_refused_when_gh_is_not_signed_in() {
+        let calls = std::cell::RefCell::new(Vec::new());
+        let run = |program: &str, args: &[String]| {
+            calls
+                .borrow_mut()
+                .push(format!("{program} {}", args.join(" ")));
+            Ok(false)
+        };
+        assert_eq!(provenance_with(&run, "igris-x", b"bytes"), Ok(()));
+        let calls = calls.into_inner();
+        assert_eq!(
+            calls,
+            vec!["gh auth status".to_owned()],
+            "never verified without a login"
+        );
+    }
+
+    #[test]
+    fn provenance_refuses_an_asset_gh_cannot_verify_when_signed_in() {
+        let run = |_: &str, args: &[String]| Ok(args.first().map(String::as_str) == Some("auth"));
+        assert!(provenance_with(&run, "igris-x", b"bytes").is_err());
+    }
+
+    #[test]
+    fn provenance_accepts_an_asset_gh_verifies() {
+        let run = |_: &str, _: &[String]| Ok(true);
+        assert_eq!(provenance_with(&run, "igris-x", b"bytes"), Ok(()));
+    }
 
     fn registry(name: &str) -> (std::path::PathBuf, Vec<String>) {
         let dir = env::temp_dir().join(format!("igris-cli-update-{name}-{}", std::process::id()));
