@@ -52,7 +52,7 @@ First release. Igris observes coding harnesses, adds per-context restrictions th
 
 ### Daemon and HTTP API
 
-- `igris daemon run|start|stop|status`: a user-level daemon serving a versioned HTTP API on 127.0.0.1, behind a per-start bearer token and a loopback `Host` check. See [docs/api.md](docs/reference/api.md).
+- `igris daemon run|start|stop|status`: a user-level daemon serving a versioned HTTP API on 127.0.0.1, behind a per-start bearer token and a loopback `Host` check. See [docs/reference/api.md](docs/reference/api.md).
 - Read endpoints: projects, a project's context package and session records, policy decisions, and the doctor report (also `igris doctor --json`).
 - Background jobs with a bounded log and cooperative cancellation.
 - `igris setup` makes the daemon start at logon without elevation (Windows Run value, systemd user unit, LaunchAgent); `igris update` stops and restarts a running daemon; `igris doctor` reports whether the daemon runs the CLI's version.
