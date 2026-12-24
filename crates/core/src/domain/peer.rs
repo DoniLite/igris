@@ -145,9 +145,17 @@ pub enum Capability {
     Control,
     /// Receive an organization's shares for a project (spec 0008 §9).
     Shares,
+    /// Manage this node's grants for the organization, list its executors,
+    /// and, for every organization, read its audit log (spec 0014 M3).
+    /// Never part of `all`; given only by a person in a terminal.
+    Admin,
 }
 
+/// The organization of an admin grant that covers every organization.
+pub const ADMIN_ALL: &str = "all";
+
 impl Capability {
+    /// What `--capability all` gives: every capability but `admin`.
     pub const ALL: [Capability; 5] = [
         Capability::Context,
         Capability::Workspace,
@@ -163,15 +171,30 @@ impl Capability {
             Capability::Tasks => "tasks",
             Capability::Control => "control",
             Capability::Shares => "shares",
+            Capability::Admin => "admin",
         }
+    }
+
+    /// Given only by a person with `igris node grant`, never from chat, a
+    /// trusted session, or another node.
+    pub fn person_only(self) -> bool {
+        matches!(
+            self,
+            Capability::Control | Capability::Shares | Capability::Admin
+        )
     }
 
     pub fn parse(text: &str) -> Result<Capability, String> {
         Capability::ALL
             .into_iter()
+            .chain([Capability::Admin])
             .find(|capability| capability.name() == text)
             .ok_or_else(|| {
-                let names: Vec<_> = Capability::ALL.iter().map(|c| c.name()).collect();
+                let names: Vec<_> = Capability::ALL
+                    .iter()
+                    .chain([&Capability::Admin])
+                    .map(|c| c.name())
+                    .collect();
                 format!("unknown capability `{text}`; known: {}", names.join(", "))
             })
     }
@@ -253,6 +276,28 @@ impl Peer {
         until
     }
 
+    /// Whether this peer may manage this node for `organization` at
+    /// `now`: an active node grant of `admin` for it or for every
+    /// organization. Grants given to a session never carry admin.
+    pub fn administers(&self, organization: &str, now: &str) -> bool {
+        self.admin_grants(now)
+            .any(|grant| grant.organization == organization || grant.organization == ADMIN_ALL)
+    }
+
+    /// Whether this peer administers every organization of this node.
+    pub fn administers_all(&self, now: &str) -> bool {
+        self.admin_grants(now)
+            .any(|grant| grant.organization == ADMIN_ALL)
+    }
+
+    fn admin_grants<'a>(&'a self, now: &'a str) -> impl Iterator<Item = &'a Grant> {
+        self.grants.iter().filter(move |grant| {
+            grant.session.is_none()
+                && grant.capabilities.contains(&Capability::Admin)
+                && grant.active(now)
+        })
+    }
+
     /// The organizations this peer may use `capability` for at `now`.
     pub fn organizations(&self, capability: Capability, now: &str) -> Vec<&str> {
         self.grants
@@ -296,6 +341,39 @@ mod tests {
             fingerprint: format!("sha256:{}", "a".repeat(64)),
             grants,
         }
+    }
+
+    fn admin(organization: &str, session: Option<&str>) -> Grant {
+        Grant {
+            organization: organization.to_owned(),
+            capabilities: vec![Capability::Admin],
+            expires: None,
+            projects: Vec::new(),
+            shares: Vec::new(),
+            session: session.map(str::to_owned),
+        }
+    }
+
+    #[test]
+    fn admin_is_named_on_its_own_and_covers_its_organizations() {
+        assert_eq!(Capability::parse("admin"), Ok(Capability::Admin));
+        assert!(
+            !Capability::ALL.contains(&Capability::Admin),
+            "`all` never gives admin"
+        );
+        let one = peer(vec![admin("Gurren", None)]);
+        assert!(one.administers("Gurren", NOW));
+        assert!(!one.administers("OBAAS", NOW));
+        assert!(!one.administers_all(NOW));
+        let every = peer(vec![admin(ADMIN_ALL, None)]);
+        assert!(every.administers("OBAAS", NOW) && every.administers_all(NOW));
+        let session = peer(vec![admin(ADMIN_ALL, Some("t-20261224-100000-codex-3f2a"))]);
+        assert!(!session.administers("Gurren", NOW), "admin is a node grant");
+        let mut expired = admin("Gurren", None);
+        expired.expires = Some("2026-01-01T00:00:00Z".to_owned());
+        assert!(!peer(vec![expired]).administers("Gurren", NOW));
+        assert!(Capability::Admin.person_only() && Capability::Control.person_only());
+        assert!(!Capability::Tasks.person_only());
     }
 
     #[test]
@@ -468,6 +546,6 @@ mod tests {
         assert!(is_plain_name("cloud-1"));
         assert!(!is_plain_name("../x"));
         assert_eq!(Capability::parse("control"), Ok(Capability::Control));
-        assert!(Capability::parse("admin").is_err());
+        assert!(Capability::parse("root").is_err());
     }
 }

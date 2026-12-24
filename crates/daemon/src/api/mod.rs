@@ -2,6 +2,7 @@
 //! resource. The registry is read again on every request, so edits show up
 //! at once.
 
+mod admin;
 mod doctor;
 mod fleet;
 mod grants;
@@ -43,6 +44,7 @@ pub(crate) fn routes() -> Router<AppState> {
         .merge(tasks::routes())
         .merge(fleet::routes())
         .merge(peers::routes())
+        .merge(admin::routes())
         .merge(grants::routes())
         .merge(groups::routes())
         .merge(workspace::routes())

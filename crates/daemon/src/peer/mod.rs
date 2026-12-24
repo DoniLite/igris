@@ -3,6 +3,7 @@
 //! only when its fingerprint belongs to a peer in the registry; what it may
 //! do then depends on that peer's grants.
 
+mod admin;
 mod groups;
 mod identity;
 mod org;
@@ -119,6 +120,7 @@ pub(crate) fn router(state: PeerState) -> Router {
         .route("/peer/v1/ended", axum::routing::post(ended))
         .merge(tasks::routes())
         .merge(groups::routes())
+        .merge(admin::routes())
         .merge(sessions::routes())
         .merge(workspace::routes())
         .merge(org::routes())
@@ -355,6 +357,22 @@ pub fn audit_change(path: &Path, peer: &str, request: &str, requested_by: &str, 
             "status": 200,
             "requested_by": requested_by,
             "confirmed": confirmed,
+        }),
+    );
+}
+
+/// Records a request this node sent to manage `peer` (spec 0014 M3),
+/// with the peer's answer: `status`, or 0 when it did not answer.
+pub fn audit_sent(path: &Path, peer: &str, request: &str, status: u16, outcome: &str) {
+    write_audit(
+        path,
+        json!({
+            "time": clock::now(),
+            "peer": peer,
+            "request": request,
+            "status": status,
+            "requested_by": "person",
+            "confirmed": outcome,
         }),
     );
 }

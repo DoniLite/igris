@@ -22,7 +22,24 @@ const AUDIT_LINES: usize = 50;
 pub(crate) fn run(command: &str, args: &[String]) -> Result<(), String> {
     let registry_path = parse_path(args)?;
     let identity_dir = Identity::dir(&registry_path)?;
+    if let Some(target) = option_value(args, "--on") {
+        return on_peer(command, args, &registry_path, &target);
+    }
     match command {
+        "executors" => {
+            for known in &super::harnesses::ALL {
+                if let Some(executor) = known.executor.map(|executor| executor()) {
+                    let found = igris::adapters::program::find(&executor.program).is_some();
+                    println!(
+                        "{} ({}): {}",
+                        executor.harness,
+                        executor.program,
+                        if found { "found" } else { "missing" }
+                    );
+                }
+            }
+            Ok(())
+        }
         "init" => {
             let listen = option_value(args, "--listen");
             let id = option_value(args, "--id");
@@ -105,11 +122,12 @@ pub(crate) fn run(command: &str, args: &[String]) -> Result<(), String> {
             let capabilities = capabilities(args)?;
             if capabilities.is_empty() {
                 return Err(
-                    "--capability is required (context, workspace, tasks, control, or all)"
+                    "--capability is required (context, workspace, tasks, control, shares, all, or admin)"
                         .to_owned(),
                 );
             }
             let session = option_value(args, "--session");
+            admin_rules(&organization, &capabilities, session.as_deref())?;
             // A session grant ends with the session; if the peer never
             // says so, after 12 hours unless the person says otherwise.
             let expires = option_value(args, "--expires")
@@ -546,6 +564,170 @@ fn reachability(identity: &Identity, peer: &Peer) -> String {
     }
 }
 
+/// `admin` is a node grant, and only admin covers every organization.
+fn admin_rules(
+    organization: &str,
+    capabilities: &[Capability],
+    session: Option<&str>,
+) -> Result<(), String> {
+    let admin = capabilities.contains(&Capability::Admin);
+    if admin && session.is_some() {
+        return Err("admin is granted to a node, never to one of its sessions".to_owned());
+    }
+    if organization == igris::domain::peer::ADMIN_ALL
+        && capabilities
+            .iter()
+            .any(|capability| *capability != Capability::Admin)
+    {
+        return Err("--organization all is only for --capability admin".to_owned());
+    }
+    Ok(())
+}
+
+/// `igris node grant|revoke|peers|executors|audit --on PEER`: the same on
+/// the peer, through its admin endpoints, when it gave this node `admin`.
+fn on_peer(
+    command: &str,
+    args: &[String],
+    registry_path: &std::path::Path,
+    target: &str,
+) -> Result<(), String> {
+    let paths = ::daemon::runtime::Paths::for_registry(registry_path)?;
+    let base = format!("/v1/peers/{target}/admin");
+    let list = |key: &str| -> Vec<String> {
+        option_value(args, key)
+            .map(|list| list.split(',').map(|name| name.trim().to_owned()).collect())
+            .unwrap_or_default()
+    };
+    let answer = match command {
+        "grant" | "revoke" => {
+            let peer = positional(args).ok_or(format!(
+                "usage: igris node {command} PEER --organization ORG [--capability NAMES] --on {target}"
+            ))?;
+            if option_value(args, "--session").is_some() {
+                return Err("--session acts on this node only".to_owned());
+            }
+            let organization =
+                option_value(args, "--organization").ok_or("--organization is required")?;
+            let mut body = json!({
+                "peer": peer,
+                "organization": organization,
+                "capabilities": list("--capability"),
+            });
+            if command == "grant" {
+                body["projects"] = json!(list("--project"));
+                if let Some(expires) = option_value(args, "--expires") {
+                    body["expires"] = json!(expires);
+                }
+            }
+            let action = if command == "grant" {
+                "grants"
+            } else {
+                "revoke"
+            };
+            super::task::send(
+                &paths,
+                "POST",
+                &format!("{base}/{action}"),
+                Some(&body.to_string()),
+            )?
+        }
+        "peers" => super::task::send(&paths, "GET", &format!("{base}/grants"), None)?,
+        "executors" => super::task::send(&paths, "GET", &format!("{base}/executors"), None)?,
+        "secrets" => super::task::send(&paths, "GET", &format!("{base}/secrets"), None)?,
+        "audit" => {
+            let limit = option_value(args, "--limit").unwrap_or_else(|| AUDIT_LINES.to_string());
+            super::task::send(&paths, "GET", &format!("{base}/audit?limit={limit}"), None)?
+        }
+        _ => {
+            return Err(format!(
+                "`igris node {command}` acts on this node only; --on works with grant, revoke, peers, executors, secrets, and audit"
+            ));
+        }
+    };
+    print!("{}", on_peer_text(command, target, &answer));
+    Ok(())
+}
+
+/// What a peer's admin endpoint answered, for the terminal.
+fn on_peer_text(command: &str, target: &str, answer: &Value) -> String {
+    let clean = |value: &Value| igris::domain::task::printable(value.as_str().unwrap_or("?"));
+    let mut text = String::new();
+    match command {
+        "grant" => text.push_str(&format!(
+            "on {target}: granted {} to {} for {}\n",
+            answer["capabilities"]
+                .as_array()
+                .map(|names| names.iter().map(&clean).collect::<Vec<_>>().join(", "))
+                .unwrap_or_default(),
+            clean(&answer["peer"]),
+            clean(&answer["organization"])
+        )),
+        "revoke" => text.push_str(&format!(
+            "on {target}: revoked from {} for {}\n",
+            clean(&answer["peer"]),
+            clean(&answer["organization"])
+        )),
+        "peers" => {
+            for peer in answer["peers"].as_array().into_iter().flatten() {
+                text.push_str(&format!(
+                    "{} {}\n",
+                    clean(&peer["id"]),
+                    clean(&peer["address"])
+                ));
+                for grant in peer["grants"].as_array().into_iter().flatten() {
+                    let names: Vec<String> = grant["capabilities"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .map(&clean)
+                        .collect();
+                    text.push_str(&format!(
+                        "  {}: {}\n",
+                        clean(&grant["organization"]),
+                        names.join(", ")
+                    ));
+                }
+            }
+        }
+        "secrets" => {
+            let missing = answer["missing"].as_array().cloned().unwrap_or_default();
+            if missing.is_empty() {
+                text.push_str(&format!("{target} lacks no secret you administer\n"));
+            }
+            for secret in &missing {
+                text.push_str(&format!(
+                    "{target} lacks {} ({}): set it there with `igris secret set {}`\n",
+                    clean(&secret["id"]),
+                    clean(&secret["scope"]),
+                    clean(&secret["id"])
+                ));
+            }
+        }
+        "executors" => {
+            for executor in answer["executors"].as_array().into_iter().flatten() {
+                text.push_str(&format!(
+                    "{} ({}): {}\n",
+                    clean(&executor["harness"]),
+                    clean(&executor["program"]),
+                    if executor["found"] == true {
+                        "found"
+                    } else {
+                        "missing"
+                    }
+                ));
+            }
+        }
+        _ => {
+            for entry in answer["entries"].as_array().into_iter().flatten() {
+                text.push_str(&igris::domain::task::printable(&audit_line(entry)));
+                text.push('\n');
+            }
+        }
+    }
+    text
+}
+
 fn capabilities(args: &[String]) -> Result<Vec<Capability>, String> {
     let Some(list) = option_value(args, "--capability") else {
         return Ok(Vec::new());
@@ -599,6 +781,32 @@ fn plain(name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn admin_is_a_node_grant_and_alone_covers_every_organization() {
+        let admin = [Capability::Admin];
+        assert!(admin_rules("all", &admin, None).is_ok());
+        assert!(admin_rules("acme", &[Capability::Admin, Capability::Tasks], None).is_ok());
+        assert!(admin_rules("all", &[Capability::Admin, Capability::Tasks], None).is_err());
+        assert!(admin_rules("acme", &admin, Some("t-20261224-100000-codex-3f2a")).is_err());
+        assert!(
+            admin_rules(
+                "acme",
+                &[Capability::Tasks],
+                Some("t-20261224-100000-codex-3f2a")
+            )
+            .is_ok()
+        );
+    }
+
+    #[test]
+    fn a_peers_answer_reaches_the_terminal_without_control_characters() {
+        let answer =
+            json!({"executors":[{"harness":"codex\u{1b}[2J","program":"codex","found":true}]});
+        let text = on_peer_text("executors", "cloud", &answer);
+        assert!(!text.contains('\u{1b}'), "{text:?}");
+        assert!(text.contains("found"), "{text}");
+    }
 
     #[test]
     fn a_pairing_code_round_trips_and_rejects_garbage() {

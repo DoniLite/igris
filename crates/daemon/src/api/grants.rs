@@ -94,7 +94,7 @@ fn check_peer(registry: &Option<Registry>, peer: &str) -> Result<(), Failure> {
     }
 }
 
-/// `control` and `shares` are CLI-only: only a person gives them.
+/// `control`, `shares`, and `admin` are CLI-only: only a person gives them.
 fn chat_capabilities(names: &[String]) -> Result<Vec<Capability>, Failure> {
     if names.is_empty() {
         return Err(fail(
@@ -107,7 +107,7 @@ fn chat_capabilities(names: &[String]) -> Result<Vec<Capability>, Failure> {
         .map(|name| {
             let capability =
                 Capability::parse(name).map_err(|message| fail(StatusCode::BAD_REQUEST, message))?;
-            if matches!(capability, Capability::Control | Capability::Shares) {
+            if capability.person_only() {
                 return Err(fail(
                     StatusCode::BAD_REQUEST,
                     format!(
@@ -822,7 +822,7 @@ mod tests {
     #[test]
     fn control_and_shares_are_cli_only() {
         let fixture = fixture_with_peer("cli-only");
-        for capability in ["control", "shares"] {
+        for capability in ["control", "shares", "admin"] {
             let request = body("harness-ask", json!([capability]), json!({}));
             let (status, _) = fixture.call("POST", "/v1/peers/cloud-1/grants", Some(&request));
             assert_eq!(status, 400, "{capability} was granted from chat");

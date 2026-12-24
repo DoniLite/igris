@@ -93,7 +93,7 @@ pub fn parse_ceiling(text: &str) -> Result<Ceiling, String> {
         .filter(|name| !name.is_empty())
     {
         let capability = Capability::parse(name)?;
-        if matches!(capability, Capability::Control | Capability::Shares) {
+        if capability.person_only() {
             return Err(format!(
                 "`{}` is granted only in a terminal with `igris node grant`, never by a trusted session",
                 capability.name()
@@ -297,6 +297,7 @@ mod tests {
     #[test]
     fn ceilings_refuse_control_shares_and_bad_names() {
         assert!(parse_ceiling("Gurren:control").is_err());
+        assert!(parse_ceiling("Gurren:admin").is_err());
         assert!(parse_ceiling("Gurren:context,shares").is_err());
         assert!(parse_ceiling("Gurren:").is_err());
         assert!(parse_ceiling("Gurren").is_err());

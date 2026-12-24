@@ -177,6 +177,21 @@ igris node audit                    # the latest peer requests
 
 Pairing prints a six-digit verification code computed from both fingerprints. Compare it on both machines: when the codes differ, one side pinned a certificate other than the other node's, so unpair it. `--expires` takes `30m`, `12h`, `7d`, or a UTC time, and sets when the organization's whole grant ends; an expired grant gives nothing, and granting again after it starts a new grant. `igris node rotate --yes` replaces this node's key; it prints the command each peer runs to pin the new one, `igris node pair --replace <code>`, which keeps that peer's grants.
 
+### Managing one machine from another
+
+`admin` lets a node manage this one. Give it here, in a terminal, after pairing: `igris node grant laptop --organization Gurren --capability admin`, or `--organization all` for every organization. It is never part of `--capability all`, never given to a session, and never granted from chat, by a trusted session, or by another node. From the laptop, `--on` then acts on that node:
+
+```bash
+igris node peers --on vps                    # the grants vps gives, for the organizations you administer
+igris node grant ci-runner --organization Gurren --capability tasks --expires 7d --on vps
+igris node revoke ci-runner --organization Gurren --on vps
+igris node executors --on vps                # which harness commands vps has
+igris node secrets --on vps                  # the secret ids vps lacks, never a value
+igris node audit --on vps                    # needs admin for every organization
+```
+
+An admin node changes only the grants of the organizations its admin grant names, and never grants or takes back `admin` itself; revoking without `--capability` takes back everything but `admin`. It never pairs, unpairs, or rotates keys there, never confirms a protected task's cancellation, and never sees a secret's value: set a missing secret on that machine (`igris secret set ID` over SSH). Each change is recorded on both nodes: in the managed node's `node/audit.log` with the node that asked, and in yours with the answer. Updating Igris on the other node stays a step you run there (`igris update`).
+
 ### Headless node
 
 On a server without a desktop, `igris setup --headless` plans a registry, node identity, peer listener, and daemon service without touching harness configuration or credentials. It keeps the node's peer listener if it has one, else uses `127.0.0.1:7843`, which other machines reach only through a tunnel (`ssh -L 7843:127.0.0.1:7843 server`, then `--address 127.0.0.1:7843` when pairing there); pass `--listen HOST:PORT` to listen at an address they can reach, such as a VPN's. The daemon's local HTTP API remains loopback-only. Add `--apply` to create the registry and identity, install the service (systemd user unit, LaunchAgent, or Windows Run value), and print the pairing code. Give that code to the other machine over a trusted channel and run `igris node pair <code>` there; it prints its own code, which you pair on the server with `igris node pair <that code>`, then compare the verification codes. Pairing grants no capabilities. On Linux, run `loginctl enable-linger $USER` yourself if the user service must keep running after logout; Igris never runs it. Doctor reports harness command presence only, never login state, and lists workspace projects without local checkouts.
@@ -199,7 +214,7 @@ igris trust off t-20261224-100000-codex-3f2a     # ends it and lists what the se
 
 Within the ceiling its requests apply at once and never outlive the trust; beyond it they are refused. Trust also ends with the session. From Claude Code or OpenCode, `igris_trust_session` starts it for the asking session after the harness's prompt. Every grant, revocation, and trust is in `igris node audit` with who asked and how it was confirmed.
 
-A peer may do nothing until you grant it capabilities (`context`, `workspace`, `tasks`, `control`, and `shares` on an organization's node) for an organization. The registry is read at every connection, so `igris node revoke` and `igris node unpair` apply at once. Every peer request is recorded in `node/audit.log`. The pairing code holds no secret, only the node's id, address, and fingerprint: pass it by a channel you trust, since whoever's code you enter is the node you pin.
+A peer may do nothing until you grant it capabilities (`context`, `workspace`, `tasks`, `control`, and `shares` on an organization's node, all given by `--capability all`; `admin`, below, only when named) for an organization. The registry is read at every connection, so `igris node revoke` and `igris node unpair` apply at once. Every peer request is recorded in `node/audit.log`. The pairing code holds no secret, only the node's id, address, and fingerprint: pass it by a channel you trust, since whoever's code you enter is the node you pin.
 
 ### Organization sharing
 
