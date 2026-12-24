@@ -37,3 +37,5 @@ jobs:
         run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - name: Run tests
         run: cargo test --locked --workspace
+      - name: Check the Igris project files
+        run: cargo run --locked -q -p igris-cli -- project check .

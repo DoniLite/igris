@@ -1,0 +1,16 @@
+# Deny and ask rules for this project; paths are relative to the repository root.
+# Releasing is a person's decision: tagging, pushing a tag, and publishing ask first.
+schema_version = 1
+
+[paths]
+deny = []
+
+[commands]
+ask = [
+    "git tag *",
+    "git push * v*",
+    "git push --tags*",
+    "gh release *",
+    "gh workflow run release.yml*",
+]
+deny = []
