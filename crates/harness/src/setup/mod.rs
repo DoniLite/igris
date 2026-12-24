@@ -153,6 +153,10 @@ fn has_comments(text: &str) -> bool {
 /// entry looking like a person's.
 pub fn write(file: &PreparedFile) -> Result<(), String> {
     if file.plan.changes_nothing() {
+        // Entries the person removed are no longer Igris's to clean up.
+        if file.plan.owned != file.previous {
+            write_state(&file.state_path, &file.plan.owned)?;
+        }
         return Ok(());
     }
     write_state(&file.state_path, &file.previous.union(&file.plan.owned))?;
@@ -191,6 +195,22 @@ mod tests {
         assert_eq!(value["mcp"]["igris"]["command"], "igris");
         let again = prepare(&setup, &dir.0.join("state"), false).expect("again");
         assert!(again.iter().all(|file| file.plan.changes_nothing()));
+    }
+
+    #[test]
+    fn a_blanked_file_drops_what_igris_owned_in_it() {
+        let dir = TempDir::new("blanked");
+        let setup = setup(&dir.0);
+        let settings = &setup.files[0].path;
+        let state = dir.0.join("state");
+        apply(&setup, &state, false);
+        // The person empties the file; Igris's entries are gone with it.
+        fs::write(settings, "\n").expect("blank");
+        apply(&setup, &state, true);
+        // A setting the person writes afterwards is theirs, not Igris's.
+        fs::write(settings, r#"{"mcp":{"igris":{"command":"igris"}}}"#).expect("mine");
+        apply(&setup, &state, true);
+        assert_eq!(document(settings)["mcp"]["igris"]["command"], "igris");
     }
 
     #[test]

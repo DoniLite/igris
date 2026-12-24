@@ -70,7 +70,8 @@ pub fn plan_with_keys(
     managed_keys: &[ManagedKey],
 ) -> Result<Plan, String> {
     // An empty or blank file holds no settings yet, like an absent one.
-    let mut document = match current.filter(|text| !text.trim().is_empty()) {
+    let blank = |text: &str| text.chars().all(|c| matches!(c, ' ' | '\t' | '\r' | '\n'));
+    let mut document = match current.filter(|text| !blank(text)) {
         Some(text) => serde_json::from_str::<Value>(text)
             .map_err(|error| format!("not valid JSON: {error}"))?,
         None => Value::Object(Map::new()),
@@ -311,6 +312,10 @@ mod tests {
                 json!("igris")
             );
         }
+        assert!(
+            plan(Some("\u{a0}"), &Owned::default(), &[]).is_err(),
+            "only JSON whitespace counts as blank"
+        );
         assert!(
             plan(Some("{"), &Owned::default(), &[]).is_err(),
             "broken JSON still refused"
