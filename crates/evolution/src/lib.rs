@@ -955,6 +955,30 @@ mod tests {
                 .contains("42")
         );
         assert!(candidate.join("README.md").is_file());
+        // A candidate is reused only for the same series: patch files
+        // changed since are replayed afresh.
+        let set_dir = workspace.join("igris/evolution/sets").join(&from);
+        let notes = fs::read_dir(&set_dir)
+            .expect("set")
+            .filter_map(|entry| entry.ok())
+            .map(|entry| entry.path())
+            .find(|path| path.to_string_lossy().contains("notes"))
+            .expect("notes patch");
+        let original = fs::read_to_string(&notes).expect("patch");
+        fs::write(&notes, original.replace("+notes", "+changed notes")).expect("change");
+        let Rebuilt::Ready(again) = rebuild(&a, &workspace, "0.2.0", &commit).expect("again")
+        else {
+            panic!("rebuilt again");
+        };
+        assert_eq!(
+            fs::read_to_string(again.join("notes.txt")).expect("notes"),
+            "changed notes\n"
+        );
+        fs::write(&notes, original).expect("restore");
+        let Rebuilt::Ready(candidate) = rebuild(&a, &workspace, "0.2.0", &commit).expect("back")
+        else {
+            panic!("rebuilt back");
+        };
 
         // Not over an evolution saved since the rebuild started.
         let newer =

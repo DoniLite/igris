@@ -408,8 +408,8 @@ pub fn rebuild(
                 candidate,
             });
         }
-        // Reused only when every patch is there; a replay given up is
-        // made again.
+        // Reused only when it is the replay of this very series on this
+        // commit, with every patch there; anything else is made again.
         let patches = load_series(&set)?.patches.len();
         let held = git_text(
             &candidate,
@@ -417,7 +417,9 @@ pub fn rebuild(
         )
         .ok()
         .and_then(|count| count.parse::<usize>().ok());
-        if held == Some(patches) {
+        let same = fs::read_to_string(replay_marker(&candidate)).ok()
+            == Some(replay_identity(&set, commit)?);
+        if same && held == Some(patches) {
             return Ok(Rebuilt::Ready(candidate));
         }
         git_output(
@@ -431,11 +433,42 @@ pub fn rebuild(
         )?;
     }
     let plan = plan_candidate(&clone, workspace, &set, commit, &candidate)?;
-    match prepare_candidate(&plan, false) {
+    let identity = replay_identity(&set, commit)?;
+    let prepared = prepare_candidate(&plan, false);
+    if candidate.exists() {
+        fs::write(replay_marker(&candidate), identity).map_err(|error| {
+            format!(
+                "cannot record the replay of {}: {error}",
+                candidate.display()
+            )
+        })?;
+    }
+    match prepared {
         Ok(_) => Ok(Rebuilt::Ready(candidate)),
         Err(problem) if candidate.exists() => Ok(Rebuilt::Stopped { candidate, problem }),
         Err(problem) => Err(problem),
     }
+}
+
+/// Beside the candidate: which series on which commit it replays.
+fn replay_marker(candidate: &Path) -> PathBuf {
+    let mut name = candidate.file_name().unwrap_or_default().to_os_string();
+    name.push(".replay");
+    candidate.with_file_name(name)
+}
+
+/// The series' files and the release commit, as one digest.
+fn replay_identity(set: &Path, commit: &str) -> Result<String, String> {
+    let series = load_series(set)?;
+    let mut bytes = commit.as_bytes().to_vec();
+    for name in std::iter::once("series.toml").chain(series.patches.iter().map(String::as_str)) {
+        let file = set.join(name);
+        bytes.extend(name.as_bytes());
+        bytes.extend(
+            fs::read(&file).map_err(|error| format!("cannot read {}: {error}", file.display()))?,
+        );
+    }
+    Ok(super::bytes_digest(&bytes))
 }
 
 /// Whether Git's patch replay is still in progress in `candidate`.
