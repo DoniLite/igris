@@ -466,10 +466,8 @@ mod process_tree {
                 // handler is retained so it can be restored when launch finishes.
                 unsafe {
                     let mut action: libc::sigaction = std::mem::zeroed();
-                    action.sa_sigaction = std::mem::transmute::<
-                        extern "C" fn(libc::c_int),
-                        libc::sighandler_t,
-                    >(forward_signal);
+                    action.sa_sigaction =
+                        forward_signal as extern "C" fn(libc::c_int) as libc::sighandler_t;
                     action.sa_flags = 0;
                     libc::sigemptyset(&mut action.sa_mask);
                     let mut previous: libc::sigaction = std::mem::zeroed();
@@ -489,13 +487,13 @@ mod process_tree {
         }
 
         pub fn activate(&mut self, tree: &ProcessTree) {
-            ACTIVE_GROUP.store(tree.0, Ordering::SeqCst);
+            ACTIVE_GROUP.store(tree.pgid, Ordering::SeqCst);
             let pending = PENDING_SIGNALS.swap(0, Ordering::SeqCst);
             for signal in SIGNALS {
                 if pending & signal_bit(signal) != 0 {
                     // SAFETY: forwards a queued signal to this launch's process group.
                     unsafe {
-                        libc::kill(-tree.0, signal);
+                        libc::kill(-tree.pgid, signal);
                     }
                 }
             }
