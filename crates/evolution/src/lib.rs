@@ -272,7 +272,7 @@ pub fn prepare_candidate(plan: &CandidatePlan, build: bool) -> Result<PathBuf, S
         let patch = plan.patch_set.join(patch_name);
         if let Err(error) = git_output(
             &plan.candidate,
-            [OsStr::new("am"), OsStr::new("--3way"), patch.as_os_str()],
+            replay_args(&plan.candidate, patch.as_os_str()),
         ) {
             return Err(format!(
                 "patch application stopped in candidate {}: {error}; resolve it there and run `igris evolve continue --candidate {}`",
@@ -296,6 +296,7 @@ pub fn continue_candidate(candidate: &Path, build: bool) -> Result<PathBuf, Stri
         .arg(for_git(&root))
         .arg("-c")
         .arg("core.editor=true")
+        .args(identity(&root))
         .args(["am", "--continue"])
         .output()
         .map_err(|error| format!("cannot start Git: {error}"))?;
@@ -544,6 +545,24 @@ pub(crate) fn for_git(path: &Path) -> PathBuf {
         Some(rest) if rest.as_bytes().get(1) == Some(&b':') => PathBuf::from(rest),
         _ => path.to_path_buf(),
     }
+}
+
+/// `-c` settings naming Igris as committer, when Git has no identity.
+fn identity(root: &Path) -> Vec<std::ffi::OsString> {
+    if git_text(root, ["var", "GIT_COMMITTER_IDENT"]).is_ok() {
+        return Vec::new();
+    }
+    ["-c", "user.name=Igris", "-c", "user.email=igris@localhost"]
+        .map(Into::into)
+        .to_vec()
+}
+
+/// `git am --3way PATCH`, with a committer identity when Git has none:
+/// a replay commits, and a machine that never committed has no identity.
+pub(crate) fn replay_args(root: &Path, patch: &OsStr) -> Vec<std::ffi::OsString> {
+    let mut args = identity(root);
+    args.extend(["am".into(), "--3way".into(), patch.to_os_string()]);
+    args
 }
 
 fn export_into_staging(plan: &ExportPlan, staging: &Path) -> Result<PatchSeries, String> {

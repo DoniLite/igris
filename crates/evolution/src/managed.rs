@@ -268,11 +268,7 @@ pub fn start(
         for patch in &series.patches {
             if let Err(error) = git_output(
                 &source,
-                [
-                    OsStr::new("am"),
-                    OsStr::new("--3way"),
-                    set.join(patch).as_os_str(),
-                ],
+                super::replay_args(&source, set.join(patch).as_os_str()),
             ) {
                 return Err(format!(
                     "replaying the workspace's evolutions stopped in {}: {error}; resolve it there and run `git am --continue`",
