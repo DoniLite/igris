@@ -78,12 +78,9 @@ pub(crate) fn run(command: &str, args: &[String]) -> Result<(), String> {
             let nodes = spawn_nodes(args);
             let mut group = option_value(args, "--group");
             if group.is_none() && nodes.len() > 1 {
-                let named = format!(
-                    "g-{}",
-                    igris::adapters::clock::now()
-                        .replace(['-', ':'], "")
-                        .trim_end_matches('Z')
-                        .replace('T', "-")
+                let named = igris::domain::task::group_name(
+                    &igris::adapters::clock::now(),
+                    igris::adapters::clock::random_u16(),
                 );
                 println!("group {named}");
                 group = Some(named);
@@ -314,14 +311,16 @@ pub(crate) fn line(task: &Value) -> String {
         Some(node) => format!("{node}/{}", text(task, "id")),
         None => text(task, "id").to_owned(),
     };
-    format!(
+    // A task from a peer is shown without the control characters it
+    // could carry.
+    igris::domain::task::printable(&format!(
         "{}  {}  {}  {}  {}",
         id,
         text(task, "status"),
         text(task, "harness"),
         text(task, "project"),
         text(task, "title")
-    )
+    ))
 }
 
 fn details(task: &Value) -> String {

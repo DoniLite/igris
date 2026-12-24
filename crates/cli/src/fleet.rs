@@ -4,6 +4,7 @@
 
 use ::daemon::lifecycle;
 use ::daemon::runtime::Paths;
+use igris::domain::task::printable;
 use serde_json::Value;
 use std::collections::HashMap;
 use std::time::Duration;
@@ -139,18 +140,43 @@ fn changes(
         };
         match seen.get(&id) {
             None => lines.push(format!("+ {}", super::task::line(&task))),
-            Some((was, _)) if was != status => lines.push(format!("{id}: {was} -> {status}")),
-            Some((_, was_last)) if was_last != last && !last.is_empty() => {
-                lines.push(format!("{id}: {last}"));
+            Some((was, was_last)) => {
+                if was != status {
+                    lines.push(format!("{id}: {was} -> {status}"));
+                }
+                if was_last != last && !last.is_empty() {
+                    lines.push(format!("{id}: {last}"));
+                }
             }
-            _ => {}
         }
     }
-    lines
+    // Titles, lines, and errors come from other nodes: no control
+    // characters reach the terminal.
+    lines.iter().map(|line| printable(line)).collect()
 }
 
-/// The fleet as text: each node, then its tasks.
+/// The fleet as text: each node, then its tasks, without the control
+/// characters another node could send.
 fn render(fleet: &Value) -> String {
+    render_raw(&calm(fleet))
+}
+
+/// `value` with every string made printable.
+fn calm(value: &Value) -> Value {
+    match value {
+        Value::String(text) => Value::String(printable(text)),
+        Value::Array(items) => Value::Array(items.iter().map(calm).collect()),
+        Value::Object(fields) => Value::Object(
+            fields
+                .iter()
+                .map(|(key, value)| (key.clone(), calm(value)))
+                .collect(),
+        ),
+        other => other.clone(),
+    }
+}
+
+fn render_raw(fleet: &Value) -> String {
     let mut out = String::new();
     if let Some(group) = fleet["group"].as_str() {
         out.push_str(&format!("group {group}\n"));
@@ -185,6 +211,9 @@ fn render(fleet: &Value) -> String {
             if let Some(last) = task["last_line"].as_str() {
                 out.push_str(&format!("    {last}\n"));
             }
+        }
+        if let Some(omitted) = node["omitted"].as_u64().filter(|n| *n > 0) {
+            out.push_str(&format!("  ({omitted} older finished tasks not shown)\n"));
         }
     }
     out
@@ -227,7 +256,29 @@ mod tests {
                 .any(|line| line.starts_with("cloud: unreachable")),
             "{lines:?}"
         );
+        // The final line is shown with the new state, not lost.
+        assert!(lines.contains(&"m/t-1: done".to_owned()), "{lines:?}");
         assert!(changes(&snapshot(&second), &snapshot(&second), &second, &second).is_empty());
         assert!(render(&second).contains("cloud: unreachable (refused)"));
+    }
+
+    #[test]
+    fn what_a_node_sent_reaches_the_terminal_without_control_sequences() {
+        let mut hostile = view("running", "ok\u{1b}[2J\u{1b}]0;owned\u{7}", true);
+        hostile["nodes"][0]["tasks"][0]["title"] = json!("Build\u{1b}[31m\nfake: line");
+        hostile["nodes"][1]["error"] = json!("down\u{1b}[1A");
+        hostile["nodes"][1]["reachable"] = json!(false);
+        let text = render(&hostile);
+        assert!(
+            !text.contains('\u{1b}') && !text.contains('\u{7}'),
+            "{text:?}"
+        );
+        assert!(!text.contains("\nfake"), "{text:?}");
+        let calm = view("running", "x", true);
+        let lines = changes(&snapshot(&calm), &snapshot(&hostile), &calm, &hostile);
+        assert!(
+            lines.iter().all(|line| !line.contains('\u{1b}')),
+            "{lines:?}"
+        );
     }
 }

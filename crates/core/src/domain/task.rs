@@ -237,6 +237,24 @@ pub fn is_group_name(name: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
 }
 
+/// A group named for the time it was made (`g-YYYYMMDD-HHMMSS-xxxx`),
+/// with a random part so two made in the same second differ.
+pub fn group_name(now: &str, random: u16) -> String {
+    let time = now
+        .replace(['-', ':'], "")
+        .trim_end_matches('Z')
+        .replace('T', "-");
+    format!("g-{time}-{random:04x}")
+}
+
+/// `text` with every control character (line breaks, escapes, terminal
+/// sequences) replaced by a space, for showing what another node sent.
+pub fn printable(text: &str) -> String {
+    text.chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect()
+}
+
 /// A short note kept on a task (such as why it was routed), at most 300
 /// bytes, cut on a character boundary.
 pub fn clip_note(text: &str) -> String {
@@ -430,6 +448,23 @@ fn bounded(text: &str, limit: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_group_named_for_its_time_carries_a_random_part_so_two_in_one_second_differ() {
+        let one = group_name("2026-12-24T11:13:38Z", 0x3f2a);
+        assert_eq!(one, "g-20261224-111338-3f2a");
+        assert!(is_group_name(&one));
+        assert_ne!(one, group_name("2026-12-24T11:13:38Z", 0x0001));
+    }
+
+    #[test]
+    fn text_from_another_node_is_shown_without_control_characters() {
+        assert_eq!(
+            printable("ok\u{1b}]0;owned\u{7}\nnext\tline\u{9b}2J"),
+            "ok ]0;owned  next line 2J"
+        );
+        assert_eq!(printable("plain é"), "plain é");
+    }
 
     #[test]
     fn a_message_carries_its_sender_and_stays_small_and_secret_free() {

@@ -203,11 +203,16 @@ pub fn request_as(
         path,
         body,
         session,
-        (Duration::from_secs(5), Duration::from_secs(30)),
+        (
+            Duration::from_secs(5),
+            Duration::from_secs(30),
+            Duration::from_secs(120),
+        ),
     )
 }
 
-/// `request` where connecting, and each read or write, stops after `limit`.
+/// `request` where connecting, and each read or write, stops after
+/// `limit`, and the whole exchange after twice that.
 pub fn request_within(
     identity: &Identity,
     peer: &Peer,
@@ -215,7 +220,68 @@ pub fn request_within(
     path: &str,
     limit: Duration,
 ) -> Result<(u16, String), String> {
-    exchange(identity, peer, method, path, None, None, (limit, limit))
+    exchange(
+        identity,
+        peer,
+        method,
+        path,
+        None,
+        None,
+        (limit, limit, limit * 2),
+    )
+}
+
+/// A connection whose reads and writes each wait at most `io`, and all of
+/// them together until a deadline: a peer that answers one byte at a time
+/// cannot hold a request open.
+pub(crate) struct Deadline {
+    tcp: TcpStream,
+    io: Duration,
+    end: std::time::Instant,
+}
+
+impl Deadline {
+    pub(crate) fn new(tcp: TcpStream, io: Duration, total: Duration) -> std::io::Result<Self> {
+        Ok(Self {
+            tcp,
+            io,
+            end: std::time::Instant::now() + total,
+        })
+    }
+
+    /// The wait left for the next read or write.
+    fn wait(&self) -> std::io::Result<Duration> {
+        let left = self
+            .end
+            .saturating_duration_since(std::time::Instant::now());
+        if left.is_zero() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                "the peer took too long to answer",
+            ));
+        }
+        Ok(left.min(self.io))
+    }
+}
+
+impl std::io::Read for Deadline {
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        let wait = self.wait()?;
+        self.tcp.set_read_timeout(Some(wait))?;
+        self.tcp.read(buffer)
+    }
+}
+
+impl std::io::Write for Deadline {
+    fn write(&mut self, buffer: &[u8]) -> std::io::Result<usize> {
+        let wait = self.wait()?;
+        self.tcp.set_write_timeout(Some(wait))?;
+        self.tcp.write(buffer)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.tcp.flush()
+    }
 }
 
 fn exchange(
@@ -225,7 +291,7 @@ fn exchange(
     path: &str,
     body: Option<&str>,
     session: Option<&str>,
-    (connect, io): (Duration, Duration),
+    (connect, io, total): (Duration, Duration, Duration),
 ) -> Result<(u16, String), String> {
     let config = client_config(identity, &peer.fingerprint)?;
     let name = ServerName::try_from("peer.igris")
@@ -260,11 +326,7 @@ fn exchange(
                 .unwrap_or_else(|| "no addresses found".to_owned())
         )
     })?;
-    let timeout = Some(io);
-    tcp.set_read_timeout(timeout)
-        .map_err(|error| error.to_string())?;
-    tcp.set_write_timeout(timeout)
-        .map_err(|error| error.to_string())?;
+    let tcp = Deadline::new(tcp, io, total).map_err(|error| error.to_string())?;
     let mut stream = rustls::StreamOwned::new(connection, tcp);
     crate::client::exchange_as(
         &mut stream,
@@ -276,4 +338,44 @@ fn exchange(
         body,
     )
     .map_err(|error| format!("peer {}: {error}", peer.id))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Deadline;
+    use std::io::{Read, Write};
+    use std::net::{TcpListener, TcpStream};
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn a_peer_that_drips_its_answer_is_cut_at_the_total_deadline() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let address = listener.local_addr().expect("address");
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept");
+            // One byte every 50 ms for 3 s: each read waits less than the
+            // per-read limit, so only a total deadline ends it.
+            for _ in 0..60 {
+                if stream.write_all(b"x").is_err() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        });
+        let tcp = TcpStream::connect(address).expect("connect");
+        let mut stream = Deadline::new(tcp, Duration::from_millis(200), Duration::from_millis(400))
+            .expect("deadline");
+        let started = Instant::now();
+        let mut answer = Vec::new();
+        let result = stream.read_to_end(&mut answer);
+        let error = result.expect_err("no end");
+        assert_eq!(error.kind(), std::io::ErrorKind::TimedOut, "{error}");
+        assert!(
+            started.elapsed() < Duration::from_millis(1500),
+            "{:?}",
+            started.elapsed()
+        );
+        drop(stream);
+        server.join().expect("server");
+    }
 }

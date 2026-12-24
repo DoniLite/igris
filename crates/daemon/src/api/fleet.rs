@@ -127,9 +127,42 @@ pub(super) fn peer_views(
     asks.into_iter().filter_map(|ask| ask.join().ok()).collect()
 }
 
-/// Whether a described task is still queued or running.
+/// Whether a described task is still queued, running, or stopping.
 pub(super) fn is_active(task: &Value) -> bool {
-    matches!(task["status"].as_str(), Some("queued" | "running"))
+    matches!(
+        task["status"].as_str(),
+        Some("queued" | "running" | "stopping")
+    )
+}
+
+/// Most tasks one node shows in the fleet.
+const TASKS_PER_NODE: usize = 200;
+
+/// A node's tasks, oldest first, cut to `TASKS_PER_NODE`: the active ones
+/// stay, then the newest; with how many were left out.
+fn bounded(tasks: Vec<Value>) -> (Vec<Value>, usize) {
+    let total = tasks.len();
+    if total <= TASKS_PER_NODE {
+        return (tasks, 0);
+    }
+    let active = tasks.iter().filter(|task| is_active(task)).count();
+    let mut skip = (total - active).saturating_sub(TASKS_PER_NODE.saturating_sub(active));
+    let mut kept: Vec<Value> = tasks
+        .into_iter()
+        .filter(|task| {
+            if is_active(task) || skip == 0 {
+                true
+            } else {
+                skip -= 1;
+                false
+            }
+        })
+        .collect();
+    if kept.len() > TASKS_PER_NODE {
+        kept.drain(..kept.len() - TASKS_PER_NODE);
+    }
+    let omitted = total - kept.len();
+    (kept, omitted)
 }
 
 async fn fleet(
@@ -164,12 +197,14 @@ async fn fleet(
                 task
             })
             .collect();
+        let (local, omitted) = bounded(local);
         let mut nodes = vec![json!({
             "id": here,
             "here": true,
             "reachable": true,
             "version": env!("CARGO_PKG_VERSION"),
             "tasks": local,
+            "omitted": omitted,
         })];
         for view in peer_views(&state, &registry, organization.as_deref()) {
             let tasks: Vec<Value> = view
@@ -181,6 +216,7 @@ async fn fleet(
                     task
                 })
                 .collect();
+            let (tasks, omitted) = bounded(tasks);
             nodes.push(json!({
                 "id": view.id,
                 "here": false,
@@ -188,6 +224,7 @@ async fn fleet(
                 "version": view.version,
                 "error": view.error,
                 "tasks": tasks,
+                "omitted": omitted,
             }));
         }
         let active = nodes
@@ -249,9 +286,11 @@ pub(super) async fn spawn_auto(
             .iter()
             .any(|project| project.id == request.project)
         {
+            // Only the caller's organization counts: the route it reads
+            // tells nothing of another organization's work.
             let active = state
                 .tasks
-                .list(None)
+                .list(request.organization.as_deref())
                 .iter()
                 .filter(|entry| is_active(&entry.describe(false)))
                 .count();
@@ -364,6 +403,24 @@ mod tests {
     use std::fs::OpenOptions;
     use std::io::Write as _;
     use std::sync::Arc;
+
+    #[test]
+    fn a_stopping_task_is_still_active_and_a_node_shows_a_bounded_list() {
+        use serde_json::json;
+        assert!(super::is_active(&json!({"status": "stopping"})));
+        assert!(!super::is_active(&json!({"status": "cancelled"})));
+        let mut tasks: Vec<serde_json::Value> = (0..250)
+            .map(|n| json!({"id": format!("t-{n}"), "status": "succeeded"}))
+            .collect();
+        tasks[3]["status"] = json!("running");
+        let (kept, omitted) = super::bounded(tasks);
+        assert_eq!(kept.len(), super::TASKS_PER_NODE);
+        assert_eq!(omitted, 250 - super::TASKS_PER_NODE);
+        assert_eq!(kept[0]["id"], "t-3", "the running task stays");
+        assert_eq!(kept.last().expect("last")["id"], "t-249", "the newest stay");
+        let (few, none) = super::bounded(vec![json!({"status": "queued"})]);
+        assert_eq!((few.len(), none), (1, 0));
+    }
 
     #[test]
     fn auto_routes_past_a_refusing_node_and_the_fleet_names_the_silent_one() {
