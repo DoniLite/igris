@@ -114,7 +114,7 @@ impl FileType {
 }
 
 /// What a file of one type holds, told to a harness that helps the user
-/// fill the workspace; it follows docs/formats/workspace.md.
+/// fill the workspace; it follows docs/reference/formats/workspace.md.
 pub struct Schema {
     pub file_type: FileType,
     pub format: &'static str,

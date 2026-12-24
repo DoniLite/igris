@@ -261,6 +261,93 @@ fn markdown_pages(docs: &Path) -> Result<Vec<String>, String> {
     Ok(found)
 }
 
+/// `path` with `.` and `..` resolved by name, without reading the disk.
+fn normalize(path: &Path) -> std::path::PathBuf {
+    let mut out = std::path::PathBuf::new();
+    for part in path.components() {
+        match part {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                out.pop();
+            }
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+/// The relative link targets of a Markdown text, outside code blocks:
+/// web, mail, and same-page links left out.
+fn page_links(text: &str) -> Vec<String> {
+    let mut links = Vec::new();
+    let mut fenced = false;
+    for line in text.lines() {
+        if line.trim_start().starts_with("```") {
+            fenced = !fenced;
+            continue;
+        }
+        if fenced {
+            continue;
+        }
+        let mut rest = line;
+        while let Some(start) = rest.find("](") {
+            rest = &rest[start + 2..];
+            let end = rest.find(')').unwrap_or(rest.len());
+            let target = rest[..end]
+                .split_whitespace()
+                .next()
+                .unwrap_or_default()
+                .trim_matches(|c| c == '<' || c == '>');
+            if !target.is_empty()
+                && !target.starts_with('#')
+                && !target.contains("://")
+                && !target.starts_with("mailto:")
+            {
+                links.push(target.to_owned());
+            }
+            rest = &rest[end..];
+        }
+    }
+    links
+}
+
+/// The Markdown files whose links are checked, by path from the root:
+/// the docs, the root's own files, the fragments, and `.igris/`.
+fn linked_files(root: &Path, docs: &Path) -> Result<Vec<(String, String)>, String> {
+    let mut files: Vec<String> = markdown_pages(docs)?
+        .into_iter()
+        .map(|page| format!("docs/{page}"))
+        .collect();
+    for folder in ["", "changes", ".igris", ".igris/documents"] {
+        let Ok(entries) = std::fs::read_dir(root.join(folder)) else {
+            continue;
+        };
+        let mut found: Vec<String> = entries
+            .flatten()
+            .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_file()))
+            .filter_map(|entry| entry.file_name().to_str().map(str::to_owned))
+            .filter(|name| name.ends_with(".md"))
+            .map(|name| {
+                if folder.is_empty() {
+                    name
+                } else {
+                    format!("{folder}/{name}")
+                }
+            })
+            .collect();
+        found.sort();
+        files.extend(found);
+    }
+    files
+        .into_iter()
+        .map(|file| {
+            std::fs::read_to_string(root.join(&file))
+                .map(|text| (file.clone(), text))
+                .map_err(|error| format!("cannot read {file}: {error}"))
+        })
+        .collect()
+}
+
 /// Writes (or, with `check`, compares) the generated files and reports
 /// every problem found in the pages.
 fn run(check: bool, root: &Path) -> Result<Vec<String>, String> {
@@ -312,6 +399,18 @@ fn run(check: bool, root: &Path) -> Result<Vec<String>, String> {
         && front_matter(&landing).is_none()
     {
         problems.push("docs/landing.md has no front matter with title and description".to_owned());
+    }
+    let will_exist: Vec<std::path::PathBuf> =
+        generated.iter().map(|(path, _)| normalize(path)).collect();
+    for (file, text) in linked_files(root, &docs)? {
+        let folder = Path::new(&file).parent().unwrap_or(Path::new(""));
+        for target in page_links(&text) {
+            let path = target.split('#').next().unwrap_or_default();
+            let linked = normalize(&root.join(folder).join(path));
+            if !path.is_empty() && !linked.exists() && !will_exist.contains(&linked) {
+                problems.push(format!("{file} links {target}, which does not exist"));
+            }
+        }
     }
     generated.push((root.join("llms.txt"), llms_index(&index)));
     generated.push((root.join("llms-full.txt"), llms_full(&full)));
@@ -488,6 +587,35 @@ mod tests {
             !problems.iter().any(|p| p.contains("landing.md")),
             "{problems:?}"
         );
+    }
+
+    #[test]
+    fn a_broken_page_link_is_reported() {
+        let root = summary_root("links");
+        root.write(
+            "docs/kits.md",
+            &format!(
+                "{PAGE}\nSee [MCP](reference/mcp.md#tools), [web](https://example.com), [top](#kits), and [gone](guides/gone.md#x).\n\n```md\n[not a link](nowhere.md)\n```\n"
+            ),
+        );
+        root.write(
+            "README.md",
+            "Read [kits](docs/kits.md) and [old](docs/old.md).\n",
+        );
+        let problems = run(false, &root.0).expect("run");
+        assert!(
+            problems
+                .iter()
+                .any(|p| p.contains("docs/kits.md") && p.contains("guides/gone.md")),
+            "{problems:?}"
+        );
+        assert!(
+            problems
+                .iter()
+                .any(|p| p.contains("README.md") && p.contains("docs/old.md")),
+            "{problems:?}"
+        );
+        assert_eq!(problems.len(), 2, "{problems:?}");
     }
 
     #[test]

@@ -74,6 +74,6 @@ When it ends, review its branch (`igris/task/<id>`) and merge it if you like it.
 
 ## Next
 
-- [Guide](guide.md): kits, secrets, memory, several machines, organizations, and ideas.
+- [Concepts](concepts.md), then the guides: [kits](guides/kits.md), [secrets](guides/secrets.md), [tasks and fleet](guides/tasks-and-fleet.md), [machines and grants](guides/machines-and-grants.md), [organizations](guides/organizations.md), and [ideas and focus](guides/ideas-and-focus.md).
 - [CLI reference](reference/cli.md) and [MCP tools reference](reference/mcp.md).
 - [Releases and compatibility](releases.md): what an update keeps and how changes ship.
