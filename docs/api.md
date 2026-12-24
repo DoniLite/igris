@@ -6,7 +6,7 @@ The Igris daemon serves a versioned HTTP API on the loopback interface. It is a 
 
 - Start the daemon with `igris daemon start` (or `igris daemon run` in the foreground). `igris daemon status` prints its address.
 - The daemon listens on `127.0.0.1` only. The port is chosen by the system unless `[daemon] port` is set in the registry.
-- Runtime files live in `daemon/` next to the registry: `daemon.json` (`pid`, `port`, `version`, `started`) and `token`. The token is regenerated at every start and readable by the user only.
+- Runtime files live in `daemon/` next to the registry: `daemon.json` (`pid`, `port`, `version`, `started`, and optionally `peer_address`, `state_dir`, `policies_dir`) and `token`. The token is regenerated at every start and readable by the user only.
 - Every endpoint except `GET /v1/health` requires `Authorization: Bearer <token>`.
 - The `Host` header must be `127.0.0.1:<port>` or `localhost:<port>`; other hosts get `403`, which stops DNS-rebinding pages in a browser.
 

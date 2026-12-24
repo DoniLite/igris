@@ -20,6 +20,7 @@ pub(super) fn run(command: &str, args: &[String]) -> Result<(), String> {
     let registry_path = parse_path(args)?;
     let root = super::space::root(&registry_path, args)?;
     let state = super::locations(args)?.state;
+    check_state(&state, &registry_path)?;
     let os = keystore::Os::for_registry(&registry_path);
     let machine = registry::load_if_exists(&registry_path)
         .ok()
@@ -619,6 +620,35 @@ fn read_value(from_stdin: bool, id: &str) -> Result<String, String> {
         .map_err(|error| format!("cannot read the value: {error}"))
 }
 
+/// Refuses a `--state` that does not reach the running daemon: a secret set
+/// in another state folder would never be given to its tasks.
+fn check_state(state: &std::path::Path, registry_path: &std::path::Path) -> Result<(), String> {
+    let paths = ::daemon::runtime::Paths::for_registry(registry_path)?;
+    let ::daemon::lifecycle::Status::Running(info) = ::daemon::lifecycle::status(&paths)? else {
+        return Ok(());
+    };
+    let Some(daemon_state) = info.state_dir else {
+        return Ok(());
+    };
+    if !same_folder(state, &daemon_state) {
+        return Err(format!(
+            "the running daemon uses state folder {} (pid {}), but this command would use {}; pass --state {} or restart the daemon",
+            daemon_state.display(),
+            info.pid,
+            state.display(),
+            daemon_state.display()
+        ));
+    }
+    Ok(())
+}
+
+fn same_folder(a: &std::path::Path, b: &std::path::Path) -> bool {
+    if let (Ok(left), Ok(right)) = (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+        return left == right;
+    }
+    std::path::absolute(a).ok() == std::path::absolute(b).ok()
+}
+
 /// The first argument that is neither an option nor an option's value.
 fn positional(args: &[String]) -> Option<String> {
     let mut skip = false;
@@ -643,7 +673,8 @@ fn positional(args: &[String]) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{chosen, positional};
+    use super::{check_state, chosen, positional};
+    use ::daemon::runtime::{Info, Paths};
 
     #[test]
     fn inside_a_task_only_its_own_project_is_served() {
@@ -806,5 +837,67 @@ mod tests {
             format!("sleep 30 & echo $! >> '{pid_file}'; sleep 30 & echo $! >> '{pid_file}'; wait");
         let code = super::launch("sh", &["-c".to_owned(), shell], &[]).unwrap();
         std::process::exit(code);
+    }
+
+    #[test]
+    fn a_state_different_from_the_running_daemon_is_refused() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        use std::time::Duration;
+
+        let dir = std::env::temp_dir().join(format!(
+            "igris-secret-state-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("dir");
+        let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        let server = std::thread::spawn(move || {
+            for _ in 0..2 {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    break;
+                };
+                let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+                let mut request = [0u8; 1024];
+                let _ = stream.read(&mut request);
+                let _ = stream.write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 15\r\nConnection: close\r\n\r\n{\"status\":\"ok\"}",
+                );
+            }
+        });
+        let registry = dir.join("registry.toml");
+        let paths = Paths::for_registry(&registry).expect("paths");
+        let daemon_state = dir.join("daemon-state");
+        ::daemon::runtime::write(
+            &paths,
+            &Info {
+                pid: std::process::id(),
+                port,
+                version: "0.1.0".into(),
+                started: "t".into(),
+                peer_address: None,
+                state_dir: Some(daemon_state.clone()),
+                policies_dir: Some(dir.join("daemon-policies")),
+            },
+            "token",
+        )
+        .expect("runtime");
+        let error = check_state(&dir.join("cli-state"), &registry).expect_err("different state");
+        assert!(
+            error.contains("running daemon uses state folder"),
+            "{error}"
+        );
+        assert!(
+            error.contains(&daemon_state.display().to_string()),
+            "{error}"
+        );
+        check_state(&daemon_state, &registry).expect("matching state");
+        server.join().expect("join");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

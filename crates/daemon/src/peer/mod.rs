@@ -48,6 +48,8 @@ const CONNECTION_LIMIT: Duration = Duration::from_secs(120);
 #[derive(Clone)]
 pub(crate) struct PeerState {
     pub registry_path: PathBuf,
+    /// This machine's state folder, where secrets and tasks' values live.
+    pub state_dir: PathBuf,
     /// Context policies, whose denied paths workspace answers leave out.
     pub policies_dir: PathBuf,
     pub node: String,
@@ -73,8 +75,13 @@ impl PeerState {
             .parent()
             .map(|dir| dir.join("policies"))
             .unwrap_or_else(|| PathBuf::from("policies"));
+        let state_dir = registry_path
+            .parent()
+            .map(|dir| dir.join("state"))
+            .unwrap_or_else(|| PathBuf::from("state"));
         PeerState {
             policies_dir,
+            state_dir,
             node,
             audit,
             tasks,

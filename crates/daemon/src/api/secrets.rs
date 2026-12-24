@@ -52,13 +52,7 @@ fn places(registry: &Option<Registry>, state: &AppState) -> Result<(PathBuf, Pat
                     .to_owned(),
             )
         })?;
-    let machine_state = state
-        .config
-        .registry_path
-        .parent()
-        .unwrap_or(std::path::Path::new("."))
-        .join("state");
-    Ok((root.to_path_buf(), machine_state))
+    Ok((root.to_path_buf(), state.config.state_dir.clone()))
 }
 
 async fn set(
@@ -302,6 +296,52 @@ mod tests {
             ),
         }
         assert!(fixture.keystore_is_empty());
+    }
+
+    #[test]
+    fn a_custom_state_folder_is_used_by_the_secrets_endpoints() {
+        let fixture = Fixture::start_in("secrets-state", "custom-state", None);
+        let space = with_workspace(&fixture);
+        let body = json!({"value": VALUE, "scope": "organization:Gurren", "env": "COOLIFY_TOKEN"});
+        let (status, created) = fixture.call(
+            "POST",
+            "/v1/secrets/gurren.coolify",
+            Some(&body.to_string()),
+        );
+        assert_eq!(status, 201, "{created}");
+        assert!(
+            fixture
+                .dir
+                .join("custom-state/secrets/index.toml")
+                .is_file()
+        );
+        assert!(!fixture.dir.join("state/secrets/index.toml").exists());
+        let (status, listed) = fixture.get("/v1/secrets");
+        assert_eq!(status, 200, "{listed}");
+        assert_eq!(listed["secrets"][0]["state"], "present");
+        let registry =
+            igris::application::registry::load(&fixture.dir.join("registry.toml")).expect("load");
+        let gift = igris::application::secrets::for_project(
+            &space,
+            &fixture.dir.join("custom-state"),
+            fixture.keystore.as_ref(),
+            &registry.projects[0],
+        )
+        .expect("gift");
+        assert_eq!(gift.given.len(), 1, "the CLI state sees the value");
+        assert_eq!(gift.given[0].value, VALUE);
+        assert!(
+            igris::application::secrets::for_project(
+                &space,
+                &fixture.dir.join("state"),
+                fixture.keystore.as_ref(),
+                &registry.projects[0],
+            )
+            .expect("gift")
+            .given
+            .is_empty(),
+            "the default state sees nothing"
+        );
     }
 
     #[test]

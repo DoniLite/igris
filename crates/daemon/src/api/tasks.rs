@@ -191,7 +191,7 @@ async fn create_task(
         crate::tasks::give_secrets(
             &mut launch,
             &registry,
-            &state.config.registry_path,
+            &state.config.state_dir,
             state.config.keystore.as_ref(),
         );
         let entry = state.tasks.start(launch)?;

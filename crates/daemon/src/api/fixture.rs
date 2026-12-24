@@ -42,6 +42,12 @@ impl Fixture {
     /// A registry with project `app` of organization `Gurren`, one
     /// policy, and a running server.
     pub(crate) fn start(name: &str, doctor: Option<Doctor>) -> Self {
+        Self::start_in(name, "state", doctor)
+    }
+
+    /// Starts a daemon whose state folder is `state_folder` under the
+    /// scratch directory, instead of the default `state`.
+    pub(crate) fn start_in(name: &str, state_folder: &str, doctor: Option<Doctor>) -> Self {
         let dir =
             std::env::temp_dir().join(format!("igris-daemon-api-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
@@ -73,6 +79,7 @@ impl Fixture {
         let keystore = std::sync::Arc::new(Memory::default());
         let config = Config {
             registry_path: dir.join("registry.toml"),
+            state_dir: dir.join(state_folder),
             policies_dir: dir.join("policies"),
             token: TOKEN.to_owned(),
             doctor,

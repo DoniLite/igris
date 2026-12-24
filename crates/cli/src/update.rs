@@ -47,15 +47,16 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
     }
     // A running daemon would go on serving the old version: stop it for
     // the replacement and start the new executable after.
-    let registry_path = super::parse_path(args)?;
-    let paths = Paths::for_registry(&registry_path)?;
+    let places = super::locations(args)?;
+    let registry_path = &places.registry;
+    let paths = Paths::for_registry(registry_path)?;
     let daemon_was_running = matches!(lifecycle::status(&paths)?, Status::Running(_));
     if daemon_was_running {
         lifecycle::stop(&paths)?;
         println!("daemon stopped for the update");
     }
     let replaced = update::replace_executable(&target, &bytes);
-    if daemon_was_running && let Err(error) = daemon::start(&target, &paths, &registry_path) {
+    if daemon_was_running && let Err(error) = daemon::start(&target, &paths, &places) {
         println!("warning: the daemon did not start again: {error}");
     }
     replaced?;

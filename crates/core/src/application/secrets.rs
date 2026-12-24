@@ -9,7 +9,9 @@ use crate::domain::space::{CATALOG, FileType, SCHEMA, Scope};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 /// Largest value kept, in bytes: Windows keeps at most 2560 bytes per
 /// credential, and a value may be stored as UTF-16.
@@ -124,15 +126,126 @@ fn one_at_a_time() -> std::sync::MutexGuard<'static, ()> {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
+/// How long a change waits for another process holding the secrets lock.
+const LOCK_WAIT: Duration = Duration::from_secs(10);
+const LOCK_NAME: &str = ".lock";
+
+/// An exclusive OS file lock on this machine's secrets folder, held across
+/// the whole read-modify-write of the index and the value store. The CLI and
+/// the daemon are separate processes: an in-process mutex cannot serialize
+/// them.
+#[derive(Debug)]
+struct SecretsLock {
+    file: fs::File,
+}
+
+impl SecretsLock {
+    fn acquire(state: &Path) -> Result<Self, String> {
+        Self::acquire_for(state, LOCK_WAIT)
+    }
+
+    fn acquire_for(state: &Path, wait: Duration) -> Result<Self, String> {
+        let file = open_lock(state)?;
+        let deadline = Instant::now() + wait;
+        loop {
+            match file.try_lock() {
+                Ok(()) => return Ok(SecretsLock { file }),
+                Err(fs::TryLockError::WouldBlock) => {
+                    if Instant::now() >= deadline {
+                        return Err(format!(
+                            "this machine's secrets are locked by another process (waited {} seconds); try again in a moment",
+                            wait.as_secs()
+                        ));
+                    }
+                    std::thread::sleep(Duration::from_millis(25));
+                }
+                Err(fs::TryLockError::Error(error)) if error.kind() == ErrorKind::Interrupted => {
+                    continue;
+                }
+                Err(fs::TryLockError::Error(error)) => {
+                    return Err(format!(
+                        "cannot lock {}: {error}",
+                        folder(state).join(LOCK_NAME).display()
+                    ));
+                }
+            }
+        }
+    }
+}
+
+impl Drop for SecretsLock {
+    fn drop(&mut self) {
+        let _ = self.file.unlock();
+    }
+}
+
+/// Opens the lock file in the secrets folder, never following a link and
+/// with the same restrictive permissions as the store.
+fn open_lock(state: &Path) -> Result<fs::File, String> {
+    let dir = folder(state);
+    if let Ok(metadata) = fs::symlink_metadata(&dir)
+        && !metadata.is_dir()
+    {
+        return Err(format!(
+            "{} is a link: Igris keeps secrets only in a real folder",
+            dir.display()
+        ));
+    }
+    fs::create_dir_all(&dir)
+        .map_err(|error| format!("cannot create {}: {error}", dir.display()))?;
+    if !fs::symlink_metadata(&dir).is_ok_and(|metadata| metadata.is_dir()) {
+        return Err(format!(
+            "{} is a link: Igris keeps secrets only in a real folder",
+            dir.display()
+        ));
+    }
+    let path = dir.join(LOCK_NAME);
+    let mut options = fs::OpenOptions::new();
+    options.write(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    options.create_new(true);
+    let file = match options.open(&path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == ErrorKind::AlreadyExists => {
+            if !fs::symlink_metadata(&path).is_ok_and(|metadata| metadata.is_file()) {
+                return Err(format!(
+                    "{} is a link: Igris does not lock through it",
+                    path.display()
+                ));
+            }
+            options
+                .create_new(false)
+                .open(&path)
+                .map_err(|error| format!("cannot lock {}: {error}", path.display()))?
+        }
+        Err(error) => {
+            return Err(format!("cannot lock {}: {error}", path.display()));
+        }
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600))
+            .map_err(|error| format!("cannot protect {}: {error}", path.display()))?;
+    }
+    Ok(file)
+}
+
 /// The file store: values in this machine's state, readable only by the
 /// user where the system allows saying so.
 pub struct FileStore {
+    state: PathBuf,
     path: PathBuf,
 }
 
 impl FileStore {
     pub fn new(state: &Path) -> Self {
         FileStore {
+            state: state.to_path_buf(),
             path: folder(state).join("values.toml"),
         }
     }
@@ -142,7 +255,7 @@ impl FileStore {
             Ok(text) => toml::from_str(&text).map_err(|error| {
                 StoreError::Failed(format!("{}: {}", self.path.display(), error.message()))
             }),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Values::default()),
+            Err(error) if error.kind() == ErrorKind::NotFound => Ok(Values::default()),
             Err(error) => Err(StoreError::Failed(format!(
                 "cannot read {}: {error}",
                 self.path.display()
@@ -155,13 +268,27 @@ impl FileStore {
             toml::to_string(values).map_err(|error| StoreError::Failed(error.to_string()))?;
         write_private(&self.path, &text).map_err(StoreError::Failed)
     }
+
+    /// Changes made while the caller already holds `SecretsLock`.
+    fn set_locked(&self, id: &str, value: &str) -> Result<(), StoreError> {
+        let mut values = self.load()?;
+        values.values.insert(id.to_owned(), value.to_owned());
+        self.save(&values)
+    }
+
+    fn remove_locked(&self, id: &str) -> Result<(), StoreError> {
+        let mut values = self.load()?;
+        if values.values.remove(id).is_some() {
+            self.save(&values)?;
+        }
+        Ok(())
+    }
 }
 
 impl Keystore for FileStore {
     fn set(&self, id: &str, value: &str) -> Result<(), StoreError> {
-        let mut values = self.load()?;
-        values.values.insert(id.to_owned(), value.to_owned());
-        self.save(&values)
+        let _lock = SecretsLock::acquire(&self.state).map_err(StoreError::Failed)?;
+        self.set_locked(id, value)
     }
 
     fn get(&self, id: &str) -> Result<Option<String>, StoreError> {
@@ -169,11 +296,8 @@ impl Keystore for FileStore {
     }
 
     fn remove(&self, id: &str) -> Result<(), StoreError> {
-        let mut values = self.load()?;
-        if values.values.remove(id).is_some() {
-            self.save(&values)?;
-        }
-        Ok(())
+        let _lock = SecretsLock::acquire(&self.state).map_err(StoreError::Failed)?;
+        self.remove_locked(id)
     }
 }
 
@@ -235,8 +359,9 @@ pub fn set(
             "the value is longer than {VALUE_LIMIT} bytes: keep a file of that size outside Igris and give its path in a secret instead"
         ));
     }
-    let _alone = one_at_a_time();
     outside_workspace(root, state)?;
+    let _alone = one_at_a_time();
+    let _lock = SecretsLock::acquire(state)?;
     space::check(root)?;
     let entries = space::entries(root)?;
     let existing = entries
@@ -542,7 +667,9 @@ pub fn remove(
     if !is_plain_name(id) {
         return Err(format!("id `{id}` must be a plain name"));
     }
+    outside_workspace(root, state)?;
     let _alone = one_at_a_time();
+    let _lock = SecretsLock::acquire(state)?;
     let mut index = load_index(state)?;
     let indexed = index.secrets.iter().find(|known| known.id == id).cloned();
     let had_value = indexed.is_some();
@@ -587,7 +714,7 @@ pub fn remove(
         Err(StoreError::Failed(message)) => return Err(message),
     }
     FileStore::new(state)
-        .remove(id)
+        .remove_locked(id)
         .map_err(|error| format!("{error:?}"))?;
     index.secrets.retain(|known| known.id != id);
     save_index(state, &index)?;
@@ -618,11 +745,13 @@ fn keep(
     let file = FileStore::new(state);
     let store = match os.set(id, value) {
         Ok(()) => {
-            file.remove(id).map_err(|error| format!("{error:?}"))?;
+            file.remove_locked(id)
+                .map_err(|error| format!("{error:?}"))?;
             Kept::Os
         }
         Err(StoreError::Unavailable(_)) => {
-            file.set(id, value).map_err(|error| format!("{error:?}"))?;
+            file.set_locked(id, value)
+                .map_err(|error| format!("{error:?}"))?;
             Kept::File
         }
         Err(StoreError::Failed(message)) => {
@@ -1251,6 +1380,54 @@ mod tests {
                 Some(format!("v4lue-numb3r-{n}"))
             );
         }
+    }
+
+    #[test]
+    fn two_separate_file_store_handles_never_lose_a_value() {
+        let m = machine("handles");
+        let start = std::sync::Barrier::new(2);
+        std::thread::scope(|scope| {
+            for side in 0..2 {
+                let stores = [FileStore::new(&m.state), FileStore::new(&m.state)];
+                let barrier = &start;
+                scope.spawn(move || {
+                    let file = &stores[side];
+                    barrier.wait();
+                    for n in 0..20 {
+                        let id = format!("acme.h{n}.{side}");
+                        file.set(&id, &format!("v4lue-{side}-{n}")).expect("set");
+                        std::thread::yield_now();
+                    }
+                });
+            }
+        });
+        let stored = FileStore::new(&m.state).load().expect("load");
+        assert_eq!(stored.values.len(), 40, "lost a value in values.toml");
+        for side in 0..2 {
+            for n in 0..20 {
+                let id = format!("acme.h{n}.{side}");
+                assert_eq!(
+                    FileStore::new(&m.state).get(&id).expect("get").as_deref(),
+                    Some(format!("v4lue-{side}-{n}").as_str())
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_held_lock_fails_with_a_message_instead_of_hanging() {
+        let m = machine("locked");
+        let _held = SecretsLock::acquire(&m.state).expect("lock");
+        let started = std::time::Instant::now();
+        let error = SecretsLock::acquire_for(&m.state, Duration::from_millis(200))
+            .expect_err("a second handle cannot take it");
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "waited too long: {:?}",
+            started.elapsed()
+        );
+        assert!(error.contains("locked by another process"), "{error}");
+        assert!(error.contains("0 seconds"), "{error}");
     }
 
     #[test]

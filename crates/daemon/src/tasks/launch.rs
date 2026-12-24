@@ -62,7 +62,7 @@ pub struct Launch {
 pub fn give_secrets(
     launch: &mut Launch,
     registry: &Registry,
-    registry_path: &Path,
+    state_dir: &Path,
     keystore: &dyn igris::application::secrets::Keystore,
 ) {
     let Some(root) = registry.space_root() else {
@@ -75,11 +75,7 @@ pub fn give_secrets(
     else {
         return;
     };
-    let state = registry_path
-        .parent()
-        .unwrap_or(Path::new("."))
-        .join("state");
-    match igris::application::secrets::for_project(root, &state, keystore, project) {
+    match igris::application::secrets::for_project(root, state_dir, keystore, project) {
         Ok(gift) => {
             launch.secrets = gift.given;
             if !gift.notes.is_empty() {

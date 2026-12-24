@@ -60,6 +60,8 @@ pub fn notify(
 /// lets the system choose.
 pub fn run(
     registry_path: &Path,
+    state_dir: &Path,
+    policies_dir: &Path,
     port: u16,
     started: &str,
     doctor: Option<server::Doctor>,
@@ -84,16 +86,16 @@ pub fn run(
             .as_ref()
             .and_then(|peers| peers.listener.local_addr().ok())
             .map(|address| address.to_string()),
+        state_dir: Some(state_dir.to_path_buf()),
+        policies_dir: Some(policies_dir.to_path_buf()),
     };
     runtime::write(&paths, &info, &token)?;
     let result = server::serve(
         listener,
         server::Config {
             registry_path: registry_path.to_path_buf(),
-            policies_dir: registry_path
-                .parent()
-                .ok_or_else(|| "registry path has no parent directory".to_owned())?
-                .join("policies"),
+            state_dir: state_dir.to_path_buf(),
+            policies_dir: policies_dir.to_path_buf(),
             token,
             doctor,
             reindex_on_start: true,
@@ -185,19 +187,41 @@ mod tests {
         let paths = Paths::for_registry(&registry).expect("paths");
         assert_eq!(status(&paths).expect("status"), Status::NotRunning);
 
+        let state = dir.join("state");
+        let policies = dir.join("policies");
         let handle = {
-            let registry = registry.clone();
-            thread::spawn(move || run(&registry, 0, "2026-12-22T00:00:00Z", None, vec![]))
+            let (registry, state, policies) = (registry.clone(), state.clone(), policies.clone());
+            thread::spawn(move || {
+                run(
+                    &registry,
+                    &state,
+                    &policies,
+                    0,
+                    "2026-12-22T00:00:00Z",
+                    None,
+                    vec![],
+                )
+            })
         };
         let Status::Running(info) = wait_for(&paths, true) else {
             panic!("daemon did not start");
         };
         assert_eq!(info.pid, std::process::id());
         assert_eq!(info.version, env!("CARGO_PKG_VERSION"));
+        assert_eq!(info.state_dir, Some(dir.join("state")));
+        assert_eq!(info.policies_dir, Some(dir.join("policies")));
         assert!(
-            run(&registry, 0, "t", None, vec![])
-                .expect_err("second instance")
-                .contains("already running")
+            run(
+                &registry,
+                &dir.join("state"),
+                &dir.join("policies"),
+                0,
+                "t",
+                None,
+                vec![]
+            )
+            .expect_err("second instance")
+            .contains("already running")
         );
 
         assert!(stop(&paths).expect("stop"));
@@ -229,9 +253,11 @@ mod tests {
         )
         .expect("registry");
         let paths = Paths::for_registry(&registry).expect("paths");
+        let state = dir.join("state");
+        let policies = dir.join("policies");
         let handle = {
-            let registry = registry.clone();
-            thread::spawn(move || run(&registry, 0, "t", None, vec![]))
+            let (registry, state, policies) = (registry.clone(), state.clone(), policies.clone());
+            thread::spawn(move || run(&registry, &state, &policies, 0, "t", None, vec![]))
         };
         let Status::Running(info) = wait_for(&paths, true) else {
             panic!("daemon did not start");
@@ -267,6 +293,8 @@ mod tests {
             version: "0.0.0".into(),
             started: "t".into(),
             peer_address: None,
+            state_dir: None,
+            policies_dir: None,
         };
         runtime::write(&paths, &info, "token").expect("write");
         assert_eq!(status(&paths).expect("status"), Status::Stale(info));

@@ -39,6 +39,13 @@ pub struct Info {
     /// Where the node listens for peers, when it does.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub peer_address: Option<String>,
+    /// This machine's state folder, so the CLI can tell whether its
+    /// `--state` reaches the running daemon.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state_dir: Option<PathBuf>,
+    /// The policies folder of this daemon.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub policies_dir: Option<PathBuf>,
 }
 
 pub fn read_info(paths: &Paths) -> Result<Option<Info>, String> {

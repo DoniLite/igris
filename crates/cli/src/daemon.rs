@@ -7,16 +7,17 @@ use igris::application::registry;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use super::{option_value, parse_path};
+use super::option_value;
 
 pub(super) fn run(command: &str, args: &[String]) -> Result<(), String> {
-    let registry_path = parse_path(args)?;
-    let paths = Paths::for_registry(&registry_path)?;
+    let places = super::locations(args)?;
+    let registry_path = &places.registry;
+    let paths = Paths::for_registry(registry_path)?;
     match command {
         "run" => {
             let port = match option_value(args, "--port") {
                 Some(port) => port.parse().map_err(|_| format!("invalid port `{port}`"))?,
-                None => registry::load_if_exists(&registry_path)?
+                None => registry::load_if_exists(registry_path)?
                     .map(|registry| registry.daemon_port())
                     .unwrap_or(0),
             };
@@ -27,12 +28,20 @@ pub(super) fn run(command: &str, args: &[String]) -> Result<(), String> {
                 .iter()
                 .filter_map(|harness| harness.executor.map(|executor| executor()))
                 .collect();
-            lifecycle::run(&registry_path, port, &clock::now(), Some(doctor), executors)
+            lifecycle::run(
+                registry_path,
+                &places.state,
+                &places.policies,
+                port,
+                &clock::now(),
+                Some(doctor),
+                executors,
+            )
         }
         "start" => {
             let exe = std::env::current_exe()
                 .map_err(|error| format!("cannot find the igris executable: {error}"))?;
-            start(&exe, &paths, &registry_path)
+            start(&exe, &paths, &places)
         }
         "stop" => {
             if lifecycle::stop(&paths)? {
@@ -66,7 +75,7 @@ pub(super) fn run(command: &str, args: &[String]) -> Result<(), String> {
 pub(super) fn start(
     exe: &std::path::Path,
     paths: &Paths,
-    registry_path: &std::path::Path,
+    places: &super::Locations,
 ) -> Result<(), String> {
     if let Status::Running(info) = lifecycle::status(paths)? {
         println!(
@@ -77,8 +86,7 @@ pub(super) fn start(
     }
     let mut command = Command::new(exe);
     command
-        .args(["daemon", "run", "--path"])
-        .arg(registry_path)
+        .args(start_args(places))
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
@@ -95,6 +103,20 @@ pub(super) fn start(
         std::thread::sleep(Duration::from_millis(100));
     }
     Err("the daemon did not answer within 10 seconds; run `igris daemon run` to see why".to_owned())
+}
+
+/// The arguments `daemon start` passes to the detached `daemon run`.
+fn start_args(places: &super::Locations) -> Vec<std::ffi::OsString> {
+    let mut args: Vec<std::ffi::OsString> = ["daemon", "run", "--path"]
+        .into_iter()
+        .map(std::ffi::OsString::from)
+        .collect();
+    args.push(places.registry.clone().into_os_string());
+    args.push("--state".into());
+    args.push(places.state.clone().into_os_string());
+    args.push("--policies".into());
+    args.push(places.policies.clone().into_os_string());
+    args
 }
 
 #[cfg(windows)]
@@ -115,3 +137,34 @@ fn detach(command: &mut Command) {
 
 #[cfg(not(any(windows, unix)))]
 fn detach(_command: &mut Command) {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn starting_the_daemon_passes_state_and_policies() {
+        let places = super::super::Locations {
+            registry: std::path::PathBuf::from("C:/cfg/registry.toml"),
+            state: std::path::PathBuf::from("C:/custom/state"),
+            policies: std::path::PathBuf::from("C:/custom/policies"),
+        };
+        let args: Vec<String> = start_args(&places)
+            .into_iter()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            args,
+            [
+                "daemon",
+                "run",
+                "--path",
+                "C:/cfg/registry.toml",
+                "--state",
+                "C:/custom/state",
+                "--policies",
+                "C:/custom/policies",
+            ]
+        );
+    }
+}

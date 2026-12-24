@@ -104,7 +104,7 @@ async fn spawn(
         crate::tasks::give_secrets(
             &mut launch,
             &registry,
-            &state.registry_path,
+            &state.state_dir,
             state.keystore.as_ref(),
         );
         let entry = tasks

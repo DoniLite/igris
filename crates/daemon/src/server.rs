@@ -22,6 +22,8 @@ pub type Doctor = Arc<dyn Fn() -> Result<serde_json::Value, String> + Send + Syn
 #[derive(Clone)]
 pub struct Config {
     pub registry_path: PathBuf,
+    /// This machine's state folder, where secrets and tasks' values live.
+    pub state_dir: PathBuf,
     pub policies_dir: PathBuf,
     pub token: String,
     pub doctor: Option<Doctor>,
@@ -119,6 +121,7 @@ pub fn serve(listener: TcpListener, config: Config) -> Result<(), String> {
                 state.config.executors.clone(),
             );
             peer_state.policies_dir = state.config.policies_dir.clone();
+            peer_state.state_dir = state.config.state_dir.clone();
             peer_state.keystore = state.config.keystore.clone();
             let app = crate::peer::router(peer_state);
             tokio::spawn(crate::peer::serve(
@@ -265,6 +268,7 @@ mod tests {
             let missing = std::env::temp_dir().join("igris-daemon-test-missing");
             let config = Config {
                 registry_path: missing.join("registry.toml"),
+                state_dir: missing.join("state"),
                 policies_dir: missing.join("policies"),
                 token: TOKEN.to_owned(),
                 doctor: None,
