@@ -104,7 +104,10 @@ pub fn setup(exe: &str, home: &Path) -> Setup {
                 // outranks any allow the user has for Igris's tools.
                 ManagedList {
                     path: vec!["permissions", "ask"],
-                    entries: vec![json!("mcp__igris__igris_node_grant")],
+                    entries: vec![
+                        json!("mcp__igris__igris_node_grant"),
+                        json!("mcp__igris__igris_trust_session"),
+                    ],
                 },
             ],
             keys: Vec::new(),
@@ -237,7 +240,10 @@ mod setup_tests {
             .expect("ask rule");
         assert_eq!(
             ask.entries,
-            [serde_json::json!("mcp__igris__igris_node_grant")]
+            [
+                serde_json::json!("mcp__igris__igris_node_grant"),
+                serde_json::json!("mcp__igris__igris_trust_session")
+            ]
         );
         assert!(
             setup.files[0]

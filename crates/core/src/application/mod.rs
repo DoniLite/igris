@@ -16,4 +16,5 @@ pub mod session;
 pub mod space;
 pub mod space_sync;
 pub mod start;
+pub mod trust;
 pub mod workspace;

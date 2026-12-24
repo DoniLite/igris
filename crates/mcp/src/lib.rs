@@ -38,6 +38,7 @@ const TOOLS: &[&str] = &[
     "igris_node_list",
     "igris_node_grant",
     "igris_node_revoke",
+    "igris_trust_session",
     "igris_task_message",
     "igris_workspace_files",
     "igris_workspace_search",
@@ -268,6 +269,7 @@ impl Server {
             "igris_node_list" => self.node_list()?,
             "igris_node_grant" => self.node_grant(&args)?,
             "igris_node_revoke" => self.node_revoke(&args)?,
+            "igris_trust_session" => self.trust_session(&args)?,
             "igris_task_read" => self.task_read(&args)?,
             "igris_task_cancel" => self.task_cancel(&args)?,
             "igris_task_message" => self.task_message(&args)?,
@@ -323,6 +325,7 @@ fn needs_daemon(name: &str) -> bool {
         "igris_workspace_",
         "igris_file_",
         "igris_kit_",
+        "igris_trust_",
     ]
     .iter()
     .any(|prefix| name.starts_with(prefix))

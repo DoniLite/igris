@@ -131,7 +131,10 @@ pub fn setup(exe: &str, home: &Path) -> Setup {
             // A grant asked from the chat waits for the person.
             lists: vec![ManagedList {
                 path: vec!["permissions"],
-                entries: vec![json!({"action": "igris_igris_node_grant", "resource": "*", "effect": "ask"})],
+                entries: vec![
+                    json!({"action": "igris_igris_node_grant", "resource": "*", "effect": "ask"}),
+                    json!({"action": "igris_igris_trust_session", "resource": "*", "effect": "ask"}),
+                ],
             }],
             keys: vec![ManagedKey {
                 path: vec!["mcp", "servers", "igris"],
@@ -316,7 +319,8 @@ mod setup_tests {
         assert_eq!(
             file.lists[0].entries,
             [
-                serde_json::json!({"action": "igris_igris_node_grant", "resource": "*", "effect": "ask"})
+                serde_json::json!({"action": "igris_igris_node_grant", "resource": "*", "effect": "ask"}),
+                serde_json::json!({"action": "igris_igris_trust_session", "resource": "*", "effect": "ask"})
             ]
         );
     }

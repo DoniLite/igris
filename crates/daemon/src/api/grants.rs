@@ -11,7 +11,7 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use igris::adapters::clock;
-use igris::application::{node, pending_grants};
+use igris::application::{node, pending_grants, trust};
 use igris::domain::peer::{Capability, expiry_seconds, is_plain_name};
 use igris::domain::registry::Registry;
 use serde::Deserialize;
@@ -22,6 +22,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 pub(super) fn routes() -> Router<AppState> {
     Router::new()
         .route("/v1/peers/{peer}/grants", post(create).delete(remove))
+        .route("/v1/trusts", post(start_trust))
         .layer(axum::extract::DefaultBodyLimit::max(16 * 1024))
 }
 
@@ -40,6 +41,10 @@ struct GrantBody {
     expires: Option<String>,
     requested_by: String,
     confirmation: String,
+    /// The task or observed session asking: a session the person trusts
+    /// grants within its ceiling without a prompt (G3).
+    #[serde(default)]
+    from: Option<String>,
 }
 
 #[derive(Deserialize, Default)]
@@ -203,11 +208,37 @@ async fn create(
         let limit = registry
             .as_ref()
             .map_or(igris::domain::registry::CHAT_GRANT_HOURS * 3600, Registry::chat_grant_seconds);
-        let end = grant_end(limit, request.expires.as_deref(), unix_now())?;
+        let mut end = grant_end(limit, request.expires.as_deref(), unix_now())?;
         let audit = audit_path(&state)?;
         let names: Vec<_> = capabilities.iter().map(|capability| capability.name()).collect();
-        match request.confirmation.as_str() {
-            "harness-ask" => {
+        let mut confirmation = request.confirmation.as_str();
+        let trusted = match &request.from {
+            Some(from) if !igris::domain::task::is_task_id(from) => {
+                return Err(fail(StatusCode::BAD_REQUEST, "`from` must be a task or session id"));
+            }
+            Some(from) => trust::active(&state.config.registry_path, from),
+            None => None,
+        };
+        if let Some(trusted) = &trusted {
+            if trusted.allows(&request.organization, &capabilities) {
+                // A grant never outlives the trust it came from.
+                end = end.min(trusted.until.clone());
+                if confirmation == "pending" {
+                    confirmation = "automatic";
+                }
+            } else if confirmation == "pending" {
+                return Err(fail(
+                    StatusCode::FORBIDDEN,
+                    format!(
+                        "beyond the ceiling the person set for this session; a person grants it with `igris node grant {peer} --organization {} --capability {}` in a terminal",
+                        request.organization,
+                        names.join(",")
+                    ),
+                ));
+            }
+        }
+        match confirmation {
+            "harness-ask" | "automatic" => {
                 let ends = node::grant(
                     &state.config.registry_path,
                     &peer,
@@ -222,13 +253,18 @@ async fn create(
                     &clock::now(),
                 )
                 .map_err(|message| fail(StatusCode::NOT_FOUND, message))?;
-                crate::peer::audit_change(
-                    &audit,
-                    &peer,
-                    &describe(&request.organization, &capabilities, request.session.as_deref()),
-                    &request.requested_by,
-                    "harness-ask",
-                );
+                let described =
+                    describe(&request.organization, &capabilities, request.session.as_deref());
+                crate::peer::audit_change(&audit, &peer, &described, &request.requested_by, confirmation);
+                if let Some(trusted) = &trusted
+                    && trusted.allows(&request.organization, &capabilities)
+                {
+                    let _ = trust::record(
+                        &state.config.registry_path,
+                        &trusted.session,
+                        &format!("{peer} {described}"),
+                    );
+                }
                 Ok(Json(json!({
                     "status": "granted",
                     "peer": peer,
@@ -238,7 +274,7 @@ async fn create(
                     "session": request.session,
                     "expires": ends.unwrap_or(end),
                     "requested_by": request.requested_by,
-                    "confirmed": "harness-ask",
+                    "confirmed": confirmation,
                 }))
                 .into_response())
             }
@@ -277,6 +313,90 @@ async fn create(
     .await
     .map_err(|error| Failure::from(format!("request failed: {error}")))
     .into_response()
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TrustBody {
+    session: String,
+    ceiling: Vec<String>,
+    until: String,
+    requested_by: String,
+    confirmation: String,
+}
+
+/// Starts a trust from the chat: only after the harness asked the person
+/// (`harness-ask`); every other harness sends the person to a terminal.
+async fn start_trust(State(state): State<AppState>, body: axum::body::Bytes) -> Answer {
+    let request: TrustBody = serde_json::from_slice(&body).map_err(|_| {
+        fail(
+            StatusCode::BAD_REQUEST,
+            "invalid trust request: give `session`, `ceiling`, `until`, `requested_by`, and `confirmation`",
+        )
+    })?;
+    blocking(move || {
+        if request.confirmation != "harness-ask" {
+            return Err(fail(
+                StatusCode::BAD_REQUEST,
+                format!(
+                    "this harness cannot ask the person: they run `igris trust {} --until {} --ceiling ...` in a terminal",
+                    request.session, request.until
+                ),
+            ));
+        }
+        if request.requested_by.trim().is_empty() || request.requested_by.len() > 120 {
+            return Err(fail(StatusCode::BAD_REQUEST, "`requested_by` must name the requester"));
+        }
+        let ceiling = request
+            .ceiling
+            .iter()
+            .map(|text| trust::parse_ceiling(text))
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|message| fail(StatusCode::BAD_REQUEST, message))?;
+        let limit = load(&state)?
+            .as_ref()
+            .map_or(igris::domain::registry::CHAT_GRANT_HOURS * 3600, Registry::chat_grant_seconds);
+        let started = trust::start(
+            &state.config.registry_path,
+            &request.session,
+            ceiling,
+            &request.until,
+            limit,
+            "harness-ask",
+        )
+        .map_err(|message| fail(StatusCode::BAD_REQUEST, message))?;
+        crate::peer::audit_change(
+            &audit_path(&state)?,
+            "-",
+            &format!("trust {}: {}", started.session, trust::describe(&started.ceiling)),
+            &request.requested_by,
+            "harness-ask",
+        );
+        Ok(Json(json!({
+            "status": "trusted",
+            "session": started.session,
+            "ceiling": request.ceiling,
+            "until": started.until,
+        })))
+    })
+    .await
+}
+
+/// Ends the trust of a session that ended, recording in the audit log
+/// what it granted.
+pub(crate) fn end_trust(registry_path: &std::path::Path, session: &str) {
+    let Ok(Some(ended)) = trust::end(registry_path, session) else {
+        return;
+    };
+    if let Ok(dir) = crate::peer::Identity::dir(registry_path) {
+        crate::peer::audit_change(
+            &dir.join("audit.log"),
+            "-",
+            &ended.summary(),
+            "session end",
+            "none",
+        );
+    }
 }
 
 /// Revocation needs no confirmation: an agent may always take back what it
@@ -546,6 +666,121 @@ mod tests {
         assert_eq!(status, 200, "{answer}");
         let registry = registry::load(&fixture.dir.join("registry.toml")).expect("registry");
         assert!(registry.peer("cloud-1").expect("peer").grants.is_empty());
+    }
+
+    const TRUSTED: &str = "t-20261224-100000-codex-3f2a";
+
+    fn trust(fixture: &Fixture, ceiling: &str) {
+        igris::application::trust::start(
+            &fixture.dir.join("registry.toml"),
+            TRUSTED,
+            vec![igris::application::trust::parse_ceiling(ceiling).expect("ceiling")],
+            "2h",
+            12 * 3600,
+            "person",
+        )
+        .expect("trust");
+    }
+
+    #[test]
+    fn a_trusted_session_grants_within_its_ceiling_without_a_prompt() {
+        let fixture = fixture_with_peer("trusted");
+        trust(&fixture, "Gurren:context,tasks");
+        let request = body("pending", json!(["context"]), json!({"from": TRUSTED}));
+        let (status, answer) = fixture.call("POST", "/v1/peers/cloud-1/grants", Some(&request));
+        assert_eq!(status, 200, "{answer}");
+        assert_eq!(answer["confirmed"], "automatic");
+        let registry = registry::load(&fixture.dir.join("registry.toml")).expect("registry");
+        let grant = &registry.peer("cloud-1").expect("peer").grants[0];
+        let ends = expiry_seconds(grant.expires.as_deref().expect("expiry"), now()).expect("end");
+        assert!(ends <= now() + 2 * 3600 + 2, "the grant outlives the trust");
+        assert_eq!(last_audit(&fixture)["confirmed"], "automatic");
+
+        // Beyond the ceiling, the trusted session is refused, not queued.
+        let beyond = body("pending", json!(["workspace"]), json!({"from": TRUSTED}));
+        let (status, answer) = fixture.call("POST", "/v1/peers/cloud-1/grants", Some(&beyond));
+        assert_eq!(status, 403, "{answer}");
+        assert!(
+            !fixture.dir.join("pending-grants").exists()
+                || std::fs::read_dir(fixture.dir.join("pending-grants"))
+                    .expect("dir")
+                    .next()
+                    .is_none()
+        );
+        // Another session gets no trust from it.
+        let other = body("pending", json!(["context"]), json!({"from": "t-other"}));
+        assert_eq!(
+            fixture
+                .call("POST", "/v1/peers/cloud-1/grants", Some(&other))
+                .0,
+            202
+        );
+
+        let ended = igris::application::trust::end(&fixture.dir.join("registry.toml"), TRUSTED)
+            .expect("end")
+            .expect("ended");
+        assert_eq!(ended.granted.len(), 1, "{:?}", ended.granted);
+        assert_eq!(
+            fixture
+                .call("POST", "/v1/peers/cloud-1/grants", Some(&request))
+                .0,
+            202
+        );
+    }
+
+    #[test]
+    fn a_trust_ends_with_its_session_and_the_audit_lists_its_grants() {
+        let fixture = fixture_with_peer("trust-end");
+        trust(&fixture, "Gurren:context");
+        let request = body("pending", json!(["context"]), json!({"from": TRUSTED}));
+        assert_eq!(
+            fixture
+                .call("POST", "/v1/peers/cloud-1/grants", Some(&request))
+                .0,
+            200
+        );
+        super::end_trust(&fixture.dir.join("registry.toml"), TRUSTED);
+        let entry = last_audit(&fixture);
+        let line = entry["request"].as_str().expect("request");
+        assert!(
+            line.contains("ended") && line.contains("cloud-1 grant Gurren: context"),
+            "{line}"
+        );
+        assert_eq!(
+            fixture
+                .call("POST", "/v1/peers/cloud-1/grants", Some(&request))
+                .0,
+            202
+        );
+    }
+
+    #[test]
+    fn trust_from_chat_needs_the_harness_ask_and_covers_only_the_asking_session() {
+        let fixture = fixture_with_peer("trust-chat");
+        let ask = json!({"session": TRUSTED, "ceiling": ["Gurren:context"], "until": "1h", "requested_by": "task:x", "confirmation": "harness-ask"});
+        let (status, answer) = fixture.call("POST", "/v1/trusts", Some(&ask.to_string()));
+        assert_eq!(status, 200, "{answer}");
+        assert!(
+            igris::application::trust::active(&fixture.dir.join("registry.toml"), TRUSTED)
+                .is_some()
+        );
+        let mut pending = ask.clone();
+        pending["confirmation"] = json!("pending");
+        let (status, answer) = fixture.call("POST", "/v1/trusts", Some(&pending.to_string()));
+        assert_eq!(status, 400, "{answer}");
+        assert!(answer.to_string().contains("igris trust"), "{answer}");
+        let mut control = ask.clone();
+        control["ceiling"] = json!(["Gurren:control"]);
+        assert_eq!(
+            fixture
+                .call("POST", "/v1/trusts", Some(&control.to_string()))
+                .0,
+            400
+        );
+        assert_eq!(
+            last_audit(&fixture)["request"],
+            format!("trust {TRUSTED}: Gurren: context")
+        );
     }
 
     #[test]

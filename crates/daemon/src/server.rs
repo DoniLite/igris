@@ -92,6 +92,8 @@ pub fn serve(listener: TcpListener, config: Config) -> Result<(), String> {
         )?;
         let registry_path = config.registry_path.clone();
         tasks.on_end(Arc::new(move |id: &str| {
+            // A trust ends with its session (spec 0010 G3).
+            crate::api::end_trust(&registry_path, id);
             crate::peer::announce_end(registry_path.clone(), id.to_owned());
         }));
         let state = AppState {

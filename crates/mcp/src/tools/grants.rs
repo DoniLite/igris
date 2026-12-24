@@ -27,6 +27,10 @@ pub(crate) fn tools() -> Vec<Value> {
             "capabilities":{"type":"array","items":{"type":"string"},"description":"Limit revocation to these capabilities."},
             "session":{"type":"string","description":"Revoke the grants for one task or observed session id."}
         },"required":["peer"]}}),
+        json!({"name":"igris_trust_session","description":"Ask the person to trust this session: while trusted, your grant requests within the ceiling apply without a prompt, until `until` or the end of the session. The harness asks the person first; harnesses that cannot ask get the terminal command to give the person. `control` and `shares` never go in a ceiling.","inputSchema":{"type":"object","additionalProperties":false,"properties":{
+            "ceiling":{"type":"array","items":{"type":"string"},"description":"What the session may grant, as ORG:capabilities, for example Gurren:context,workspace,tasks."},
+            "until":{"type":"string","description":"When the trust ends (for example 2h); at most the owner's chat grant limit (12 hours by default)."}
+        },"required":["ceiling","until"]}}),
     ]
 }
 
@@ -75,11 +79,7 @@ impl Server {
         if capabilities.is_empty() {
             return Err("`capabilities` must not be empty".to_owned());
         }
-        let confirmation = if self
-            .harness
-            .as_deref()
-            .is_some_and(|harness| HARNESS_ASK.contains(&harness))
-        {
+        let confirmation = if self.harness_asks() {
             "harness-ask"
         } else {
             "pending"
@@ -91,6 +91,9 @@ impl Server {
             "requested_by": self.actor(),
             "confirmation": confirmation,
         });
+        if let Some(from) = self.requester() {
+            body["from"] = json!(from);
+        }
         for key in ["projects", "session", "expires"] {
             if let Some(value) = args.get(key) {
                 body[key] = value.clone();
@@ -113,6 +116,43 @@ impl Server {
             "Granted {names} on {peer} for {organization}; ends {}.",
             answer["expires"].as_str().unwrap_or("?")
         ))
+    }
+
+    pub(crate) fn trust_session(&self, args: &Value) -> Result<String, String> {
+        let ceiling = list_field(args, "ceiling")?;
+        let until = field(args, "until")?;
+        let session = self
+            .requester()
+            .ok_or("this session has no task or session id Igris knows; a person runs `igris trust` in a terminal")?;
+        if !self.harness_asks() {
+            return Ok(format!(
+                "This harness cannot ask the person. Nothing is trusted: give them this command to run in a terminal: igris trust {session} --until {until}{}",
+                ceiling
+                    .iter()
+                    .map(|ceiling| format!(" --ceiling {ceiling}"))
+                    .collect::<String>()
+            ));
+        }
+        let body = json!({
+            "session": session,
+            "ceiling": ceiling,
+            "until": until,
+            "requested_by": self.actor(),
+            "confirmation": "harness-ask",
+        });
+        let answer = self.task_call("POST", "/v1/trusts", Some(&body.to_string()))?;
+        Ok(format!(
+            "Trusted until {}: grant requests within {} apply without a prompt.",
+            answer["until"].as_str().unwrap_or("?"),
+            ceiling.join("; ")
+        ))
+    }
+
+    /// Whether this harness asks the person before an Igris grant tool runs.
+    fn harness_asks(&self) -> bool {
+        self.harness
+            .as_deref()
+            .is_some_and(|harness| HARNESS_ASK.contains(&harness))
     }
 
     pub(crate) fn node_revoke(&self, args: &Value) -> Result<String, String> {
@@ -182,7 +222,8 @@ mod tests {
                         "session",
                         "expires",
                         "requested_by",
-                        "confirmation"
+                        "confirmation",
+                        "from"
                     ]
                     .contains(&key.as_str()),
                     "the daemon refuses `{key}`"
@@ -261,6 +302,49 @@ mod tests {
         assert!(
             calls.borrow()[1].1.contains("organization=Gurren"),
             "revoke all from chat"
+        );
+    }
+
+    #[test]
+    fn trusting_a_session_needs_the_harness_ask_and_names_the_requester() {
+        let dir = TempDir::new("trust-session");
+        let session = "t-20261224-100000-codex-3f2a";
+        let args = json!({"ceiling": ["Gurren:context"], "until": "2h"});
+        let (daemon, calls) = recording(200, json!({"status": "trusted", "until": "x"}));
+        let mut server = Server::new(Some(context(&dir.0, "app")), None)
+            .with_daemon(daemon, Some(session.into()));
+        initialize(&mut server, "codex");
+        let (error, text) = call(&mut server, "igris_trust_session", args.clone());
+        assert!(!error, "{text}");
+        assert!(
+            text.contains(&format!(
+                "igris trust {session} --until 2h --ceiling Gurren:context"
+            )),
+            "{text}"
+        );
+        assert!(
+            calls.borrow().is_empty(),
+            "a harness without ask reached the daemon"
+        );
+
+        let (daemon, calls) = recording(200, json!({"status": "trusted", "until": "x"}));
+        let mut server = Server::new(Some(context(&dir.0, "app")), None)
+            .with_daemon(daemon, Some(session.into()));
+        initialize(&mut server, "claude-code");
+        let (error, text) = call(&mut server, "igris_trust_session", args);
+        assert!(!error, "{text}");
+        let body = calls.borrow()[0].2.clone().expect("body");
+        assert_eq!(body["session"], session);
+        assert_eq!(body["confirmation"], "harness-ask");
+        let (error, _) = call(
+            &mut server,
+            "igris_node_grant",
+            json!({"peer":"cloud-1","capabilities":["context"]}),
+        );
+        assert!(!error);
+        assert_eq!(
+            calls.borrow()[1].2.as_ref().expect("grant")["from"],
+            session
         );
     }
 

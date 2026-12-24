@@ -6,11 +6,15 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 /// The current UTC time as `YYYY-MM-DDTHH:MM:SSZ`.
 pub fn now() -> String {
-    let seconds = SystemTime::now()
+    format_utc(unix_now())
+}
+
+/// Seconds since the Unix epoch.
+pub fn unix_now() -> u64 {
+    SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|duration| duration.as_secs())
-        .unwrap_or_default();
-    format_utc(seconds)
+        .unwrap_or_default()
 }
 
 /// A random number from the process's randomly seeded hasher.

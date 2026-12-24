@@ -4,6 +4,7 @@
 
 mod doctor;
 mod grants;
+pub(crate) use grants::end_trust;
 mod jobs;
 mod kits;
 mod memory;
