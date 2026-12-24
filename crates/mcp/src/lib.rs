@@ -401,6 +401,17 @@ fn tool_list(with_tasks: bool, with_evolve: bool) -> Value {
     tools
 }
 
+/// Every tool the server can offer, as `tools/list` describes them; the
+/// documentation's MCP reference is generated from this list.
+pub fn tool_definitions() -> Vec<Value> {
+    tools::all()
+}
+
+/// Whether a tool is offered only when the daemon runs.
+pub fn tool_needs_daemon(name: &str) -> bool {
+    needs_daemon(name)
+}
+
 fn all_tools() -> Value {
     json!({ "tools": tools::all() })
 }
@@ -409,6 +420,17 @@ fn all_tools() -> Value {
 mod tests {
     use super::*;
     use crate::testing::*;
+
+    #[test]
+    fn tool_definitions_match_tools_list() {
+        let listed = tool_list(true, true)["tools"]
+            .as_array()
+            .expect("tools")
+            .len();
+        assert_eq!(tool_definitions().len(), listed);
+        assert!(tool_needs_daemon("igris_task_spawn"));
+        assert!(!tool_needs_daemon("igris_context"));
+    }
 
     #[test]
     fn initialize_tells_the_agent_to_keep_its_record_current() {

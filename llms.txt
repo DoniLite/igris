@@ -1,0 +1,20 @@
+# Igris
+
+> Igris adds memory, shared context, parallel tasks across machines, kits, and safety rules to the coding harnesses you already use (Claude Code, Codex, OpenCode, Hermes Agent, Antigravity CLI), through their own MCP and hook configuration, without overriding their rules.
+
+The whole documentation in one file: llms-full.txt.
+
+## Docs
+
+- [Guide](https://github.com/DoniLite/igris/blob/main/docs/guide.md): The MCP tools, the workspace, kits, secrets, memory, nodes and grants, organization sharing, tasks, extensions, and ideas, with examples.
+- [Integrations with kits](https://github.com/DoniLite/igris/blob/main/docs/integrations.md): How an agent makes Igris react to forge issues, CI, or a schedule with a kit and the machine's own scheduler.
+- [Harness setup](https://github.com/DoniLite/igris/blob/main/docs/harnesses.md): What igris setup writes for each harness, how policies apply, and how each harness is launched for tasks.
+- [Releases and compatibility](https://github.com/DoniLite/igris/blob/main/docs/releases.md): What a release contains, what never breaks between versions, and how a change reaches a release.
+- [Distribution and updates](https://github.com/DoniLite/igris/blob/main/docs/distribution.md): How Igris is installed, verified, updated, and rolled back, independently of the harnesses.
+- [Source evolution](https://github.com/DoniLite/igris/blob/main/docs/evolution.md): Changing Igris itself on one machine and keeping the change across releases and machines.
+- [Architecture](https://github.com/DoniLite/igris/blob/main/docs/architecture.md): The pieces of Igris and how they talk: the CLI, the MCP server, hooks, the daemon, and peers.
+- [CLI reference](https://github.com/DoniLite/igris/blob/main/docs/reference/cli.md): Every igris command and flag, with what it does and an example.
+- [MCP tools reference](https://github.com/DoniLite/igris/blob/main/docs/reference/mcp.md): Every tool the Igris MCP server offers to a harness, with its parameters.
+- [HTTP API](https://github.com/DoniLite/igris/blob/main/docs/api.md): The daemon's loopback HTTP API: authentication, scoping, and every endpoint.
+- [Workspace formats](https://github.com/DoniLite/igris/blob/main/docs/formats/workspace.md): The typed files of an Igris workspace and a repository's .igris/ files, field by field.
+- [Kit manifests](https://github.com/DoniLite/igris/blob/main/docs/formats/kits.md): The kit.toml format: runtimes, functions, parameters, and what a kit may use.

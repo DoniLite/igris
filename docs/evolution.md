@@ -1,3 +1,8 @@
+---
+title: Source evolution
+description: Changing Igris itself on one machine and keeping the change across releases and machines.
+---
+
 # Local Igris evolution
 
 Igris can be evolved by coding harnesses through its public source repository. A normal installation uses a verified release and does not need a source checkout. Source is fetched on a machine when its owner enables Igris evolution.

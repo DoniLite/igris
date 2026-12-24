@@ -1,3 +1,8 @@
+---
+title: Integrations with kits
+description: How an agent makes Igris react to forge issues, CI, or a schedule with a kit and the machine's own scheduler.
+---
+
 # Setting up an integration with kits
 
 This guide is for coding agents (and the people asking them) who want Igris to react to something outside it: a new issue on a forge, a failed CI run, a nightly job. Igris has no trigger, webhook, or forge feature, on purpose. An integration is a **kit** you write in the user's workspace, called by a **schedule** that already exists on the machine. Igris starts the tasks; the forge's own CLI talks to the forge.

@@ -1,3 +1,8 @@
+---
+title: Harness setup
+description: What igris setup writes for each harness, how policies apply, and how each harness is launched for tasks.
+---
+
 # Harness setup
 
 ## `igris setup`

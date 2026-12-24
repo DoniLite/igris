@@ -1,3 +1,8 @@
+---
+title: Workspace formats
+description: The typed files of an Igris workspace and a repository's .igris/ files, field by field.
+---
+
 # Workspace file formats
 
 An Igris workspace is a folder (a Git repository once synchronization lands) whose root holds `igris.toml`. Igris reads every **typed file** below the root, wherever it is: a file is typed when it declares `type` and `schema`. Folders can be arranged and rearranged freely. Folders named `.git`, symbolic links, and paths ignored by `.gitignore` are skipped.

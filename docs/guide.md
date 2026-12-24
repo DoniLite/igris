@@ -1,3 +1,8 @@
+---
+title: Guide
+description: The MCP tools, the workspace, kits, secrets, memory, nodes and grants, organization sharing, tasks, extensions, and ideas, with examples.
+---
+
 # Igris guide
 
 How to use each part of Igris, in detail. Start with the [README](../README.md) for what Igris is and how to install it.

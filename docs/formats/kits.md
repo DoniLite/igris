@@ -1,3 +1,8 @@
+---
+title: Kit manifests
+description: The kit.toml format: runtimes, functions, parameters, and what a kit may use.
+---
+
 # Kits
 
 A kit is a folder holding a script or program and a manifest, `kit.toml`, that says everything needed to set it up and call it (spec 0009).

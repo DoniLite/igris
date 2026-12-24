@@ -1,3 +1,8 @@
+---
+title: HTTP API
+description: The daemon's loopback HTTP API: authentication, scoping, and every endpoint.
+---
+
 # Igris HTTP API
 
 The Igris daemon serves a versioned HTTP API on the loopback interface. It is a first-class surface for dashboards, a TUI, or a web UI that a harness generates: clients read and drive Igris through it without touching the daemon's code.

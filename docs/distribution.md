@@ -1,3 +1,8 @@
+---
+title: Distribution and updates
+description: How Igris is installed, verified, updated, and rolled back, independently of the harnesses.
+---
+
 # Distribution and updates
 
 Igris is installed and updated independently of coding harnesses. Harnesses invoke a stable, per-user Igris executable path; upgrading Codex, OpenCode, or another harness does not upgrade or replace Igris.

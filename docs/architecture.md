@@ -1,3 +1,8 @@
+---
+title: Architecture
+description: The pieces of Igris and how they talk: the CLI, the MCP server, hooks, the daemon, and peers.
+---
+
 # System architecture
 
 Igris is a local control plane for coding harnesses. Harnesses remain responsible for model conversations. Igris provides shared local capabilities—project context, code discovery, tools, memory, and managed jobs—through documented harness interfaces.
