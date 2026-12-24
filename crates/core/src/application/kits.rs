@@ -226,7 +226,7 @@ pub fn new(
         RuntimeKind::None => "sh",
     };
     manifest.push_str(&format!(
-        "\n[[functions]]\nname = \"{function}\"\ndescription = \"Say what this function does and what it answers.\"\nrun = [\"{executable}\", \"{script}\"]\ninput = \"json\"\nparameters = {{ type = \"object\", properties = {{ text = {{ type = \"string\" }} }} }}\ntime_limit = 60\n"
+        "\n[[functions]]\nname = \"{function}\"\ndescription = \"Say what this function does and what it answers.\"\nrun = [\"{executable}\", \"{{kit}}/{script}\"]\ninput = \"json\"\nparameters = {{ type = \"object\", properties = {{ text = {{ type = \"string\" }} }} }}\ntime_limit = 60\n"
     ));
     let source = if runtime_kind == RuntimeKind::None {
         "#!/bin/sh\nprintf '%s\\n' '{\\\"ok\\\":true}'\n"
@@ -241,6 +241,43 @@ pub fn new(
         fs::write(dir.join("Dockerfile"), "FROM python:3.12-slim\nWORKDIR /kit\nCOPY main.py .\nENTRYPOINT [\"python3\", \"main.py\"]\n").map_err(|e| e.to_string())?;
     }
     Ok(dir)
+}
+
+/// Where this machine records the project kit versions the person
+/// accepted: beside the registry.
+pub fn accepted_path(registry_path: &Path) -> PathBuf {
+    registry_path
+        .parent()
+        .unwrap_or(Path::new("."))
+        .join("kits-accepted.json")
+}
+
+/// Whether the person accepted this version (`digest`) of the project
+/// kit `name` from `checkout`.
+pub fn is_accepted(file: &Path, checkout: &Path, name: &str, digest: &str) -> bool {
+    load_accepted(file).contains(&accepted_key(checkout, name, digest))
+}
+
+/// Records that the person accepted this version of a project kit.
+pub fn accept(file: &Path, checkout: &Path, name: &str, digest: &str) -> Result<(), String> {
+    let mut accepted = load_accepted(file);
+    let key = accepted_key(checkout, name, digest);
+    if !accepted.contains(&key) {
+        accepted.push(key);
+    }
+    let text = serde_json::to_string_pretty(&accepted).map_err(|error| error.to_string())?;
+    fs::write(file, text).map_err(|error| format!("cannot write {}: {error}", file.display()))
+}
+
+fn accepted_key(checkout: &Path, name: &str, digest: &str) -> String {
+    format!("{}|{name}|{digest}", checkout.display())
+}
+
+fn load_accepted(file: &Path) -> Vec<String> {
+    fs::read_to_string(file)
+        .ok()
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_default()
 }
 
 #[cfg(test)]
@@ -367,6 +404,25 @@ mod tests {
         assert!(
             show("stray", Some(&space), Some(&checkout)).is_err(),
             "a kit from another folder"
+        );
+    }
+
+    #[test]
+    fn a_project_kit_is_accepted_per_version_and_checkout() {
+        let scratch = scratch("accept");
+        let file = scratch.0.join("kits-accepted.json");
+        let (checkout, other) = (Path::new("/w/app"), Path::new("/w/fork"));
+        assert!(!is_accepted(&file, checkout, "fmt", "sha256:a"));
+        accept(&file, checkout, "fmt", "sha256:a").expect("accept");
+        accept(&file, checkout, "fmt", "sha256:a").expect("again");
+        assert!(is_accepted(&file, checkout, "fmt", "sha256:a"));
+        assert!(
+            !is_accepted(&file, checkout, "fmt", "sha256:b"),
+            "a new version"
+        );
+        assert!(
+            !is_accepted(&file, other, "fmt", "sha256:a"),
+            "another checkout"
         );
     }
 

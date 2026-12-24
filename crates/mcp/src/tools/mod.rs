@@ -3,6 +3,7 @@
 
 pub(crate) mod focus;
 pub(crate) mod ideas;
+pub(crate) mod kits;
 pub(crate) mod memory;
 pub(crate) mod messages;
 pub(crate) mod sessions;
@@ -22,5 +23,6 @@ pub(crate) fn all() -> Vec<Value> {
     tools.extend(tasks::tools());
     tools.extend(messages::tools());
     tools.extend(workspace::tools());
+    tools.extend(kits::tools());
     tools
 }

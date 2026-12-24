@@ -40,6 +40,8 @@ const TOOLS: &[&str] = &[
     "igris_workspace_files",
     "igris_workspace_search",
     "igris_file_read",
+    "igris_kit_list",
+    "igris_kit_call",
 ];
 
 /// Sends one request to this node's daemon: method, path, JSON body;
@@ -268,6 +270,8 @@ impl Server {
             "igris_workspace_files" => self.workspace_files(&args)?,
             "igris_workspace_search" => self.workspace_search(&args)?,
             "igris_file_read" => self.file_read(&args)?,
+            "igris_kit_list" => self.kit_list()?,
+            "igris_kit_call" => self.kit_call(&args)?,
             _ => return Err(format!("unknown Igris tool: {name}")),
         };
         Ok(json!({"content":[{"type":"text","text":text}]}))
@@ -314,6 +318,7 @@ fn needs_daemon(name: &str) -> bool {
         "igris_node_",
         "igris_workspace_",
         "igris_file_",
+        "igris_kit_",
     ]
     .iter()
     .any(|prefix| name.starts_with(prefix))

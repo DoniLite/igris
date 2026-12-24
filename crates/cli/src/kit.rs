@@ -1,5 +1,5 @@
-//! `igris kit new|list|show`: kits in the workspace and in the current
-//! project (spec 0009).
+//! `igris kit new|list|show|call|accept|clean`: kits in the workspace and
+//! in the current project (spec 0009).
 
 use igris::application::kits;
 use igris::domain::kit::RuntimeKind;
@@ -78,8 +78,61 @@ pub(crate) fn run(command: &str, args: &[String]) -> Result<(), String> {
             }
             Ok(())
         }
+        "call" => {
+            let words = positionals(args);
+            let [name, function] = words.as_slice() else {
+                return Err("usage: igris kit call NAME FUNCTION [--args JSON]".to_owned());
+            };
+            let arguments = match option_value(args, "--args") {
+                Some(text) => serde_json::from_str(&text)
+                    .map_err(|problem| format!("--args is not JSON: {problem}"))?,
+                None => serde_json::json!({}),
+            };
+            let cwd = std::env::current_dir().map_err(|error| error.to_string())?;
+            // A kit calling a kit passes its chain on, so loops end.
+            let chain = std::env::var("IGRIS_CALL").unwrap_or_default();
+            let answer =
+                daemon::kits::invoke(&registry_path, name, function, &arguments, &cwd, &chain)?;
+            if as_json {
+                return print_json(serde_json::to_string_pretty(&answer));
+            }
+            print!("{}", answer.output);
+            if answer.truncated {
+                eprintln!("(output cut at its limit)");
+            }
+            if answer.timed_out {
+                return Err(format!("kit `{name}` ran past its time limit"));
+            }
+            match answer.exit_code {
+                Some(0) => Ok(()),
+                code => Err(format!(
+                    "kit `{name}` failed ({}); its errors are in calls.log",
+                    code.map_or("no exit code".to_owned(), |code| format!("exit {code}"))
+                )),
+            }
+        }
+        "accept" => {
+            let name = positional(args).ok_or("usage: igris kit accept NAME")?;
+            accept(&registry_path, args, &name)
+        }
+        "clean" => {
+            let cache = registry_path
+                .parent()
+                .unwrap_or(Path::new("."))
+                .join("cache")
+                .join("kits");
+            let name = positional(args);
+            let removed = daemon::kits::clean(&cache, name.as_deref())?;
+            if removed.is_empty() {
+                println!("no kit environments to remove");
+            }
+            for kit in removed {
+                println!("removed the environments of {kit}; the next call rebuilds them");
+            }
+            Ok(())
+        }
         _ => Err(format!(
-            "unknown kit command `{command}`; use new, list, or show"
+            "unknown kit command `{command}`; use new, list, show, call, accept, or clean"
         )),
     }
 }
@@ -109,8 +162,71 @@ fn print_json(text: serde_json::Result<String>) -> Result<(), String> {
     Ok(())
 }
 
+/// A person accepts this version of a project kit, in a terminal, after
+/// seeing what it runs: an agent cannot accept for them.
+fn accept(registry_path: &Path, args: &[String], name: &str) -> Result<(), String> {
+    use std::io::{BufRead, IsTerminal, Write};
+    let (root, checkout) = places(registry_path, args)?;
+    let detail = kits::show(name, root.as_deref(), checkout.as_deref())?;
+    if detail.origin != kits::PROJECT {
+        return Err(format!(
+            "kit `{name}` is the workspace's: it needs no acceptance"
+        ));
+    }
+    let (Some(manifest), Some(digest)) = (&detail.manifest, &detail.digest) else {
+        return Err(format!(
+            "kit `{name}` has problems: {}",
+            detail.problems.join("; ")
+        ));
+    };
+    if !detail.problems.is_empty() {
+        return Err(format!(
+            "kit `{name}` has problems: {}",
+            detail.problems.join("; ")
+        ));
+    }
+    if !std::io::stdin().is_terminal() {
+        return Err(
+            "a person accepts a project kit in a terminal: run `igris kit accept` there".to_owned(),
+        );
+    }
+    println!("{name} {} from {}", manifest.version, detail.path.display());
+    println!("digest {digest}");
+    for step in &manifest.runtime.setup {
+        println!("  setup: {}", step.join(" "));
+    }
+    for function in &manifest.functions {
+        println!("  {}: runs {}", function.name, function.run.join(" "));
+    }
+    if !manifest.uses.env.is_empty() {
+        println!("  receives: {}", manifest.uses.env.join(", "));
+    }
+    print!("run this version of `{name}` on this machine? [y/N] ");
+    std::io::stdout()
+        .flush()
+        .map_err(|error| error.to_string())?;
+    let mut line = String::new();
+    std::io::stdin()
+        .lock()
+        .read_line(&mut line)
+        .map_err(|error| error.to_string())?;
+    if !matches!(line.trim(), "y" | "yes") {
+        return Err("not accepted".to_owned());
+    }
+    let checkout = checkout.ok_or("project kits are accepted inside their project")?;
+    kits::accept(&kits::accepted_path(registry_path), &checkout, name, digest)?;
+    println!("accepted; a changed kit asks again");
+    Ok(())
+}
+
 /// The first argument that is neither an option nor an option's value.
 fn positional(args: &[String]) -> Option<String> {
+    positionals(args).into_iter().next()
+}
+
+/// The arguments that are neither options nor options' values.
+fn positionals(args: &[String]) -> Vec<String> {
+    let mut found = Vec::new();
     let mut skip = false;
     for arg in args {
         if skip {
@@ -118,10 +234,10 @@ fn positional(args: &[String]) -> Option<String> {
             continue;
         }
         match arg.as_str() {
-            "--dir" | "--path" | "--runtime" => skip = true,
+            "--dir" | "--path" | "--runtime" | "--args" | "--state" => skip = true,
             "--json" => {}
-            _ => return Some(arg.clone()),
+            _ => found.push(arg.clone()),
         }
     }
-    None
+    found
 }

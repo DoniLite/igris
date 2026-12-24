@@ -17,7 +17,7 @@ schema = 1
 name = "pdf-extract"            # plain name, equal to the kit's folder name
 version = "0.2.0"               # MAJOR.MINOR.PATCH
 description = "Extract text and tables from PDF files."
-organizations = ["*"]           # "*" or plain organization ids
+organizations = ["*"]           # "*" or plain organization ids; left out: any
 
 [runtime]
 kind = "mise"                   # mise | docker | none
@@ -30,7 +30,7 @@ setup = [["uv", "sync", "--frozen"]]    # mise only: argv lists run once per ver
 [[functions]]
 name = "extract"                # plain, unique in the kit
 description = "Text of a PDF file, page by page."
-run = ["uv", "run", "extract.py"]   # argv, run without a shell
+run = ["uv", "run", "{kit}/extract.py"]   # argv, run without a shell; {kit} is the kit's folder
 input = "json"                  # json (parameters on standard input) or args
 parameters = { type = "object", required = ["path"], properties = { path = { type = "string" } } }
 time_limit = 300                # seconds, 1 to 86400, default 300
@@ -52,3 +52,18 @@ Unknown fields are refused, and every problem of a manifest is reported at once.
 - `igris kit new NAME [--runtime mise|none|docker] [--dir DIR]`: a starter kit in the workspace, with a script that reads its parameters as JSON.
 - `igris kit list [--json] [--dir DIR]`: the workspace's kits, then the current project's.
 - `igris kit show NAME [--json] [--dir DIR]`: one kit, the workspace's before the project's, with its manifest, problems, and digest.
+- `igris kit call NAME FUNCTION [--args JSON] [--json]`: runs a function here (see below), printing its output.
+- `igris kit accept NAME`: a person accepts the current version of a project kit, in a terminal, after seeing what it sets up and runs.
+- `igris kit clean [NAME]`: removes kit environments; the next call rebuilds them.
+
+## Calling a kit
+
+`igris kit call`, `POST /v1/kits/{name}/call` on the daemon (`{"function", "arguments", "cwd", "chain"}`), and the MCP tool `igris_kit_call` run a function the same way:
+
+- The kit is found from the caller's folder: the workspace's kit first, else the kit of the registered project holding that folder. A kit with problems is refused, and so is a kit whose `organizations` does not include the project's organization.
+- A project kit runs only once a person accepted its version on this machine (`igris kit accept`, which needs a terminal); any change to the kit's files is a new version, asked again. Workspace kits are the owner's and need no acceptance.
+- Each version is copied once into the machine's cache, `cache/kits/<name>/<first 16 hex of the digest>/kit`, and set up there: for `mise`, `mise install` of its tools, then its `setup` steps, in that copy. The `ready` marker holds the whole digest. mise runs with its own folders under the cache, never the user's configuration; tool installs are shared by every kit (`cache/kits/.mise`), since versions are pinned. `docker` comes with K5.
+- The function runs in the caller's folder with `{kit}` replaced by the copy's path, without a shell. Arguments are checked against `parameters` (at most 64 KB); `input = "json"` sends them on standard input, `input = "args"` as `--name value` pairs in name order.
+- The environment is cleared: only system variables a program needs (such as `PATH`, `SystemRoot`, `TEMP`), the variables the kit lists in `uses.env`, and `IGRIS_KIT` (its name), `IGRIS_EXE` (the Igris program), and `IGRIS_CALL` (the kits already calling) are passed.
+- A kit may call another kit only if it lists it in `uses.kits`; a kit already in the chain is refused, and chains go at most 4 deep.
+- Its process tree is contained and ended at `time_limit`. Standard output comes back, cut at 32 KB; standard error goes to the environment's `calls.log`, never to the model.

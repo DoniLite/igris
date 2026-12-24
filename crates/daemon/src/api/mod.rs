@@ -4,6 +4,7 @@
 
 mod doctor;
 mod jobs;
+mod kits;
 mod memory;
 mod peers;
 mod policy;
@@ -38,6 +39,7 @@ pub(crate) fn routes() -> Router<AppState> {
         .merge(tasks::routes())
         .merge(peers::routes())
         .merge(workspace::routes())
+        .merge(kits::routes())
 }
 
 /// The query string a relayed request carries: the values of `keys` the

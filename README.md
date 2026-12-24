@@ -146,7 +146,15 @@ igris kit list                       # the workspace's kits, and the project's h
 igris kit show pdf-extract           # its functions, problems, and digest
 ```
 
-The manifest format is in [docs/formats/kits.md](docs/formats/kits.md). Running, publishing, and revoking kits come with the next slices of spec 0009.
+Calling a kit runs its function in its own environment, set up once per version from its manifest, with only the variables it declares, its output bounded, and its processes ended at its time limit:
+
+```sh
+igris kit call pdf-extract run --args '{"text": "hi"}'
+igris kit accept deploy              # a project kit runs once you accept its version
+igris kit clean                      # remove kit environments; the next call rebuilds them
+```
+
+Agents list and call kits with the MCP tools `igris_kit_list` and `igris_kit_call`. The manifest format and the call rules are in [docs/formats/kits.md](docs/formats/kits.md). Publishing and revoking kits come with the next slices of spec 0009.
 
 ## Secrets
 

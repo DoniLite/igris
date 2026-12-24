@@ -253,9 +253,166 @@ fn safe_relative_path(value: &str) -> bool {
             .all(|part| !part.is_empty() && part != "." && part != ".." && !part.contains(':'))
 }
 
+/// Largest arguments a call may pass, as JSON.
+pub const ARGUMENTS_LIMIT: usize = 64 * 1024;
+
+/// Checks a call's arguments against a function's `parameters`: an object,
+/// with every required property, and properties of the declared basic
+/// types (`string`, `integer`, `number`, `boolean`, `object`, `array`).
+/// A function without parameters takes none.
+pub fn check_arguments(
+    parameters: Option<&serde_json::Value>,
+    arguments: &serde_json::Value,
+) -> Result<(), String> {
+    use serde_json::Value;
+    let Value::Object(given) = arguments else {
+        return Err("arguments must be a JSON object".to_owned());
+    };
+    if serde_json::to_string(arguments).map_or(0, |text| text.len()) > ARGUMENTS_LIMIT {
+        return Err(format!("arguments are larger than {ARGUMENTS_LIMIT} bytes"));
+    }
+    let Some(parameters) = parameters else {
+        return if given.is_empty() {
+            Ok(())
+        } else {
+            Err("this function takes no arguments".to_owned())
+        };
+    };
+    for name in parameters["required"].as_array().into_iter().flatten() {
+        if let Some(name) = name.as_str()
+            && !given.contains_key(name)
+        {
+            return Err(format!("`{name}` is required"));
+        }
+    }
+    for (name, value) in given {
+        let Some(expected) = parameters["properties"][name]["type"].as_str() else {
+            continue;
+        };
+        let matches = match expected {
+            "string" => value.is_string(),
+            "integer" => value.is_i64() || value.is_u64(),
+            "number" => value.is_number(),
+            "boolean" => value.is_boolean(),
+            "object" => value.is_object(),
+            "array" => value.is_array(),
+            _ => true,
+        };
+        if !matches {
+            return Err(format!("`{name}` must be {expected}"));
+        }
+    }
+    Ok(())
+}
+
+/// The argv a call runs, with `{kit}` standing for the kit's folder, and
+/// what goes to its standard input: the arguments as JSON, or appended as
+/// `--name value` pairs in name order (strings as they are, other values
+/// as JSON).
+pub fn command(
+    function: &Function,
+    kit_dir: &str,
+    arguments: &serde_json::Value,
+) -> (Vec<String>, Option<String>) {
+    let mut argv: Vec<String> = function
+        .run
+        .iter()
+        .map(|part| part.replace("{kit}", kit_dir))
+        .collect();
+    match function.input {
+        InputMode::Json => (argv, Some(arguments.to_string())),
+        InputMode::Args => {
+            if let Some(given) = arguments.as_object() {
+                let mut names: Vec<&String> = given.keys().collect();
+                names.sort();
+                for name in names {
+                    argv.push(format!("--{name}"));
+                    argv.push(match &given[name] {
+                        serde_json::Value::String(text) => text.clone(),
+                        other => other.to_string(),
+                    });
+                }
+            }
+            (argv, None)
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn arguments_are_checked_against_the_parameters() {
+        let parameters: serde_json::Value = serde_json::json!({
+            "type": "object",
+            "required": ["path"],
+            "properties": {"path": {"type": "string"}, "pages": {"type": "integer"}, "all": {"type": "boolean"}}
+        });
+        let ok = |value: serde_json::Value| check_arguments(Some(&parameters), &value);
+        assert!(ok(serde_json::json!({"path": "a.pdf", "pages": 3, "all": true})).is_ok());
+        assert!(
+            ok(serde_json::json!({"pages": 3}))
+                .unwrap_err()
+                .contains("`path`")
+        );
+        assert!(
+            ok(serde_json::json!({"path": 3}))
+                .unwrap_err()
+                .contains("string")
+        );
+        assert!(
+            ok(serde_json::json!({"path": "a", "pages": 1.5}))
+                .unwrap_err()
+                .contains("integer")
+        );
+        assert!(ok(serde_json::json!(["a"])).unwrap_err().contains("object"));
+        assert!(check_arguments(None, &serde_json::json!({})).is_ok());
+        assert!(
+            check_arguments(None, &serde_json::json!({"x": 1})).is_err(),
+            "no parameters, none given"
+        );
+    }
+
+    #[test]
+    fn a_call_runs_its_argv_with_the_kit_folder_and_its_input() {
+        let function = Function {
+            name: "f".to_owned(),
+            description: String::new(),
+            run: vec![
+                "python".to_owned(),
+                "{kit}/main.py".to_owned(),
+                "--fast".to_owned(),
+            ],
+            input: InputMode::Json,
+            parameters: None,
+            time_limit: 30,
+        };
+        let arguments = serde_json::json!({"path": "a b.pdf", "pages": 2});
+        let (argv, stdin) = command(&function, "/k/pdf", &arguments);
+        assert_eq!(argv, ["python", "/k/pdf/main.py", "--fast"]);
+        let given: serde_json::Value =
+            serde_json::from_str(stdin.as_deref().expect("stdin")).expect("json stdin");
+        assert_eq!(given, arguments);
+        let args = Function {
+            input: InputMode::Args,
+            ..function
+        };
+        let (argv, stdin) = command(&args, "/k/pdf", &arguments);
+        assert_eq!(
+            argv,
+            [
+                "python",
+                "/k/pdf/main.py",
+                "--fast",
+                "--pages",
+                "2",
+                "--path",
+                "a b.pdf"
+            ]
+        );
+        assert_eq!(stdin, None);
+    }
 
     const VALID_MISE: &str = r#"
 type = "kit"
