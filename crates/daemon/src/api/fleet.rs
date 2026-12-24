@@ -78,7 +78,7 @@ pub(super) fn peer_views(
                     };
                 };
                 let ask = |path: &str| {
-                    crate::peer::request_within(&identity, &peer, "GET", path, PEER_TIMEOUT)
+                    crate::peer::request_within(&identity, &peer, "GET", path, None, PEER_TIMEOUT)
                 };
                 let version = match ask("/peer/v1/health") {
                     Ok((200, body)) => serde_json::from_str::<Value>(&body)
@@ -352,12 +352,13 @@ pub(super) async fn spawn_auto(
                 session.as_deref(),
             ) {
                 Ok((201, text)) => {
+                    let mut task: Value = serde_json::from_str(&text).unwrap_or_default();
                     crate::groups::launched(
                         &state.config.registry_path,
+                        task["organization"].as_str(),
                         attempt.group.as_deref(),
                         id,
                     );
-                    let mut task: Value = serde_json::from_str(&text).unwrap_or_default();
                     task["node"] = json!(id);
                     return Ok((StatusCode::CREATED, Json(task)).into_response());
                 }

@@ -53,7 +53,7 @@ pub(super) fn shared_sessions(state: &AppState, id: &str) -> (Vec<PeerSession>, 
         let (sender, identity, peer, path) =
             (sender.clone(), identity.clone(), peer.clone(), path.clone());
         std::thread::spawn(move || {
-            let answer = peer::request_within(&identity, &peer, "GET", &path, SESSIONS_WAIT);
+            let answer = peer::request_within(&identity, &peer, "GET", &path, None, SESSIONS_WAIT);
             let _ = sender.send((peer.id, answer));
         });
     }

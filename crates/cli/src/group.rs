@@ -1,4 +1,5 @@
-//! `igris group notes G` and `igris group note G TEXT [--area A]...`: the
+//! `igris group notes G` and `igris group note G TEXT [--area A]...`, with
+//! `--organization ORG` when the group has boards in several: the
 //! owner reads and writes a group's board (spec 0014 M2) through the
 //! daemon, which shares it with the group's other nodes.
 
@@ -14,7 +15,10 @@ pub(crate) fn run(command: &str, args: &[String]) -> Result<(), String> {
         .filter(|group| igris::domain::task::is_group_name(group))
         .ok_or_else(|| format!("group {command} needs a group name"))?;
     let paths = Paths::for_registry(&parse_path(args)?)?;
-    let path = format!("/v1/groups/{group}/notes");
+    let path = match super::option_value(args, "--organization") {
+        Some(organization) => format!("/v1/groups/{group}/notes?within={organization}"),
+        None => format!("/v1/groups/{group}/notes"),
+    };
     match command {
         "notes" => {
             let answer = super::task::send(&paths, "GET", &path, None)?;

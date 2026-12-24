@@ -218,6 +218,7 @@ pub fn request_within(
     peer: &Peer,
     method: &str,
     path: &str,
+    body: Option<&str>,
     limit: Duration,
 ) -> Result<(u16, String), String> {
     exchange(
@@ -225,7 +226,7 @@ pub fn request_within(
         peer,
         method,
         path,
-        None,
+        body,
         None,
         (limit, limit, limit * 2),
     )

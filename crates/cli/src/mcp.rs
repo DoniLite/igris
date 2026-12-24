@@ -47,7 +47,7 @@ pub(super) fn serve(args: &[String]) -> Result<(), String> {
             .with_focus(&registry_path, &policies_dir, ids.clone())
             .with_inbox(inbox, ids)
             .with_board(
-                igris::adapters::board::dir(&registry_path),
+                igris::adapters::board::base(&registry_path),
                 variable("IGRIS_GROUP"),
             ),
     )

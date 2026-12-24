@@ -188,8 +188,8 @@ async fn keep_boards(state: AppState) {
         tokio::time::sleep(crate::groups::ROUND).await;
         let state = state.clone();
         let _ = tokio::task::spawn_blocking(move || {
-            crate::groups::round(&state.config.registry_path, |group| {
-                state.tasks.list(None).iter().any(|entry| {
+            crate::groups::round(&state.config.registry_path, |organization, group| {
+                state.tasks.list(Some(organization)).iter().any(|entry| {
                     let task = entry.task();
                     task.group.as_deref() == Some(group) && !task.status.finished()
                 })

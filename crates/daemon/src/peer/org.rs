@@ -256,7 +256,7 @@ pub fn organization_shares(
         }
         items
     };
-    match super::request_within(&identity, &peer, "GET", &path, SHARES_TIMEOUT) {
+    match super::request_within(&identity, &peer, "GET", &path, None, SHARES_TIMEOUT) {
         Ok((200, body)) => {
             let answer: serde_json::Value = serde_json::from_str(&body).unwrap_or_default();
             let shares: Vec<org::Served> =
@@ -409,6 +409,7 @@ pub fn kit_offers(
         &contact.peer,
         "GET",
         &path,
+        None,
         SHARES_TIMEOUT,
     ) {
         Ok((200, body)) => {
@@ -452,7 +453,14 @@ pub fn shared_kit_files(
         .ok_or("this project names no accepted organization node")?;
     let contact = contact?;
     let path = format!("/peer/v1/kits/{name}?project={}", contact.project);
-    match super::request_within(&contact.identity, &contact.peer, "GET", &path, KIT_TIMEOUT) {
+    match super::request_within(
+        &contact.identity,
+        &contact.peer,
+        "GET",
+        &path,
+        None,
+        KIT_TIMEOUT,
+    ) {
         Ok((200, body)) => serde_json::from_str(&body)
             .map_err(|error| format!("the node of {organization} sent an unreadable kit: {error}")),
         Ok((status, body)) => Err(format!(

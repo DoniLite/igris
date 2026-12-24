@@ -196,12 +196,19 @@ impl Server {
         self
     }
 
-    /// Shows the board of `group`, kept in `dir`, to this task.
-    pub fn with_board(mut self, dir: PathBuf, group: Option<String>) -> Self {
+    /// Shows the board of `group` to this task: the one of its project's
+    /// organization, under `base`.
+    pub fn with_board(mut self, base: PathBuf, group: Option<String>) -> Self {
+        let organization = self
+            .context
+            .as_ref()
+            .map(|context| context.project.organization.clone())
+            .filter(|organization| igris::domain::peer::is_plain_name(organization));
         self.board = group
             .filter(|group| igris::domain::task::is_group_name(group))
-            .map(|group| tools::groups::Board {
-                dir,
+            .zip(organization)
+            .map(|(group, organization)| tools::groups::Board {
+                dir: base.join(organization),
                 group,
                 seen: Default::default(),
             });

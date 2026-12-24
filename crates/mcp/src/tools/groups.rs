@@ -96,11 +96,23 @@ impl Server {
         let me = self.task.as_deref();
         let entries = board::load(&board.dir, &board.group);
         let mut seen = board.seen.borrow_mut();
-        let news: Vec<Entry> = entries
-            .into_iter()
-            .filter(|entry| seen.insert(entry.id.clone()))
-            .filter(|entry| Some(entry.author.as_str()) != me)
-            .collect();
+        // The oldest first, at most SHOWN at a time: the rest comes with
+        // the next results, none skipped.
+        let mut news: Vec<Entry> = Vec::new();
+        for entry in entries {
+            if news.len() == SHOWN {
+                break;
+            }
+            if seen.contains(&entry.id) {
+                continue;
+            }
+            if Some(entry.author.as_str()) == me {
+                seen.insert(entry.id.clone());
+            } else {
+                news.push(entry);
+            }
+        }
+        seen.extend(news.iter().map(|entry| entry.id.clone()));
         (!news.is_empty())
             .then(|| format!("New on the board: {}", render(&board.group, &news, SHOWN)))
     }
@@ -119,11 +131,12 @@ mod tests {
     #[test]
     fn a_task_writes_through_the_daemon_and_sees_the_others_news_once() {
         let dir = TempDir::new("group-board");
-        let boards = dir.0.join("groups");
+        let base = dir.0.join("groups");
+        let boards = base.join("Gurren");
         let (daemon, calls) = recording(201, json!({"id":"m-1","kind":"claim"}));
         let mut server = Server::new(Some(context(&dir.0, "app")), Some("codex".into()))
             .with_daemon(daemon, Some("t-0".into()))
-            .with_board(boards.clone(), Some("g1".into()));
+            .with_board(base.clone(), Some("g1".into()));
         let (error, text) = call(
             &mut server,
             "igris_group_note",
@@ -173,8 +186,33 @@ mod tests {
 
         let mut outside = Server::new(Some(context(&dir.0, "app")), Some("codex".into()))
             .with_daemon(recording(201, json!({})).0, Some("t-1".into()))
-            .with_board(boards, None);
+            .with_board(base.clone(), None);
         let (error, _) = call(&mut outside, "igris_group_notes", json!({}));
         assert!(error, "a task outside any group read a board");
+
+        // More news than one result shows: the rest comes next, none lost.
+        for n in 0..(SHOWN + 5) {
+            board::add(
+                &boards,
+                "g1",
+                entry(
+                    &format!("x-{n:03}"),
+                    "t-9",
+                    &format!("2027-{n:03}"),
+                    &format!("item {n:03}"),
+                ),
+            )
+            .expect("add");
+        }
+        let first = news(&mut server, 3);
+        let second = news(&mut server, 4);
+        assert!(
+            first[0].contains("item 000") && !first[0].contains(&format!("item {SHOWN:03}")),
+            "{first:?}"
+        );
+        assert!(
+            second[0].contains(&format!("item {:03}", SHOWN + 4)),
+            "{second:?}"
+        );
     }
 }

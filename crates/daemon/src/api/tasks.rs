@@ -163,10 +163,22 @@ async fn create_task(
             Some(body),
         )
         .await;
-        if response.status() == StatusCode::CREATED {
-            crate::groups::launched(&registry_path, group.as_deref(), node);
+        if response.status() != StatusCode::CREATED || group.is_none() {
+            return response;
         }
-        return response;
+        // The peer's answer names the task's organization: the board's.
+        let (parts, body) = response.into_parts();
+        let bytes = axum::body::to_bytes(body, 4 * 1024 * 1024)
+            .await
+            .unwrap_or_default();
+        let task: Value = serde_json::from_slice(&bytes).unwrap_or_default();
+        crate::groups::launched(
+            &registry_path,
+            task["organization"].as_str(),
+            group.as_deref(),
+            node,
+        );
+        return Response::from_parts(parts, axum::body::Body::from(bytes));
     }
     let request: crate::tasks::Request = match serde_json::from_slice(&body) {
         Ok(request) => request,
