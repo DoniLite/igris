@@ -971,9 +971,12 @@ mod tests {
         else {
             panic!("rebuilt again");
         };
+        // Compared without line endings: Git may check files out with CRLF.
         assert_eq!(
-            fs::read_to_string(again.join("notes.txt")).expect("notes"),
-            "changed notes\n"
+            fs::read_to_string(again.join("notes.txt"))
+                .expect("notes")
+                .trim_end(),
+            "changed notes"
         );
         fs::write(&notes, original).expect("restore");
         let Rebuilt::Ready(candidate) = rebuild(&a, &workspace, "0.2.0", &commit).expect("back")
