@@ -14,6 +14,9 @@ pub(crate) fn tools() -> Vec<Value> {
             "function":{"type":"string","description":"One of the kit's functions."},
             "arguments":{"type":"object","description":"The function's arguments, as its parameters describe."}
         },"required":["kit","function"]}}),
+        json!({"name":"igris_kit_publish","description":"Publish a workspace kit as the version its kit.toml names, after you wrote and tried it: Igris checks it, refuses files that look like secrets or exceed 1 MB, records its digest with this machine and session, commits, and pushes. Other machines then list it and fetch it when called. Raise `version` in kit.toml before publishing changed content.","inputSchema":{"type":"object","additionalProperties":false,"properties":{
+            "kit":{"type":"string","description":"A workspace kit name from igris_kit_list."}
+        },"required":["kit"]}}),
     ]
 }
 
@@ -32,10 +35,17 @@ impl Server {
         let mut text = String::new();
         for kit in kits {
             let field = |key: &str| kit[key].as_str().unwrap_or("").to_owned();
+            let mut state = field("origin");
+            if let Some(standing) = kit["standing"].as_str() {
+                state.push_str(&format!(", {standing}"));
+            }
+            if kit["here"].as_bool() == Some(false) {
+                state.push_str(", fetched when called");
+            }
             text.push_str(&format!(
-                "- {} ({}): {}\n",
+                "- {} {} ({state}): {}\n",
                 field("name"),
-                field("origin"),
+                field("version"),
                 field("description")
             ));
             for function in kit["functions"].as_array().into_iter().flatten() {
@@ -48,6 +58,42 @@ impl Server {
             for problem in kit["problems"].as_array().into_iter().flatten() {
                 text.push_str(&format!("  problem: {}\n", problem.as_str().unwrap_or("")));
             }
+        }
+        Ok(text)
+    }
+
+    pub(crate) fn kit_publish(&self, args: &Value) -> Result<String, String> {
+        let kit = args
+            .get("kit")
+            .and_then(Value::as_str)
+            .ok_or("`kit` is required")?;
+        if !igris::domain::peer::is_plain_name(kit) {
+            return Err(format!("no kit `{kit}`"));
+        }
+        let mut body = json!({});
+        if let Some(session) = self.requester() {
+            body["session"] = json!(session);
+        }
+        let answer = self.task_call(
+            "POST",
+            &format!("/v1/kits/{kit}/publish"),
+            Some(&body.to_string()),
+        )?;
+        let published = &answer["published"];
+        let mut text = if answer["new"].as_bool() == Some(true) {
+            format!(
+                "Published {kit} {} ({}).",
+                published["version"].as_str().unwrap_or("?"),
+                published["digest"].as_str().unwrap_or("?")
+            )
+        } else {
+            format!(
+                "{kit} {} was already published with this content.",
+                published["version"].as_str().unwrap_or("?")
+            )
+        };
+        for note in answer["notes"].as_array().into_iter().flatten() {
+            text.push_str(&format!("\nNote: {}", note.as_str().unwrap_or("")));
         }
         Ok(text)
     }
@@ -116,5 +162,26 @@ mod tests {
                 .kit_call(&json!({"kit": "../x", "function": "run"}))
                 .is_err()
         );
+    }
+
+    #[test]
+    fn publishing_names_the_session_and_reports_the_version() {
+        let dir = TempDir::new("kit-publish");
+        let answer = json!({"new": true, "published": {"version": "0.2.0", "digest": "sha256:ab"}, "notes": ["no remote yet"]});
+        let (daemon, calls) = recording(200, answer);
+        let server = Server::new(Some(context(&dir.0, "app")), None)
+            .with_daemon(daemon, Some("t-20261224-100000-codex-3f2a".into()));
+        let text = server.kit_publish(&json!({"kit": "fmt"})).expect("publish");
+        assert!(
+            text.contains("Published fmt 0.2.0") && text.contains("no remote yet"),
+            "{text}"
+        );
+        let calls = calls.borrow();
+        assert_eq!(calls[0].1, "/v1/kits/fmt/publish");
+        assert_eq!(
+            calls[0].2.as_ref().expect("body")["session"],
+            "t-20261224-100000-codex-3f2a"
+        );
+        assert!(server.kit_publish(&json!({"kit": "../x"})).is_err());
     }
 }

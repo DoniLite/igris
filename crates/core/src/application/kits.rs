@@ -18,6 +18,14 @@ pub struct KitSummary {
     pub origin: String,
     pub path: PathBuf,
     pub problems: Vec<String>,
+    /// For a workspace kit: whether its manifest's version is published,
+    /// a draft, or revoked; the files are checked against the digest when
+    /// it is called.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub standing: Option<crate::application::kit_versions::Standing>,
+    /// Whether all its files are on this machine; a kit left on the remote
+    /// is fetched when it is called.
+    pub here: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -59,6 +67,16 @@ pub fn digest(kit_dir: &Path) -> Result<String, String> {
         }
     }
     Ok(format!("sha256:{:x}", hash.finalize()))
+}
+
+/// The kit's files, relative with `/`, in path order; `.git` is left out
+/// and a symbolic link is an error.
+pub fn files(kit_dir: &Path) -> Result<Vec<String>, String> {
+    let mut files = Vec::new();
+    collect(kit_dir, kit_dir, &mut files)?;
+    let mut names: Vec<String> = files.into_iter().map(|(relative, _)| relative).collect();
+    names.sort();
+    Ok(names)
 }
 
 fn collect(root: &Path, dir: &Path, files: &mut Vec<(String, PathBuf)>) -> Result<(), String> {
@@ -126,6 +144,8 @@ pub fn list(workspace_root: Option<&Path>, project_checkout: Option<&Path>) -> V
                 origin: origin.to_owned(),
                 path: folder.clone(),
                 problems: Vec::new(),
+                standing: None,
+                here: true,
             };
             if !metadata.is_file() {
                 summary
@@ -153,6 +173,24 @@ pub fn list(workspace_root: Option<&Path>, project_checkout: Option<&Path>) -> V
                 Err(e) => summary.problems.push(format!("cannot read kit.toml: {e}")),
             }
             result.push(summary);
+        }
+    }
+    if let Some(root) = workspace_root {
+        let lazy = crate::application::space_sync::lazy_paths(root);
+        for summary in result.iter_mut().filter(|kit| kit.origin == WORKSPACE) {
+            let prefix = format!("kits/{}/", summary.name);
+            summary.here = !lazy.iter().any(|path| path.starts_with(&prefix));
+            if let (Some(version), Ok(versions)) = (
+                &summary.version,
+                crate::application::kit_versions::load(root, &summary.name),
+            ) {
+                use crate::application::kit_versions::Standing;
+                summary.standing = Some(match versions.version(version) {
+                    Some(item) if item.revoked.is_some() => Standing::Revoked,
+                    Some(_) => Standing::Published,
+                    None => Standing::Draft,
+                });
+            }
         }
     }
     // Workspace kits first for a name both hold.

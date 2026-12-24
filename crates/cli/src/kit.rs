@@ -32,8 +32,19 @@ pub(crate) fn run(command: &str, args: &[String]) -> Result<(), String> {
             }
             for kit in found {
                 let runtime = kit.runtime.map(RuntimeKind::name).unwrap_or("?");
+                let standing = match &kit.standing {
+                    Some(standing) => format!(
+                        ", {}",
+                        serde_json::to_value(standing)
+                            .ok()
+                            .and_then(|value| value.as_str().map(str::to_owned))
+                            .unwrap_or_default()
+                    ),
+                    None => String::new(),
+                };
+                let remote = if kit.here { "" } else { ", on the remote" };
                 println!(
-                    "{} {} ({}, {runtime}): {}",
+                    "{} {} ({}, {runtime}{standing}{remote}): {}",
                     kit.name,
                     kit.version.as_deref().unwrap_or("?"),
                     kit.origin,
@@ -111,16 +122,56 @@ pub(crate) fn run(command: &str, args: &[String]) -> Result<(), String> {
                 )),
             }
         }
+        "publish" => {
+            let name = positional(args).ok_or("usage: igris kit publish NAME")?;
+            let (root, machine) = workspace_and_machine(&registry_path, args)?;
+            let session = std::env::var("IGRIS_TASK_ID").ok();
+            let publication = igris::application::kit_versions::publish(
+                &root,
+                &name,
+                &machine,
+                session.as_deref(),
+            )?;
+            if publication.new {
+                println!(
+                    "published {name} {} ({})",
+                    publication.published.version, publication.published.digest
+                );
+            }
+            for note in publication.notes {
+                println!("note: {note}");
+            }
+            Ok(())
+        }
+        "revoke" => {
+            let name = positional(args).ok_or("usage: igris kit revoke NAME [--version V]")?;
+            let (root, machine) = workspace_and_machine(&registry_path, args)?;
+            let version = option_value(args, "--version");
+            let (revoked, notes) = igris::application::kit_versions::revoke(
+                &root,
+                &name,
+                version.as_deref(),
+                &machine,
+            )?;
+            for item in &revoked {
+                let _ =
+                    daemon::kits::clean_version(&kit_cache(&registry_path), &name, &item.digest);
+                println!(
+                    "revoked {name} {}; machines refuse it after their next fetch",
+                    item.version
+                );
+            }
+            for note in notes {
+                println!("note: {note}");
+            }
+            Ok(())
+        }
         "accept" => {
             let name = positional(args).ok_or("usage: igris kit accept NAME")?;
             accept(&registry_path, args, &name)
         }
         "clean" => {
-            let cache = registry_path
-                .parent()
-                .unwrap_or(Path::new("."))
-                .join("cache")
-                .join("kits");
+            let cache = kit_cache(&registry_path);
             let name = positional(args);
             let removed = daemon::kits::clean(&cache, name.as_deref())?;
             if removed.is_empty() {
@@ -132,7 +183,7 @@ pub(crate) fn run(command: &str, args: &[String]) -> Result<(), String> {
             Ok(())
         }
         _ => Err(format!(
-            "unknown kit command `{command}`; use new, list, show, call, accept, or clean"
+            "unknown kit command `{command}`; use new, list, show, call, publish, revoke, accept, or clean"
         )),
     }
 }
@@ -160,6 +211,27 @@ fn places(
 fn print_json(text: serde_json::Result<String>) -> Result<(), String> {
     println!("{}", text.map_err(|error| error.to_string())?);
     Ok(())
+}
+
+/// The machine's kit environments, beside the registry.
+fn kit_cache(registry_path: &Path) -> PathBuf {
+    registry_path
+        .parent()
+        .unwrap_or(Path::new("."))
+        .join("cache")
+        .join("kits")
+}
+
+/// The workspace folder and this machine's id, for publishing.
+fn workspace_and_machine(
+    registry_path: &Path,
+    args: &[String],
+) -> Result<(PathBuf, String), String> {
+    let root = super::space::root(registry_path, args)?;
+    let machine = igris::application::registry::load(registry_path)?
+        .machine
+        .id;
+    Ok((root, machine))
 }
 
 /// A person accepts this version of a project kit, in a terminal, after
@@ -234,7 +306,7 @@ fn positionals(args: &[String]) -> Vec<String> {
             continue;
         }
         match arg.as_str() {
-            "--dir" | "--path" | "--runtime" | "--args" | "--state" => skip = true,
+            "--dir" | "--path" | "--runtime" | "--args" | "--state" | "--version" => skip = true,
             "--json" => {}
             _ => found.push(arg.clone()),
         }

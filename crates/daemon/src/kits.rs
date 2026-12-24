@@ -78,6 +78,16 @@ pub fn environment(cache: &Path, name: &str, digest: &str) -> PathBuf {
     cache.join(name).join(&hex[..hex.len().min(16)])
 }
 
+/// Removes the environment of one version of a kit, such as a revoked one.
+pub fn clean_version(cache: &Path, name: &str, digest: &str) -> Result<(), String> {
+    let env = environment(cache, name, digest);
+    if env.exists() {
+        fs::remove_dir_all(&env)
+            .map_err(|error| format!("cannot remove {}: {error}", env.display()))?;
+    }
+    Ok(())
+}
+
 /// The mise tools and downloads every kit shares: versions are pinned, so
 /// one install serves each kit that names it.
 fn shared_mise(cache: &Path) -> PathBuf {
@@ -95,7 +105,7 @@ pub fn invoke(
     cwd: &Path,
     chain: &str,
 ) -> Result<Answer, String> {
-    use igris::application::{kits, registry};
+    use igris::application::{kit_versions, kits, registry, space_sync};
     if chain.split(',').any(|called| called == name) {
         return Err(format!(
             "kit `{name}` is already in this call chain ({chain})"
@@ -114,6 +124,19 @@ pub fn invoke(
     let checkout = project.as_ref().map(|project| PathBuf::from(&project.path));
     if workspace.is_none() && checkout.is_none() {
         return Err("kits run inside a registered project or with a workspace".to_owned());
+    }
+    // A workspace kit left on the remote comes here first (spec 0009 K3).
+    if let Some(root) = &workspace
+        && root.join("kits").join(name).join("kit.toml").is_file()
+    {
+        let prefix = format!("kits/{name}/");
+        if space_sync::lazy_paths(root)
+            .iter()
+            .any(|path| path.starts_with(&prefix))
+        {
+            space_sync::fetch(root, &[format!("kits/{name}")])
+                .map_err(|error| format!("cannot fetch kit `{name}`: {error}"))?;
+        }
     }
     let detail = kits::show(name, workspace.as_deref(), checkout.as_deref())?;
     let manifest = match (&detail.manifest, detail.problems.is_empty()) {
@@ -151,6 +174,33 @@ pub fn invoke(
     let digest = detail.digest.clone().ok_or_else(|| {
         format!("kit `{name}` has no digest: a file in it is a link or unreadable")
     })?;
+    let cache = registry_path
+        .parent()
+        .unwrap_or(Path::new("."))
+        .join("cache")
+        .join("kits");
+    if detail.origin == kits::WORKSPACE
+        && let Some(root) = &workspace
+    {
+        // The files must be a published, unrevoked version; a draft runs
+        // only on the machine where it was written.
+        match kit_versions::load(root, name)?.standing(&digest) {
+            kit_versions::Standing::Published => {}
+            kit_versions::Standing::Revoked => {
+                let _ = clean_version(&cache, name, &digest);
+                return Err(format!(
+                    "this version of kit `{name}` ({digest}) is revoked"
+                ));
+            }
+            kit_versions::Standing::Draft => {
+                if !space_sync::written_here(root, &format!("kits/{name}"), &registry.machine.id) {
+                    return Err(format!(
+                        "this version of kit `{name}` is not published: it runs only on the machine where it was written until `igris kit publish {name}` there"
+                    ));
+                }
+            }
+        }
+    }
     if detail.origin == kits::PROJECT {
         let checkout = checkout.as_deref().unwrap_or(Path::new(""));
         if !kits::is_accepted(&kits::accepted_path(registry_path), checkout, name, &digest) {
@@ -159,11 +209,6 @@ pub fn invoke(
             ));
         }
     }
-    let cache = registry_path
-        .parent()
-        .unwrap_or(Path::new("."))
-        .join("cache")
-        .join("kits");
     let mut untrusted: Vec<PathBuf> = registry
         .projects
         .iter()
@@ -674,6 +719,96 @@ mod tests {
         fs::write(env.join("kit/stale"), "x").expect("stale");
         call_kit(&scratch, &manifest, serde_json::json!({})).expect("again");
         assert!(!env.join("kit/stale").exists(), "the copy was not rebuilt");
+    }
+
+    /// A registry for machine `id` whose workspace is `space`.
+    fn machine(dir: &Path, id: &str, space: &Path) -> PathBuf {
+        let registry = dir.join(format!("{id}.toml"));
+        fs::write(
+            &registry,
+            format!(
+                "schema_version = 1\n[machine]\nid = \"{id}\"\nos = \"windows\"\n[control_plane]\nremote = \"r\"\nrevision = \"main\"\n[workspace]\npath = \"{}\"\n",
+                space.display().to_string().replace('\\', "/")
+            ),
+        )
+        .expect("registry");
+        registry
+    }
+
+    /// Makes the workspace kit `hi` print `hi <text>`.
+    fn hi_kit(space: &Path, version: &str) {
+        let dir = space.join("kits/hi");
+        fs::create_dir_all(&dir).expect("kit");
+        let run = if cfg!(windows) {
+            fs::write(dir.join("main.cmd"), "@echo off\r\necho hi\r\n").expect("script");
+            r#"["cmd", "/d", "/c", "{kit}\\main.cmd"]"#
+        } else {
+            fs::write(dir.join("main.sh"), "echo hi\n").expect("script");
+            r#"["sh", "{kit}/main.sh"]"#
+        };
+        fs::write(
+            dir.join("kit.toml"),
+            format!("type = \"kit\"\nschema = 1\nname = \"hi\"\nversion = \"{version}\"\n[runtime]\nkind = \"none\"\n[[functions]]\nname = \"say\"\nrun = {run}\n"),
+        )
+        .expect("manifest");
+    }
+
+    #[test]
+    fn a_published_kit_runs_on_another_machine_and_a_revoked_one_is_refused() {
+        use igris::application::{kit_versions, space, space_sync};
+        let scratch = scratch("two-machines");
+        let remote = scratch.0.join("remote.git");
+        let status = std::process::Command::new("git")
+            .args(["init", "-q", "--bare"])
+            .arg(&remote)
+            .status()
+            .expect("git");
+        assert!(status.success());
+        let url = remote.display().to_string().replace('\\', "/");
+        let a = scratch.0.join("a-space");
+        space::init(&a, igris::domain::space::WorkspaceKind::Personal, "Doni").expect("init");
+        space_sync::init_repo(&a).expect("git");
+        space_sync::set_remote(&a, &url).expect("remote");
+        hi_kit(&a, "0.1.0");
+        space_sync::sync(&a, "a").expect("sync");
+        let a_registry = machine(&scratch.0, "a", &a);
+        let call = |registry: &Path| {
+            invoke(
+                registry,
+                "hi",
+                "say",
+                &serde_json::json!({}),
+                &scratch.0,
+                "",
+            )
+        };
+        // A draft runs where it was written, not elsewhere.
+        assert_eq!(call(&a_registry).expect("draft here").output.trim(), "hi");
+        let b = scratch.0.join("b-space");
+        space_sync::clone(&url, &b).expect("clone");
+        let b_registry = machine(&scratch.0, "b", &b);
+        assert!(
+            b.join("kits/hi/kit.toml").is_file(),
+            "the manifest is listed"
+        );
+        let lazy = space_sync::lazy_paths(&b);
+        assert!(
+            lazy.iter().any(|path| path.starts_with("kits/hi/main")),
+            "{lazy:?}"
+        );
+        let refused = call(&b_registry).expect_err("draft elsewhere");
+        assert!(refused.contains("not published"), "{refused}");
+
+        kit_versions::publish(&a, "hi", "a", None).expect("publish");
+        space_sync::sync(&b, "b").expect("b takes it");
+        let answer = call(&b_registry).expect("published, fetched, run");
+        assert_eq!(answer.output.trim(), "hi");
+
+        kit_versions::revoke(&a, "hi", None, "a").expect("revoke");
+        space_sync::sync(&b, "b").expect("b takes the revocation");
+        let refused = call(&b_registry).expect_err("revoked");
+        assert!(refused.contains("revoked"), "{refused}");
+        assert!(call(&a_registry).is_err(), "revoked on the publisher too");
     }
 
     #[test]

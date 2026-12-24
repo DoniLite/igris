@@ -16,6 +16,7 @@ pub(super) fn routes() -> Router<AppState> {
     Router::new()
         .route("/v1/kits", get(list))
         .route("/v1/kits/{name}/call", post(call))
+        .route("/v1/kits/{name}/publish", post(publish))
 }
 
 /// The workspace's kits, and those of the registered project holding
@@ -85,6 +86,64 @@ async fn call(
 }
 
 use crate::kits as daemon_kits;
+
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct PublishRequest {
+    /// The task or session publishing, recorded with the version.
+    #[serde(default)]
+    session: Option<String>,
+}
+
+/// Publishes a workspace kit as its manifest's version (spec 0009 K3).
+async fn publish(
+    State(state): State<AppState>,
+    Path(name): Path<String>,
+    body: axum::body::Bytes,
+) -> Answer {
+    if !igris::domain::peer::is_plain_name(&name) {
+        return Err(Failure(StatusCode::NOT_FOUND, format!("no kit `{name}`")));
+    }
+    let request: PublishRequest = if body.is_empty() {
+        PublishRequest::default()
+    } else {
+        serde_json::from_slice(&body).map_err(|problem| {
+            Failure(
+                StatusCode::BAD_REQUEST,
+                format!("invalid publish request: {problem}"),
+            )
+        })?
+    };
+    if let Some(session) = &request.session
+        && !igris::domain::task::is_task_id(session)
+    {
+        return Err(Failure(
+            StatusCode::BAD_REQUEST,
+            "`session` must be a task or session id".to_owned(),
+        ));
+    }
+    blocking(move || {
+        let registry = load(&state)?
+            .ok_or_else(|| Failure(StatusCode::NOT_FOUND, "no registry".to_owned()))?;
+        let root = registry.space_root().map(PathBuf::from).ok_or_else(|| {
+            Failure(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "no workspace: kits are published from it".to_owned(),
+            )
+        })?;
+        let publication = igris::application::kit_versions::publish(
+            &root,
+            &name,
+            &registry.machine.id,
+            request.session.as_deref(),
+        )
+        .map_err(|message| Failure(StatusCode::UNPROCESSABLE_ENTITY, message))?;
+        Ok(Json(
+            serde_json::to_value(publication).map_err(|error| error.to_string())?,
+        ))
+    })
+    .await
+}
 
 #[cfg(test)]
 mod tests {
@@ -193,5 +252,48 @@ mod tests {
             refused.to_string().contains("already in this call chain"),
             "{refused}"
         );
+    }
+
+    #[test]
+    fn a_workspace_kit_is_published_through_the_api_once_per_version() {
+        let fixture = Fixture::start("kits-publish", None);
+        let space = fixture.dir.join("space");
+        igris::application::space::init(
+            &space,
+            igris::domain::space::WorkspaceKind::Personal,
+            "Doni",
+        )
+        .expect("init");
+        igris::application::space_sync::init_repo(&space).expect("git");
+        igris::application::kits::new(&space, "fmt", igris::domain::kit::RuntimeKind::None)
+            .expect("kit");
+        let registry = fixture.dir.join("registry.toml");
+        let mut text = fs::read_to_string(&registry).expect("registry");
+        text.push_str(&format!(
+            "[workspace]\npath = \"{}\"\n",
+            space.display().to_string().replace('\\', "/")
+        ));
+        fs::write(&registry, text).expect("registry");
+        let body = json!({"session": "t-20261224-100000-codex-3f2a"}).to_string();
+        let (status, answer) = fixture.call("POST", "/v1/kits/fmt/publish", Some(&body));
+        assert_eq!(status, 200, "{answer}");
+        assert_eq!(answer["new"], true);
+        assert_eq!(answer["published"]["machine"], "m");
+        assert_eq!(
+            answer["published"]["session"],
+            "t-20261224-100000-codex-3f2a"
+        );
+        let (status, again) = fixture.call("POST", "/v1/kits/fmt/publish", Some("{}"));
+        assert_eq!(status, 200, "{again}");
+        assert_eq!(again["new"], false);
+        let (status, listed) = fixture.get("/v1/kits");
+        assert_eq!(status, 200, "{listed}");
+        assert_eq!(listed["kits"][0]["standing"], "published", "{listed}");
+        let (status, _) = fixture.call(
+            "POST",
+            "/v1/kits/fmt/publish",
+            Some(r#"{"session":"../x"}"#),
+        );
+        assert_eq!(status, 400);
     }
 }

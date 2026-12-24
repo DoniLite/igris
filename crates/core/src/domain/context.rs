@@ -259,6 +259,8 @@ pub struct Sources<'a> {
     pub workspace: Option<&'a str>,
     /// Ideas in scope waiting for the owner's review; counted, never shown.
     pub ideas_waiting: usize,
+    /// Kits callable here: the workspace's and the project's.
+    pub kits: usize,
     /// The package size, in bytes; see `PACKAGE_LIMIT`.
     pub limit: usize,
     /// Records of this project, newest first.
@@ -325,6 +327,20 @@ pub fn package(sources: &Sources<'_>) -> ContextPackage {
             "Ideas",
             vec![format!(
                 "{count} for review in this project's scopes: leads kept out of the current work, not tasks. The owner reviews them with `igris idea list`."
+            )],
+            1,
+            300,
+        ));
+    }
+    if sources.kits > 0 {
+        let count = match sources.kits {
+            1 => "1 kit".to_owned(),
+            n => format!("{n} kits"),
+        };
+        sections.push(section(
+            "Kits",
+            vec![format!(
+                "{count} can be called here (the workspace's and this project's): when an action may already be covered, call `igris_kit_list`."
             )],
             1,
             300,
@@ -587,6 +603,7 @@ mod tests {
                 project_files: &[],
                 workspace: None,
                 ideas_waiting: 0,
+                kits: 0,
                 records: &[],
                 limit,
             })
@@ -663,6 +680,7 @@ mod tests {
             project_files: &[],
             workspace: None,
             ideas_waiting: 0,
+            kits: 0,
             records: &[],
             limit: PACKAGE_LIMIT,
         });
@@ -706,6 +724,7 @@ mod tests {
             project_files: &[],
             workspace: None,
             ideas_waiting: 0,
+            kits: 0,
             records: &records,
             limit: PACKAGE_LIMIT,
         });
@@ -804,6 +823,7 @@ mod tests {
                 project_files: &[],
                 workspace: None,
                 ideas_waiting: 99,
+                kits: 3,
                 records: &records,
                 limit,
             });
@@ -828,6 +848,7 @@ mod tests {
             "guidance must close the package"
         );
         assert!(text.contains("more"), "truncation is not marked");
+        assert!(text.contains("3 kits can be called here"), "{text}");
         let json = serde_json::to_string(&package).expect("json");
         assert!(json.len() < PACKAGE_LIMIT + 2048, "{} bytes", json.len());
     }
@@ -852,6 +873,7 @@ mod tests {
             project_files: &[],
             workspace: Some("C:/Users/doni/igris-space"),
             ideas_waiting: 0,
+            kits: 0,
             records: &[],
             limit: PACKAGE_LIMIT,
         });
@@ -893,6 +915,7 @@ mod tests {
             project_files: &[],
             workspace: None,
             ideas_waiting: 0,
+            kits: 0,
             records: &[],
             limit: PACKAGE_LIMIT,
         });
@@ -938,6 +961,7 @@ mod tests {
             project_files: &[],
             workspace: None,
             ideas_waiting: 0,
+            kits: 0,
             records: &[],
             limit: PACKAGE_LIMIT,
         });

@@ -108,6 +108,57 @@ pub fn sync(root: &Path, machine: &str) -> Result<SyncReport, String> {
     let mut report = SyncReport::default();
     let message = format!("igris: sync from {}", plain(machine));
     report.committed = commit_changes(root, machine, &message, &mut report)?;
+    exchange(root, machine, &mut report)?;
+    refresh_sparse(root)?;
+    Ok(report)
+}
+
+/// Takes the remote's changes and pushes what is committed here, without
+/// committing anything else: for a change made as one commit, such as a
+/// kit's publication.
+pub fn share(root: &Path, machine: &str) -> Result<SyncReport, String> {
+    let mut report = SyncReport::default();
+    if root.join(".git").exists() {
+        exchange(root, machine, &mut report)?;
+        refresh_sparse(root)?;
+    }
+    Ok(report)
+}
+
+/// Whether the files under `path` (a folder, relative with `/`) were last
+/// changed on this machine: changed and not committed yet, last committed
+/// by this machine's sync, or the workspace is not a Git repository.
+pub fn written_here(root: &Path, path: &str, machine: &str) -> bool {
+    if !root.join(".git").exists() {
+        return true;
+    }
+    let changed = git(
+        root,
+        &[
+            "status",
+            "--porcelain=v1",
+            "--untracked-files=all",
+            "--",
+            path,
+        ],
+    )
+    .map(|status| !status.trim().is_empty())
+    .unwrap_or(false);
+    if changed {
+        return true;
+    }
+    git(root, &["log", "-1", "--format=%s", "--", path])
+        .is_ok_and(|subject| subject.trim() == format!("igris: sync from {}", plain(machine)))
+}
+
+/// Why a file must not leave this machine, if it must not: secret-like by
+/// name or content, or larger than 1 MB.
+pub fn refusal_reason(root: &Path, path: &str) -> Option<String> {
+    refusal(root, path, &BTreeSet::new())
+}
+
+/// Takes the remote's changes and pushes; notes say what did not go out.
+fn exchange(root: &Path, machine: &str, report: &mut SyncReport) -> Result<(), String> {
     if has_remote(root) {
         let branch = git(root, &["symbolic-ref", "--short", "HEAD"])?
             .trim()
@@ -120,7 +171,7 @@ pub fn sync(root: &Path, machine: &str) -> Result<SyncReport, String> {
             Ok(_) => {
                 let upstream = format!("origin/{branch}");
                 if git(root, &["rev-parse", "--verify", "-q", &upstream]).is_ok() {
-                    integrate(root, machine, &upstream, &mut report)?;
+                    integrate(root, machine, &upstream, report)?;
                 }
                 match git(root, &["push", "-q", "-u", "origin", &format!("HEAD:{branch}")]) {
                     Ok(_) => report.pushed = true,
@@ -136,8 +187,7 @@ pub fn sync(root: &Path, machine: &str) -> Result<SyncReport, String> {
             .notes
             .push("no remote yet: the work is committed on this machine only".to_owned());
     }
-    refresh_sparse(root)?;
-    Ok(report)
+    Ok(())
 }
 
 /// Brings the content of `paths` onto this machine, from the remote when
@@ -413,6 +463,8 @@ fn refresh_sparse(root: &Path) -> Result<(), String> {
         .filter(|line| !line.is_empty())
         .collect();
     patterns.extend(ALWAYS.iter().map(|name| format!("/{name}")));
+    // Every machine knows each kit's published versions and revocations.
+    patterns.insert("/kits/*.versions.json".to_owned());
     for entry in space::entries(root)? {
         if entry.file_type != FileType::Document {
             patterns.insert(format!("/{}", entry.path));

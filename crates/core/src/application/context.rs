@@ -121,6 +121,7 @@ pub fn resolve(inputs: &Inputs<'_>) -> Result<ContextPackage, String> {
         project_files: &carried,
         workspace: workspace.as_deref(),
         ideas_waiting,
+        kits: crate::application::kits::list(inputs.space, Some(root)).len(),
         records: &records,
         limit: inputs.limit,
     }))

@@ -53,6 +53,8 @@ Unknown fields are refused, and every problem of a manifest is reported at once.
 - `igris kit list [--json] [--dir DIR]`: the workspace's kits, then the current project's.
 - `igris kit show NAME [--json] [--dir DIR]`: one kit, the workspace's before the project's, with its manifest, problems, and digest.
 - `igris kit call NAME FUNCTION [--args JSON] [--json]`: runs a function here (see below), printing its output.
+- `igris kit publish NAME`: publishes a workspace kit as its manifest's version (see below).
+- `igris kit revoke NAME [--version V]`: revokes one published version, or every one.
 - `igris kit accept NAME`: a person accepts the current version of a project kit, in a terminal, after seeing what it sets up and runs.
 - `igris kit clean [NAME]`: removes kit environments; the next call rebuilds them.
 
@@ -67,3 +69,13 @@ Unknown fields are refused, and every problem of a manifest is reported at once.
 - The environment is cleared: only system variables a program needs (such as `PATH`, `SystemRoot`, `TEMP`), the variables the kit lists in `uses.env`, and `IGRIS_KIT` (its name), `IGRIS_EXE` (the Igris program), and `IGRIS_CALL` (the kits already calling) are passed.
 - A kit may call another kit only if it lists it in `uses.kits`; a kit already in the chain is refused, and chains go at most 4 deep.
 - Its process tree is contained and ended at `time_limit`. Standard output comes back, cut at 32 KB; standard error goes to the environment's `calls.log`, never to the model.
+
+## Publishing and revoking
+
+A workspace kit goes to your other machines through the workspace's Git remote, as a published version:
+
+- `igris kit publish NAME` (or `igris_kit_publish` from an agent, or `POST /v1/kits/{name}/publish`) checks the kit, refuses it when a file looks like a secret (by name or content) or exceeds 1 MB, records `{version, digest, machine, session, at}` in `kits/<name>.versions.json`, commits the kit and that file as one change, and pushes. Changed content needs a new `version`; the same version with the same content is already published.
+- Every machine holds each `kits/<name>.versions.json` and each `kit.toml`, so `igris kit list` and `igris_kit_list` show every kit with its standing (`published`, `draft`, or `revoked`) without downloading its other files. A kit's files are fetched from the remote when it is first called there, and its digest is checked against the published versions before it runs.
+- A draft, content never published, runs only on the machine where it was last changed (not committed yet, or committed by that machine's sync); elsewhere it is refused until it is published.
+- `igris kit revoke NAME [--version V]` marks the version, or every version, revoked, commits, and pushes. Each machine refuses a revoked version after its next sync and removes its environment.
+- Project kits (`.igris/kits/`) are not published this way: they come with their repository and run after a person accepts each version.

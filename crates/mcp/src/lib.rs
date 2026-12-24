@@ -45,6 +45,7 @@ const TOOLS: &[&str] = &[
     "igris_file_read",
     "igris_kit_list",
     "igris_kit_call",
+    "igris_kit_publish",
 ];
 
 /// Sends one request to this node's daemon: method, path, JSON body;
@@ -278,6 +279,7 @@ impl Server {
             "igris_file_read" => self.file_read(&args)?,
             "igris_kit_list" => self.kit_list()?,
             "igris_kit_call" => self.kit_call(&args)?,
+            "igris_kit_publish" => self.kit_publish(&args)?,
             _ => return Err(format!("unknown Igris tool: {name}")),
         };
         Ok(json!({"content":[{"type":"text","text":text}]}))

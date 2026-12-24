@@ -149,4 +149,5 @@ An agent may ask for a peer grant on the loopback API; a person still confirms e
 ### Kits
 
 - `GET /v1/kits?cwd=`: `{"kits": [...]}`, the workspace's kits and, when `cwd` is inside a registered project, that project's, each with its origin, functions, and problems.
+- `POST /v1/kits/{name}/publish` with an optional `{"session"}`: publishes a workspace kit as its manifest's version and answers `{"published": {"version", "digest", "machine", "session", "at"}, "new", "notes"}`; a refusal (problems, a secret-like or large file, a version already published with other content) answers `422`.
 - `POST /v1/kits/{name}/call` with `{"function", "arguments"?, "cwd", "chain"?}`: runs the function as [docs/formats/kits.md](formats/kits.md) describes and answers `{"exit_code", "output", "truncated", "timed_out"}`; a refusal (unknown kit, problems, a project kit not accepted for this version, another organization, an undeclared or looping caller, bad arguments) answers `422` with the reason.
