@@ -366,12 +366,37 @@ fn details(task: &Value) -> String {
             out.push_str(&format!("  {}\n", entry.as_str().unwrap_or("")));
         }
     }
-    out
+    // A task from a peer is shown without the control characters it could
+    // carry; line breaks stay.
+    out.lines()
+        .map(|line| format!("{}\n", igris::domain::task::printable(line)))
+        .collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn details_from_a_peer_reach_the_terminal_without_control_characters() {
+        let escape = "\u{1b}]0;owned\u{7}\u{1b}[2J";
+        let task = serde_json::json!({
+            "id": "t-1", "node": "vps", "status": "failed", "title": "t",
+            "branch": format!("igris/task/t-1{escape}"),
+            "error": format!("boom{escape}"),
+            "result": format!("line one{escape}\nline two"),
+            "log": [format!("log{escape}")],
+        });
+        let shown = details(&task);
+        assert!(
+            !shown.contains('\u{1b}') && !shown.contains('\u{7}'),
+            "{shown:?}"
+        );
+        assert!(
+            shown.contains("line one") && shown.contains("\nline two"),
+            "{shown:?}"
+        );
+    }
 
     #[test]
     fn a_spawn_targets_every_named_node_in_order() {

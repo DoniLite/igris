@@ -486,9 +486,11 @@ pub fn record_request(state: &Path, request: JoinRequest) -> Result<(), String> 
         || !is_plain_name(&request.project)
         || request.person.chars().count() > 100
         || request.address.len() > 100
+        || request.person.chars().any(char::is_control)
+        || request.address.chars().any(char::is_control)
     {
         return Err(
-            "a join request needs a plain node id, a fingerprint, and a plain project id"
+            "a join request needs a plain node id, a fingerprint, a plain project id, and a name and address without control characters"
                 .to_owned(),
         );
     }
@@ -941,8 +943,16 @@ mod tests {
         assert_eq!(take_request(&state, "laptop").expect("take"), request);
         assert!(requests(&state).expect("empty").is_empty());
         assert!(take_request(&state, "laptop").is_err());
-        let mut bad = request;
+        let mut bad = request.clone();
         bad.node = "../x".to_owned();
+        assert!(record_request(&state, bad).is_err());
+        // An unknown node's words reach an admin's terminal: no control
+        // characters.
+        let mut bad = request.clone();
+        bad.person = "Doni\u{1b}[2J".to_owned();
+        assert!(record_request(&state, bad).is_err());
+        let mut bad = request;
+        bad.address = "10.0.0.1:1\u{7}".to_owned();
         assert!(record_request(&state, bad).is_err());
     }
 }

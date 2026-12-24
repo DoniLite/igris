@@ -9,6 +9,7 @@ use igris::adapters::clock;
 use igris::application::project_files::{self, Node};
 use igris::application::{node, org, registry};
 use igris::domain::peer::{Capability, Peer, expiry_seconds, is_fingerprint, is_plain_name};
+use igris::domain::task::printable;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
@@ -127,11 +128,21 @@ pub(crate) fn run(command: &str, args: &[String]) -> Result<(), String> {
                     "this checkout names no organization node you accepted (see `igris project check`)"
                 ),
                 Some(shares) => {
+                    // The organization's node wrote these: no control
+                    // characters reach the terminal.
                     if let Some(note) = &shares.note {
-                        println!("{}: {note}", shares.organization);
+                        println!("{}", printable(&format!("{}: {note}", shares.organization)));
                     }
                     for item in &shares.items {
-                        println!("{} — {} ({} bytes)", item.label, item.path, item.text.len());
+                        println!(
+                            "{}",
+                            printable(&format!(
+                                "{} — {} ({} bytes)",
+                                item.label,
+                                item.path,
+                                item.text.len()
+                            ))
+                        );
                     }
                 }
             }
@@ -272,12 +283,12 @@ fn join(registry_path: &Path, args: &[String]) -> Result<(), String> {
         202 => println!(
             "request sent to `{}`: {}",
             invitation.organization,
-            value["note"].as_str().unwrap_or("an admin approves it")
+            printable(value["note"].as_str().unwrap_or("an admin approves it"))
         ),
         _ => {
             return Err(format!(
                 "the organization's node answered {status}: {}",
-                value["error"].as_str().unwrap_or(&answer)
+                printable(value["error"].as_str().unwrap_or(&answer))
             ));
         }
     }
