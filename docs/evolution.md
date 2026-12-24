@@ -33,6 +33,6 @@ The first evolution commands are:
 
 These commands do not activate the resulting binary. The candidate remains isolated from the installed executable, and the user can inspect it before a future promotion command is implemented.
 
-- `igris evolve channel stable|evolved` sets which releases the install follows (`install.toml` beside the registry); an `evolved` install is never downloaded over by `igris update`. `igris evolve status [--json]` shows the channel, versions, patch set, and the kept previous executable. `igris evolve rollback` puts the executable the last update replaced back, restarting the daemon; running it again undoes it.
+- `igris evolve channel stable|evolved` sets which releases the install follows (`igris.install.toml` beside the executable); an `evolved` install is never downloaded over by `igris update`. `igris evolve status [--json]` shows the channel, versions, patch set, and the kept previous executable. `igris evolve rollback` puts the executable the last update replaced back, restarting the daemon; running it again undoes it.
 
 Activating a candidate, managed source paths, patch sets synced through the workspace, and rebuilding new releases on an evolved install are not implemented yet (spec 0015 E2–E4). The source and sync repository paths are explicit command arguments for now; registry-managed paths and first-run setup will be added with the official setup flow.

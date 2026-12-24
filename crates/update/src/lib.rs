@@ -133,42 +133,143 @@ pub fn download_verified(source: &str, release: &Release, asset: &str) -> Result
     Ok(bytes)
 }
 
-/// Replaces the executable at `target` with `bytes` and keeps the one it
-/// replaces as `<target>.previous` for a rollback. The running file is
-/// moved aside (Windows allows renaming a running executable), and put
-/// back if the new one cannot be written. Returns where the previous one
-/// is.
-pub fn replace_executable(target: &Path, bytes: &[u8]) -> Result<PathBuf, String> {
+/// A replacement in progress: the new executable is at `target`, the one
+/// it replaced at `.previous`, and the one kept before that, if any, at
+/// `.hold` until the replacement is committed or undone.
+struct Staged {
+    previous: PathBuf,
+    hold: Option<PathBuf>,
+}
+
+/// Puts `bytes` at `target`, moving the running executable to `.previous`
+/// (Windows allows renaming a running executable) and the one kept before
+/// to `.hold`. Every failure puts back what it moved, or says where the
+/// executable is when it cannot.
+fn stage(target: &Path, bytes: &[u8]) -> Result<Staged, String> {
     let new = sibling(target, "new");
     fs::write(&new, bytes).map_err(|error| format!("cannot write {}: {error}", new.display()))?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&new, fs::Permissions::from_mode(0o755))
-            .map_err(|error| format!("cannot make {} executable: {error}", new.display()))?;
+        if let Err(error) = fs::set_permissions(&new, fs::Permissions::from_mode(0o755)) {
+            let _ = fs::remove_file(&new);
+            return Err(format!("cannot make {} executable: {error}", new.display()));
+        }
     }
     let previous = previous_path(target);
-    if target.exists() {
-        if previous.exists() {
-            fs::remove_file(&previous).map_err(|error| {
-                let _ = fs::remove_file(&new);
+    let hold = sibling(target, "hold");
+    let held = if previous.exists() {
+        let _ = fs::remove_file(&hold);
+        if let Err(error) = fs::rename(&previous, &hold) {
+            let _ = fs::remove_file(&new);
+            return Err(format!(
+                "cannot set {} aside (is an older Igris still running?): {error}",
+                previous.display()
+            ));
+        }
+        Some(hold)
+    } else {
+        None
+    };
+    let put_back_hold = |held: &Option<PathBuf>| {
+        if let Some(hold) = held {
+            let _ = fs::rename(hold, &previous);
+        }
+    };
+    if target.exists()
+        && let Err(error) = fs::rename(target, &previous)
+    {
+        let _ = fs::remove_file(&new);
+        put_back_hold(&held);
+        return Err(format!("cannot move {} aside: {error}", target.display()));
+    }
+    if let Err(error) = fs::rename(&new, target) {
+        let _ = fs::remove_file(&new);
+        return Err(match fs::rename(&previous, target) {
+            Ok(()) => {
+                put_back_hold(&held);
+                format!("cannot install {}: {error}", target.display())
+            }
+            Err(back) => format!(
+                "cannot install {}: {error}; putting the previous executable back failed too ({back}): it is at {}, move it to {} by hand",
+                target.display(),
+                previous.display(),
+                target.display()
+            ),
+        });
+    }
+    Ok(Staged {
+        previous,
+        hold: held,
+    })
+}
+
+impl Staged {
+    /// Keeps the replacement: the executable kept before it goes.
+    fn commit(self) {
+        if let Some(hold) = self.hold {
+            let _ = fs::remove_file(hold);
+        }
+    }
+
+    /// Puts the replaced executable back at `target` and the one kept
+    /// before back at `.previous`; the new one is discarded.
+    fn undo(self, target: &Path) -> Result<(), String> {
+        let discard = sibling(target, "discard");
+        let _ = fs::remove_file(&discard);
+        fs::rename(target, &discard)
+            .map_err(|error| format!("cannot move {} aside: {error}", target.display()))?;
+        if let Err(error) = fs::rename(&self.previous, target) {
+            let _ = fs::rename(&discard, target);
+            return Err(format!(
+                "cannot put back {}: {error}",
+                self.previous.display()
+            ));
+        }
+        // Still locked on Windows if it runs; a later run removes it.
+        let _ = fs::remove_file(&discard);
+        if let Some(hold) = self.hold {
+            fs::rename(&hold, &self.previous).map_err(|error| {
                 format!(
-                    "cannot replace the kept executable {} (is an older Igris still running?): {error}",
-                    previous.display()
+                    "the executable kept before is at {} ({error}); the next Igris run puts it back",
+                    hold.display()
                 )
             })?;
         }
-        fs::rename(target, &previous).map_err(|error| {
-            let _ = fs::remove_file(&new);
-            format!("cannot move {} aside: {error}", target.display())
-        })?;
+        Ok(())
     }
-    if let Err(error) = fs::rename(&new, target) {
-        let _ = fs::rename(&previous, target);
-        let _ = fs::remove_file(&new);
-        return Err(format!("cannot install {}: {error}", target.display()));
-    }
+}
+
+/// Replaces the executable at `target` with `bytes` and keeps the one it
+/// replaces as `<target>.previous` for a rollback. Returns where that is.
+pub fn replace_executable(target: &Path, bytes: &[u8]) -> Result<PathBuf, String> {
+    let staged = stage(target, bytes)?;
+    let previous = staged.previous.clone();
+    staged.commit();
     Ok(previous)
+}
+
+/// Activates `bytes` as the executable at `target`, then runs `verify`
+/// (the daemon answers, doctor passes). When `verify` fails, the active
+/// executable and the kept previous one are both put back as they were,
+/// and the error says so. `verify` stops anything it started from the new
+/// executable before failing.
+pub fn activate(
+    target: &Path,
+    bytes: &[u8],
+    verify: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
+    let staged = stage(target, bytes)?;
+    match verify() {
+        Ok(()) => {
+            staged.commit();
+            Ok(())
+        }
+        Err(problem) => match staged.undo(target) {
+            Ok(()) => Err(format!("{problem}; rolled back to the previous executable")),
+            Err(error) => Err(format!("{problem}; the rollback failed too: {error}")),
+        },
+    }
 }
 
 /// Where the executable an update replaced is kept.
@@ -191,18 +292,44 @@ pub fn rollback(target: &Path) -> Result<(), String> {
     fs::rename(target, &swap)
         .map_err(|error| format!("cannot move {} aside: {error}", target.display()))?;
     if let Err(error) = fs::rename(&previous, target) {
-        let _ = fs::rename(&swap, target);
-        return Err(format!("cannot put back {}: {error}", previous.display()));
+        return Err(match fs::rename(&swap, target) {
+            Ok(()) => format!("cannot put back {}: {error}", previous.display()),
+            Err(back) => format!(
+                "cannot put back {}: {error}; restoring the active executable failed too ({back}): it is at {}, move it to {} by hand",
+                previous.display(),
+                swap.display(),
+                target.display()
+            ),
+        });
     }
-    fs::rename(&swap, &previous)
-        .map_err(|error| format!("cannot keep {}: {error}", previous.display()))
+    fs::rename(&swap, &previous).map_err(|error| {
+        format!(
+            "rolled back, but the replaced executable is at {} ({error}); the next Igris run keeps it as {}",
+            swap.display(),
+            previous.display()
+        )
+    })
 }
 
-/// Removes what earlier versions of `igris update` left beside the
-/// executable (`.old`); the kept `.previous` stays for a rollback.
-pub fn remove_previous(target: &Path) {
+/// Tidies what an earlier run left beside the executable: `.old` from
+/// older versions and a discarded build go; a replaced executable left at
+/// `.swap` or `.hold` by an interrupted run becomes the kept `.previous`
+/// when there is none.
+pub fn tidy(target: &Path) {
+    let previous = previous_path(target);
     let _ = fs::remove_file(sibling(target, "old"));
-    let _ = fs::remove_file(sibling(target, "swap"));
+    let _ = fs::remove_file(sibling(target, "discard"));
+    for leftover in ["swap", "hold"] {
+        let path = sibling(target, leftover);
+        if !path.exists() {
+            continue;
+        }
+        if previous.exists() {
+            let _ = fs::remove_file(&path);
+        } else {
+            let _ = fs::rename(&path, &previous);
+        }
+    }
 }
 
 fn sibling(target: &Path, suffix: &str) -> PathBuf {
@@ -365,7 +492,7 @@ mod tests {
         assert_eq!(previous, previous_path(&target));
         assert_eq!(fs::read(&target).expect("new"), b"igris 0.2.0");
         assert_eq!(fs::read(&previous).expect("kept"), b"igris 0.1.0");
-        remove_previous(&target);
+        tidy(&target);
         assert!(
             previous.is_file(),
             "the previous executable stays for a rollback"
@@ -384,6 +511,70 @@ mod tests {
     }
 
     #[test]
+    fn an_executable_left_aside_by_an_interrupted_run_becomes_the_kept_one() {
+        let dir = TempDir::new("tidy");
+        let target = dir.0.join("igris");
+        fs::write(&target, b"igris 0.2.0").expect("active");
+        fs::write(sibling(&target, "swap"), b"igris 0.1.0").expect("swap");
+        fs::write(sibling(&target, "discard"), b"broken").expect("discard");
+        tidy(&target);
+        assert_eq!(
+            fs::read(previous_path(&target)).expect("kept"),
+            b"igris 0.1.0"
+        );
+        assert!(!sibling(&target, "swap").exists());
+        assert!(!sibling(&target, "discard").exists());
+        // With a kept one already, a leftover goes.
+        fs::write(sibling(&target, "hold"), b"igris 0.0.9").expect("hold");
+        tidy(&target);
+        assert_eq!(
+            fs::read(previous_path(&target)).expect("kept"),
+            b"igris 0.1.0"
+        );
+        assert!(!sibling(&target, "hold").exists());
+    }
+
+    #[test]
+    fn an_activation_that_fails_its_checks_puts_everything_back() {
+        let dir = TempDir::new("activate");
+        let target = dir
+            .0
+            .join(if cfg!(windows) { "igris.exe" } else { "igris" });
+        fs::write(&target, b"igris 0.2.0").expect("active");
+        fs::write(previous_path(&target), b"igris 0.1.0").expect("kept");
+        let refused = activate(&target, b"igris broken", || {
+            Err("daemon did not answer".to_owned())
+        })
+        .expect_err("checks failed");
+        assert!(refused.contains("daemon did not answer"), "{refused}");
+        assert!(refused.contains("rolled back"), "{refused}");
+        assert_eq!(fs::read(&target).expect("active"), b"igris 0.2.0");
+        assert_eq!(
+            fs::read(previous_path(&target)).expect("kept"),
+            b"igris 0.1.0"
+        );
+        let names: Vec<String> = fs::read_dir(&dir.0)
+            .expect("dir")
+            .flatten()
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names.len(), 2, "{names:?}");
+
+        let mut checked = false;
+        activate(&target, b"igris 0.2.0+evolved", || {
+            checked = true;
+            Ok(())
+        })
+        .expect("activated");
+        assert!(checked);
+        assert_eq!(fs::read(&target).expect("active"), b"igris 0.2.0+evolved");
+        assert_eq!(
+            fs::read(previous_path(&target)).expect("kept"),
+            b"igris 0.2.0"
+        );
+    }
+
+    #[test]
     fn the_executable_is_replaced_and_old_leftovers_cleaned_up() {
         let dir = TempDir::new("replace");
         let target = dir
@@ -393,7 +584,7 @@ mod tests {
         replace_executable(&target, b"new igris").expect("replace");
         assert_eq!(fs::read(&target).expect("new"), b"new igris");
         fs::write(sibling(&target, "old"), b"from an older update").expect("old");
-        remove_previous(&target);
+        tidy(&target);
         let mut leftovers: Vec<_> = fs::read_dir(&dir.0)
             .expect("dir")
             .flatten()

@@ -114,8 +114,8 @@ fn dispatch(args: &[String]) -> Result<(), String> {
         }
         [flag, rest @ ..] if (flag == "--version" || flag == "-V") && rest.iter().any(|arg| arg == "--verbose") => {
             println!("{}", version_text());
-            let places = locations(rest)?;
-            let install = ::update::install::load(&::update::install::path(&places.registry))?;
+            let install =
+                ::update::install::load(&::update::install::path(&update::target(rest)?))?;
             println!("{}", update::status_text(&install));
             Ok(())
         }

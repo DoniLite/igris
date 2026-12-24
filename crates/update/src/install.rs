@@ -1,6 +1,8 @@
-//! What is installed on this machine (spec 0015 E1): `install.toml` beside
-//! the registry, machine state that never goes into the workspace. It says
-//! which channel updates follow and what a rollback goes back to.
+//! What is installed (spec 0015 E1): `igris.install.toml` beside the
+//! executable it describes, machine state that never goes into the
+//! workspace. It says which channel updates follow and what a rollback
+//! goes back to. Kept with the executable, not the registry, so another
+//! registry never makes an evolved executable look stable.
 
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -67,12 +69,9 @@ impl Install {
     }
 }
 
-/// `install.toml` beside the registry at `registry_path`.
-pub fn path(registry_path: &Path) -> PathBuf {
-    registry_path
-        .parent()
-        .unwrap_or(Path::new("."))
-        .join("install.toml")
+/// The install state of the executable at `exe`.
+pub fn path(exe: &Path) -> PathBuf {
+    exe.with_file_name("igris.install.toml")
 }
 
 /// The install state; a stable install when the file does not exist. A
@@ -95,6 +94,132 @@ pub fn save(file: &Path, install: &Install) -> Result<(), String> {
     fs::rename(&new, file).map_err(|error| format!("cannot write {}: {error}", file.display()))
 }
 
+/// Appends one line to `igris.install.log` beside the executable `exe`:
+/// every update, activation, and rollback, with who confirmed it.
+pub fn record(
+    exe: &Path,
+    action: &str,
+    from: &str,
+    to: &str,
+    patch_set: Option<&str>,
+    confirmed: &str,
+) -> Result<(), String> {
+    use std::io::Write;
+    let file = exe.with_file_name("igris.install.log");
+    let line = serde_json::json!({
+        "time": igris::adapters::clock::now(),
+        "action": action,
+        "from": from,
+        "to": to,
+        "patch_set": patch_set,
+        "confirmed": confirmed,
+    });
+    fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&file)
+        .and_then(|mut log| writeln!(log, "{line}"))
+        .map_err(|error| format!("cannot write {}: {error}", file.display()))
+}
+
+/// Activations a harness asked for, waiting for a person to confirm them
+/// in a terminal (`igris evolve confirm ID`), for harnesses whose rules
+/// cannot ask the person themselves.
+pub mod pending {
+    use serde::{Deserialize, Serialize};
+    use std::fs;
+    use std::path::{Path, PathBuf};
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    /// How long a request waits, in seconds.
+    const WAIT: u64 = 600;
+    const ALPHABET: &[u8] = b"abcdefghijkmnpqrstuvwxyz23456789";
+
+    #[derive(Debug, Clone, Serialize, Deserialize)]
+    pub struct Pending {
+        pub id: String,
+        /// The candidate worktree.
+        pub candidate: String,
+        /// The checked binary's digest: what the person confirms is what runs.
+        pub digest: String,
+        pub version: String,
+        /// Unix time after which the request is refused.
+        pub expires: u64,
+    }
+
+    fn dir(registry_path: &Path) -> PathBuf {
+        registry_path
+            .parent()
+            .unwrap_or(Path::new("."))
+            .join("pending-activations")
+    }
+
+    fn now() -> u64 {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|duration| duration.as_secs())
+            .unwrap_or_default()
+    }
+
+    fn file(registry_path: &Path, id: &str) -> Result<PathBuf, String> {
+        if id.len() != 8 || !id.bytes().all(|byte| ALPHABET.contains(&byte)) {
+            return Err(format!("no pending activation `{id}`"));
+        }
+        Ok(dir(registry_path).join(format!("{id}.json")))
+    }
+
+    /// Records a request; returns its id.
+    pub fn create(
+        registry_path: &Path,
+        candidate: &str,
+        digest: &str,
+        version: &str,
+    ) -> Result<String, String> {
+        let id: String = (0..8)
+            .map(|_| {
+                ALPHABET[igris::adapters::clock::random_u16() as usize % ALPHABET.len()] as char
+            })
+            .collect();
+        let pending = Pending {
+            id: id.clone(),
+            candidate: candidate.to_owned(),
+            digest: digest.to_owned(),
+            version: version.to_owned(),
+            expires: now() + WAIT,
+        };
+        let folder = dir(registry_path);
+        fs::create_dir_all(&folder)
+            .map_err(|error| format!("cannot create {}: {error}", folder.display()))?;
+        let path = file(registry_path, &id)?;
+        let text = serde_json::to_string(&pending).map_err(|error| error.to_string())?;
+        fs::write(&path, text)
+            .map_err(|error| format!("cannot write {}: {error}", path.display()))?;
+        Ok(id)
+    }
+
+    /// A request still waiting; an expired one is deleted and refused.
+    pub fn load(registry_path: &Path, id: &str) -> Result<Pending, String> {
+        let path = file(registry_path, id)?;
+        let text =
+            fs::read_to_string(&path).map_err(|_| format!("no pending activation `{id}`"))?;
+        let pending: Pending = serde_json::from_str(&text)
+            .map_err(|error| format!("{} is invalid: {error}", path.display()))?;
+        if pending.expires < now() {
+            let _ = fs::remove_file(&path);
+            return Err(format!(
+                "the activation request `{id}` expired; ask for it again"
+            ));
+        }
+        Ok(pending)
+    }
+
+    pub fn remove(registry_path: &Path, id: &str) {
+        if let Ok(path) = file(registry_path, id) {
+            let _ = fs::remove_file(path);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -109,12 +234,64 @@ mod tests {
     #[test]
     fn a_machine_without_install_state_follows_stable_releases() {
         let dir = scratch("default");
-        let file = path(&dir.join("registry.toml"));
-        assert_eq!(file, dir.join("install.toml"));
+        let file = path(&dir.join("igris.exe"));
+        assert_eq!(file, dir.join("igris.install.toml"));
         let install = load(&file).expect("load");
         assert_eq!(install.channel, Channel::Stable);
         assert!(install.previous.is_none());
         assert!(install.may_download().is_ok());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn every_activation_and_rollback_is_recorded() {
+        let dir = scratch("log");
+        let exe = dir.join("igris.exe");
+        record(
+            &exe,
+            "activate",
+            "0.1.0",
+            "0.1.0+evolved",
+            Some("p-3"),
+            "terminal",
+        )
+        .expect("record");
+        record(&exe, "rollback", "0.1.0+evolved", "0.1.0", None, "terminal").expect("record");
+        let text = std::fs::read_to_string(dir.join("igris.install.log")).expect("log");
+        let lines: Vec<serde_json::Value> = text
+            .lines()
+            .map(|line| serde_json::from_str(line).expect("json"))
+            .collect();
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[0]["action"], "activate");
+        assert_eq!(lines[0]["patch_set"], "p-3");
+        assert_eq!(lines[0]["confirmed"], "terminal");
+        assert_eq!(lines[1]["from"], "0.1.0+evolved");
+        assert!(lines[1]["time"].is_string());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_pending_activation_waits_for_a_person_and_expires() {
+        let dir = scratch("pending");
+        let registry = dir.join("registry.toml");
+        let id = pending::create(&registry, "C:/cand", "sha256:ab", "0.1.0+e").expect("create");
+        assert_eq!(id.len(), 8);
+        let found = pending::load(&registry, &id).expect("load");
+        assert_eq!(found.candidate, "C:/cand");
+        assert_eq!(found.digest, "sha256:ab");
+        assert!(pending::load(&registry, "../x").is_err(), "ids are plain");
+        pending::remove(&registry, &id);
+        assert!(pending::load(&registry, &id).is_err());
+        let old = pending::create(&registry, "C:/cand", "sha256:ab", "0.1.0+e").expect("create");
+        let file = dir.join("pending-activations").join(format!("{old}.json"));
+        let mut value: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&file).expect("file")).expect("json");
+        value["expires"] = serde_json::json!(0);
+        std::fs::write(&file, value.to_string()).expect("age it");
+        let expired = pending::load(&registry, &old).expect_err("expired");
+        assert!(expired.contains("expired"), "{expired}");
+        assert!(!file.exists(), "an expired request is deleted");
         let _ = std::fs::remove_dir_all(dir);
     }
 

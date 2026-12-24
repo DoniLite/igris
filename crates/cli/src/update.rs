@@ -18,12 +18,12 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
         .or_else(|| env::var("IGRIS_RELEASE_SOURCE").ok())
         .unwrap_or_else(|| DEFAULT_SOURCE.to_owned());
     let current = env!("CARGO_PKG_VERSION");
-    let target =
-        env::current_exe().map_err(|error| format!("cannot find the igris executable: {error}"))?;
-    update::remove_previous(&target);
-    // An evolved install is never downloaded over (spec 0015 E1).
+    let target = target(args)?;
+    update::tidy(&target);
+    // An evolved install is never downloaded over (spec 0015 E1); its
+    // state lives with the executable, whatever registry is named.
     let places = super::locations(args)?;
-    let install_file = update::install::path(&places.registry);
+    let install_file = update::install::path(&target);
     let mut install = update::install::load(&install_file)?;
     install.may_download()?;
 
@@ -69,7 +69,16 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
         path: previous.display().to_string(),
         version: current.to_owned(),
     });
-    update::install::save(&install_file, &install)?;
+    // The executable is replaced: failing to record it does not undo that.
+    remember(
+        &target,
+        &install_file,
+        &install,
+        "update",
+        current,
+        &release.version,
+        "person",
+    );
     println!(
         "updated igris {current} -> {} at {}; `igris evolve rollback` goes back to {current}",
         release.version,
@@ -81,10 +90,10 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
 /// `igris evolve rollback`: back to the executable the last update or
 /// activation replaced, restarting the daemon; a second rollback undoes it.
 pub(super) fn rollback(args: &[String]) -> Result<(), String> {
-    let target =
-        env::current_exe().map_err(|error| format!("cannot find the igris executable: {error}"))?;
+    let target = target(args)?;
+    update::tidy(&target);
     let places = super::locations(args)?;
-    let install_file = update::install::path(&places.registry);
+    let install_file = update::install::path(&target);
     let mut install = update::install::load(&install_file)?;
     let current = install
         .version
@@ -109,7 +118,15 @@ pub(super) fn rollback(args: &[String]) -> Result<(), String> {
         version: current.clone(),
     });
     install.version = back.clone();
-    update::install::save(&install_file, &install)?;
+    remember(
+        &target,
+        &install_file,
+        &install,
+        "rollback",
+        &current,
+        back.as_deref().unwrap_or("previous"),
+        "person",
+    );
     println!(
         "rolled back igris {current} -> {} at {}; run `igris evolve rollback` again to undo",
         back.as_deref().unwrap_or("the previous executable"),
@@ -122,14 +139,9 @@ pub(super) fn rollback(args: &[String]) -> Result<(), String> {
 /// follows, changed only when asked.
 pub(super) fn channel(args: &[String]) -> Result<(), String> {
     use update::install::Channel;
-    let places = super::locations(args)?;
-    let install_file = update::install::path(&places.registry);
+    let install_file = update::install::path(&target(args)?);
     let mut install = update::install::load(&install_file)?;
-    let wanted = match args
-        .iter()
-        .find(|arg| !arg.starts_with("--"))
-        .map(String::as_str)
-    {
+    let wanted = match first_word(args) {
         Some("stable") => Channel::Stable,
         Some("evolved") => Channel::Evolved,
         _ => return Err("usage: igris evolve channel stable|evolved".to_owned()),
@@ -153,8 +165,7 @@ pub(super) fn channel(args: &[String]) -> Result<(), String> {
 
 /// `igris evolve status [--json]`: channel, versions, and patch set.
 pub(super) fn status(args: &[String]) -> Result<(), String> {
-    let places = super::locations(args)?;
-    let install = update::install::load(&update::install::path(&places.registry))?;
+    let install = update::install::load(&update::install::path(&target(args)?))?;
     if args.iter().any(|arg| arg == "--json") {
         let value = serde_json::json!({
             "channel": install.channel.name(),
@@ -168,6 +179,59 @@ pub(super) fn status(args: &[String]) -> Result<(), String> {
     }
     println!("{}", status_text(&install));
     Ok(())
+}
+
+/// The first argument that is neither an option nor an option's value.
+fn first_word(args: &[String]) -> Option<&str> {
+    let mut skip = false;
+    for arg in args {
+        if skip {
+            skip = false;
+        } else if arg.starts_with("--") {
+            skip = true;
+        } else {
+            return Some(arg);
+        }
+    }
+    None
+}
+
+/// The executable to update or roll back: `--exe PATH`, else this one.
+pub(super) fn target(args: &[String]) -> Result<std::path::PathBuf, String> {
+    match option_value(args, "--exe") {
+        Some(path) => std::path::absolute(&path).map_err(|error| error.to_string()),
+        None => {
+            env::current_exe().map_err(|error| format!("cannot find the igris executable: {error}"))
+        }
+    }
+}
+
+/// Records a change of executable in the install state and its log; the
+/// change happened, so a failure here is a warning, not an error.
+fn remember(
+    target: &std::path::Path,
+    file: &std::path::Path,
+    install: &update::install::Install,
+    action: &str,
+    from: &str,
+    to: &str,
+    confirmed: &str,
+) {
+    let saved = update::install::save(file, install).and_then(|()| {
+        update::install::record(
+            target,
+            action,
+            from,
+            to,
+            install.patch_set.as_deref(),
+            confirmed,
+        )
+    });
+    if let Err(problem) = saved {
+        println!(
+            "warning: the {action} took effect, but recording it failed ({problem}); `igris evolve status` may show the old state"
+        );
+    }
 }
 
 /// The install's state in a few lines, for `status` and `--version --verbose`.
@@ -242,7 +306,14 @@ mod tests {
         std::fs::create_dir_all(&dir).expect("dir");
         let registry = dir.join("registry.toml");
         std::fs::write(&registry, igris::application::registry::init_template()).expect("registry");
-        let args = vec!["--path".to_owned(), registry.display().to_string()];
+        let exe = dir.join(if cfg!(windows) { "igris.exe" } else { "igris" });
+        std::fs::write(&exe, b"igris").expect("exe");
+        let args = vec![
+            "--path".to_owned(),
+            registry.display().to_string(),
+            "--exe".to_owned(),
+            exe.display().to_string(),
+        ];
         (dir, args)
     }
 
@@ -257,13 +328,22 @@ mod tests {
                 .collect()
         };
         channel(&with(&["evolved"])).expect("switch");
-        let install = update::install::load(&dir.join("install.toml")).expect("load");
+        let install = update::install::load(&dir.join("igris.install.toml")).expect("load");
         assert_eq!(install.channel, update::install::Channel::Evolved);
         // The source does not answer: the refusal comes first.
         let refused = run(&with(&["--source", "http://127.0.0.1:1"])).expect_err("evolved");
         assert!(refused.contains("evolved"), "{refused}");
         let refused =
             run(&with(&["--check", "--source", "http://127.0.0.1:1"])).expect_err("evolved");
+        assert!(refused.contains("evolved"), "{refused}");
+        // Another registry does not make this executable stable.
+        let other = dir.join("other").join("registry.toml");
+        std::fs::create_dir_all(other.parent().expect("dir")).expect("dir");
+        std::fs::write(&other, igris::application::registry::init_template()).expect("other");
+        let mut elsewhere = with(&["--source", "http://127.0.0.1:1"]);
+        elsewhere[3] = other.display().to_string();
+        assert_eq!(elsewhere[2], "--path");
+        let refused = run(&elsewhere).expect_err("still evolved");
         assert!(refused.contains("evolved"), "{refused}");
         channel(&with(&["stable"])).expect("back");
         let unreachable = run(&with(&["--source", "http://127.0.0.1:1"])).expect_err("offline");

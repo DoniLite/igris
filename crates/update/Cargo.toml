@@ -7,6 +7,8 @@ repository.workspace = true
 description = "Release download, verification, and self-replacement for Igris"
 
 [dependencies]
+igris = { package = "igris-core", path = "../core" }
+serde_json = "1"
 serde = { version = "1", features = ["derive"] }
 sha2 = "0.10"
 toml = "0.9"
