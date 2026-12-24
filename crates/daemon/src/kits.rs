@@ -172,12 +172,24 @@ pub fn invoke(
         Err(missing) => match checkout.as_deref() {
             Some(checkout) => match shared(registry_path, checkout, name, &cache)? {
                 Some((detail, organization)) => {
-                    shared_by = Some(organization);
+                    shared_by = Some(kits::organization_source(&organization));
+                    detail
+                }
+                None => match added(registry_path, name, &cache)? {
+                    Some((detail, source)) => {
+                        shared_by = Some(source);
+                        detail
+                    }
+                    None => return Err(missing),
+                },
+            },
+            None => match added(registry_path, name, &cache)? {
+                Some((detail, source)) => {
+                    shared_by = Some(source);
                     detail
                 }
                 None => return Err(missing),
             },
-            None => return Err(missing),
         },
     };
     let manifest = match (&detail.manifest, detail.problems.is_empty()) {
@@ -215,13 +227,13 @@ pub fn invoke(
     let digest = detail.digest.clone().ok_or_else(|| {
         format!("kit `{name}` has no digest: a file in it is a link or unreadable")
     })?;
-    if let Some(organization) = &shared_by {
-        let source = kits::organization_source(organization);
-        if !kits::is_accepted(&kits::accepted_path(registry_path), &source, name, &digest) {
-            return Err(format!(
-                "kit `{name}` is shared by {organization} ({digest}); a person accepts each version of a shared kit first: `igris kit accept {name}` in a terminal, inside this project"
-            ));
-        }
+    if let Some(source) = &shared_by
+        && !kits::is_accepted(&kits::accepted_path(registry_path), source, name, &digest)
+    {
+        let from = source.display().to_string();
+        return Err(format!(
+            "kit `{name}` comes from {from} ({digest}); a person accepts each version of a kit from someone else first: `igris kit accept {name}` in a terminal"
+        ));
     }
     if detail.origin == kits::WORKSPACE
         && let Some(root) = &workspace
@@ -358,6 +370,88 @@ fn shared(
         },
         organization,
     )))
+}
+
+/// The kit `name` added from another person's workspace, checked against
+/// its remote first (spec 0009 K6), with the key its acceptance uses.
+fn added(
+    registry_path: &Path,
+    name: &str,
+    cache: &Path,
+) -> Result<Option<(igris::application::kits::KitDetail, PathBuf)>, String> {
+    use igris::application::{kit_sources, kits};
+    let Some((added, copy)) = kit_sources::check(registry_path, cache, name)? else {
+        return Ok(None);
+    };
+    let text = fs::read_to_string(copy.join("kit.toml")).map_err(|error| error.to_string())?;
+    let (manifest, problems) = match kit::validate(&text) {
+        Ok(manifest) => (Some(manifest), Vec::new()),
+        Err(problems) => (None, problems),
+    };
+    Ok(Some((
+        kits::KitDetail {
+            manifest,
+            digest: Some(added.digest.clone()),
+            origin: kits::ADDED.to_owned(),
+            path: copy,
+            problems,
+        },
+        kit_sources::source(&added),
+    )))
+}
+
+/// The kits this machine added from other people's workspaces, as list
+/// entries, leaving out names in `known`; read from this machine only.
+pub fn added_summaries(
+    registry_path: &Path,
+    known: &[igris::application::kits::KitSummary],
+) -> Vec<igris::application::kits::KitSummary> {
+    use igris::application::{kit_sources, kits};
+    let cache = registry_path
+        .parent()
+        .unwrap_or(Path::new("."))
+        .join("cache")
+        .join("kits");
+    kit_sources::load(registry_path)
+        .into_iter()
+        .filter(|added| !known.iter().any(|kit| kit.name == added.name))
+        .map(|added| {
+            let copy = kit_sources::copy_dir(&cache, &added);
+            let here = kit_sources::is_here(&cache, &added);
+            let manifest = fs::read_to_string(copy.join("kit.toml"))
+                .ok()
+                .and_then(|text| kit::validate(&text).ok());
+            kits::KitSummary {
+                version: Some(added.version.clone()),
+                description: manifest.as_ref().map(|m| m.description.clone()),
+                runtime: manifest.as_ref().map(|m| m.runtime.kind),
+                functions: manifest.map(|m| m.functions).unwrap_or_default(),
+                origin: kits::ADDED.to_owned(),
+                path: copy,
+                problems: Vec::new(),
+                standing: None,
+                here,
+                shared_by: Some(format!(
+                    "{} (kit `{}`), published by {} at {}",
+                    added.url, added.kit, added.publisher, added.at
+                )),
+                name: added.name,
+            }
+        })
+        .collect()
+}
+
+/// An added kit's detail, for a person about to accept it.
+pub fn added_for_acceptance(
+    registry_path: &Path,
+    name: &str,
+) -> Result<Option<(igris::application::kits::KitDetail, PathBuf)>, String> {
+    let cache = registry_path
+        .parent()
+        .unwrap_or(Path::new("."))
+        .join("cache")
+        .join("kits");
+    added(registry_path, name, &cache)
 }
 
 /// The kits the organization of `checkout` shares, as list entries,
@@ -1382,6 +1476,60 @@ mod tests {
             format!("type = \"kit\"\nschema = 1\nname = \"hi\"\nversion = \"{version}\"\n[runtime]\nkind = \"none\"\n[[functions]]\nname = \"say\"\nrun = {run}\n"),
         )
         .expect("manifest");
+    }
+
+    #[test]
+    fn another_persons_kit_runs_once_accepted_and_stops_when_its_publisher_revokes_it() {
+        use igris::application::{kit_sources, kit_versions, kits, space, space_sync};
+        let scratch = scratch("added");
+        let remote = scratch.0.join("theirs.git");
+        let status = std::process::Command::new("git")
+            .args(["init", "-q", "--bare", "-b", "main"])
+            .arg(&remote)
+            .status()
+            .expect("git");
+        assert!(status.success());
+        let url = remote.display().to_string().replace('\\', "/");
+        let theirs = scratch.0.join("theirs");
+        space::init(
+            &theirs,
+            igris::domain::space::WorkspaceKind::Personal,
+            "Ada",
+        )
+        .expect("init");
+        space_sync::set_remote(&theirs, &url).expect("remote");
+        hi_kit(&theirs, "0.1.0");
+        space_sync::sync(&theirs, "ada").expect("sync");
+        kit_versions::publish(&theirs, "hi", "ada", None).expect("publish");
+        let mine = scratch.0.join("mine");
+        space::init(&mine, igris::domain::space::WorkspaceKind::Personal, "Doni").expect("init");
+        let registry = machine(&scratch.0, "me", &mine);
+        let cache = scratch.0.join("cache/kits");
+        let added =
+            kit_sources::add(&registry, &cache, &url, "hi", None, Some("ada-hi")).expect("add");
+        let call = || {
+            invoke(
+                &registry,
+                "ada-hi",
+                "say",
+                &serde_json::json!({}),
+                &scratch.0,
+                "",
+            )
+        };
+        let waiting = call().expect_err("not accepted");
+        assert!(waiting.contains("igris kit accept ada-hi"), "{waiting}");
+        kits::accept(
+            &kits::accepted_path(&registry),
+            &kit_sources::source(&added),
+            "ada-hi",
+            &added.digest,
+        )
+        .expect("accept");
+        assert_eq!(call().expect("runs").output.trim(), "hi");
+        kit_versions::revoke(&theirs, "hi", None, "ada").expect("revoke");
+        let revoked = call().expect_err("revoked");
+        assert!(revoked.contains("revoked"), "{revoked}");
     }
 
     #[test]

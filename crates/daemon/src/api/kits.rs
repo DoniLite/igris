@@ -42,6 +42,8 @@ async fn list(
                 crate::kits::shared_summaries(&state.config.registry_path, checkout, &kits);
             kits.extend(shared);
         }
+        let added = crate::kits::added_summaries(&state.config.registry_path, &kits);
+        kits.extend(added);
         Ok(Json(json!({ "kits": kits })))
     })
     .await

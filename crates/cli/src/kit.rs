@@ -28,6 +28,8 @@ pub(crate) fn run(command: &str, args: &[String]) -> Result<(), String> {
                 let shared = daemon::kits::shared_summaries(&registry_path, checkout, &found);
                 found.extend(shared);
             }
+            let added = daemon::kits::added_summaries(&registry_path, &found);
+            found.extend(added);
             if as_json {
                 return print_json(serde_json::to_string_pretty(&found));
             }
@@ -55,7 +57,7 @@ pub(crate) fn run(command: &str, args: &[String]) -> Result<(), String> {
                     kit.description.as_deref().unwrap_or("")
                 );
                 if let Some(shared_by) = &kit.shared_by {
-                    println!("  shared by {shared_by}");
+                    println!("  from {shared_by}");
                 }
                 for function in &kit.functions {
                     println!("  {}: {}", function.name, function.description);
@@ -177,6 +179,46 @@ pub(crate) fn run(command: &str, args: &[String]) -> Result<(), String> {
             let name = positional(args).ok_or("usage: igris kit accept NAME")?;
             accept(&registry_path, args, &name)
         }
+        "add" => {
+            let words = positionals(args);
+            let [url, kit] = words.as_slice() else {
+                return Err(
+                    "usage: igris kit add URL NAME [--version V] [--as ALIAS]: a kit published in the workspace at URL"
+                        .to_owned(),
+                );
+            };
+            let version = option_value(args, "--version");
+            let alias = option_value(args, "--as");
+            let added = igris::application::kit_sources::add(
+                &registry_path,
+                &kit_cache(&registry_path),
+                url,
+                kit,
+                version.as_deref(),
+                alias.as_deref(),
+            )?;
+            println!(
+                "added {} {} from {url}, published by {} at {}",
+                added.name, added.version, added.publisher, added.at
+            );
+            println!("digest {}", added.digest);
+            println!(
+                "it runs once a person accepts this version: `igris kit accept {}` in a terminal",
+                added.name
+            );
+            Ok(())
+        }
+        "remove" => {
+            let name = positional(args).ok_or("usage: igris kit remove NAME")?;
+            let removed = igris::application::kit_sources::remove(
+                &registry_path,
+                &kit_cache(&registry_path),
+                &name,
+            )?;
+            let _ = daemon::kits::clean(&kit_cache(&registry_path), Some(&removed.name));
+            println!("removed {} (from {})", removed.name, removed.url);
+            Ok(())
+        }
         "clean" => {
             let cache = kit_cache(&registry_path);
             let name = positional(args);
@@ -190,7 +232,7 @@ pub(crate) fn run(command: &str, args: &[String]) -> Result<(), String> {
             Ok(())
         }
         _ => Err(format!(
-            "unknown kit command `{command}`; use new, list, show, call, publish, revoke, accept, or clean"
+            "unknown kit command `{command}`; use new, list, show, call, publish, revoke, add, remove, accept, or clean"
         )),
     }
 }
@@ -251,10 +293,22 @@ fn accept(registry_path: &Path, args: &[String], name: &str) -> Result<(), Strin
     let (detail, source) = match kits::show(name, root.as_deref(), checkout.as_deref()) {
         Ok(detail) => (detail, None),
         Err(missing) => {
-            let checkout = checkout.as_deref().ok_or(missing.clone())?;
-            match daemon::kits::shared_for_acceptance(registry_path, checkout, name)? {
-                Some((detail, organization)) => (detail, Some(organization)),
-                None => return Err(missing),
+            let shared = match checkout.as_deref() {
+                Some(checkout) => {
+                    daemon::kits::shared_for_acceptance(registry_path, checkout, name)?.map(
+                        |(detail, organization)| {
+                            (detail, Some(kits::organization_source(&organization)))
+                        },
+                    )
+                }
+                None => None,
+            };
+            match shared {
+                Some(found) => found,
+                None => match daemon::kits::added_for_acceptance(registry_path, name)? {
+                    Some((detail, source)) => (detail, Some(source)),
+                    None => return Err(missing),
+                },
             }
         }
     };
@@ -286,9 +340,10 @@ fn accept(registry_path: &Path, args: &[String], name: &str) -> Result<(), Strin
         ));
     }
     match &source {
-        Some(organization) => println!(
-            "{name} {}, shared by {organization}, copied to {}",
+        Some(source) => println!(
+            "{name} {}, from {}, copied to {}",
             manifest.version,
+            source.display(),
             detail.path.display()
         ),
         None => println!("{name} {} from {}", manifest.version, detail.path.display()),
@@ -315,8 +370,8 @@ fn accept(registry_path: &Path, args: &[String], name: &str) -> Result<(), Strin
     if !matches!(line.trim(), "y" | "yes") {
         return Err("not accepted".to_owned());
     }
-    let checkout = match &source {
-        Some(organization) => kits::organization_source(organization),
+    let checkout = match source {
+        Some(source) => source,
         None => checkout.ok_or("project kits are accepted inside their project")?,
     };
     kits::accept(&kits::accepted_path(registry_path), &checkout, name, digest)?;
@@ -339,10 +394,34 @@ fn positionals(args: &[String]) -> Vec<String> {
             continue;
         }
         match arg.as_str() {
-            "--dir" | "--path" | "--runtime" | "--args" | "--state" | "--version" => skip = true,
+            "--dir" | "--path" | "--runtime" | "--args" | "--state" | "--version" | "--as" => {
+                skip = true
+            }
             "--json" => {}
             _ => found.push(arg.clone()),
         }
     }
     found
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn option_values_are_not_taken_for_positionals() {
+        let args: Vec<String> = [
+            "https://example.com/ws.git",
+            "--as",
+            "ada-report",
+            "report",
+            "--version",
+            "1.0.0",
+            "--json",
+        ]
+        .iter()
+        .map(|arg| (*arg).to_owned())
+        .collect();
+        assert_eq!(positionals(&args), ["https://example.com/ws.git", "report"]);
+    }
 }

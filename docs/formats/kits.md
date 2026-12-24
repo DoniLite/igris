@@ -59,7 +59,8 @@ Unknown fields are refused, and every problem of a manifest is reported at once.
 - `igris kit call NAME FUNCTION [--args JSON] [--json]`: runs a function here (see below), printing its output.
 - `igris kit publish NAME`: publishes a workspace kit as its manifest's version (see below).
 - `igris kit revoke NAME [--version V]`: revokes one published version, or every one.
-- `igris kit accept NAME`: a person accepts the current version of a project kit, in a terminal, after seeing what it sets up and runs.
+- `igris kit add URL NAME [--version V] [--as ALIAS]`: adds a kit published in another person's workspace, pinned (see below); `igris kit remove ALIAS` forgets it.
+- `igris kit accept NAME`: a person accepts the current version of a project kit, a kit an organization shares, or an added kit, in a terminal, after seeing what it sets up and runs.
 - `igris kit clean [NAME]`: removes kit environments; the next call rebuilds them.
 
 ## Calling a kit
@@ -96,3 +97,12 @@ An organization offers kits to the contributors of its projects through its node
 - A shared kit runs only after a person accepts that version on this machine, in a terminal: `igris kit accept NAME` inside the project shows the organization, the version, the digest, and what it sets up and runs. A new version is asked again.
 - Offers are asked at each call (3 seconds at most). When the node answers without the kit (its version revoked, or the share or grant withdrawn), the call is refused and the kit's copies and environments on the machine are removed. When the node does not answer, the last offers it gave are used.
 - A shared kit runs with the same limits as any kit; for isolation from the machine, its author gives it the `docker` runtime.
+
+## Kits from another person
+
+A kit someone published in their own workspace can be added by that workspace's Git URL:
+
+- `igris kit add URL NAME [--version V] [--as ALIAS]` clones the workspace sparsely into the machine's cache (`cache/kits/.sources/`, never a workspace), takes its latest unrevoked version (or `V`), copies its files to `cache/kits/.added/<alias>/`, and checks them against the published digest. The remote's own authentication applies; a URL holding a password is refused, since Igris keeps no credential. Only the version whose files the remote holds now can be added.
+- The kit is pinned: `igris kit list` and `igris_kit_list` show it with `origin = "added"`, its URL, publisher, and date, and it keeps that version until you add it again, which pins its current one.
+- It runs only after a person accepts that version, in a terminal (`igris kit accept ALIAS`). Each call fetches the workspace first: a version its publisher revoked is refused and its copy removed; when the remote does not answer, the copy already here runs.
+- `igris kit remove ALIAS` forgets it and removes its copies.

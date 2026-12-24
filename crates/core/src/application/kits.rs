@@ -109,6 +109,8 @@ pub const WORKSPACE: &str = "workspace";
 pub const PROJECT: &str = "project";
 /// A kit an organization's share offers to the current project (spec 0009 K6).
 pub const ORGANIZATION: &str = "organization";
+/// A kit added from another person's workspace, pinned (spec 0009 K6).
+pub const ADDED: &str = "added";
 
 /// The key under which a person accepts the kits of `organization`.
 pub fn organization_source(organization: &str) -> PathBuf {
