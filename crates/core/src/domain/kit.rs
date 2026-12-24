@@ -155,6 +155,33 @@ pub struct Uses {
 /// `$IGRIS_EXE` (spec 0009 K4).
 pub const FEATURES: &[&str] = &["context", "memory.search", "tasks", "ideas"];
 
+/// A model provider's credential: harness logins stay with the harness
+/// (AGENTS.md), so no kit receives one.
+fn model_credential(name: &str) -> bool {
+    let upper = name.to_ascii_uppercase();
+    [
+        "ANTHROPIC_",
+        "CLAUDE_CODE_",
+        "OPENAI_",
+        "AZURE_OPENAI_",
+        "GEMINI_",
+        "OPENROUTER_",
+    ]
+    .iter()
+    .any(|prefix| upper.starts_with(prefix))
+        || matches!(
+            upper.as_str(),
+            "GOOGLE_API_KEY"
+                | "GOOGLE_APPLICATION_CREDENTIALS"
+                | "AWS_BEARER_TOKEN_BEDROCK"
+                | "MISTRAL_API_KEY"
+                | "GROQ_API_KEY"
+                | "DEEPSEEK_API_KEY"
+                | "XAI_API_KEY"
+                | "NOUS_API_KEY"
+        )
+}
+
 pub fn validate(text: &str) -> Result<Manifest, Vec<String>> {
     let manifest: Manifest = match toml::from_str(text) {
         Ok(value) => value,
@@ -288,6 +315,10 @@ pub fn validate(text: &str) -> Result<Manifest, Vec<String>> {
     for env in &manifest.uses.env {
         if !valid_env_name(env) || reserved_env(env) {
             problems.push(format!("uses.env entry `{env}` is invalid or reserved"));
+        } else if model_credential(env) {
+            problems.push(format!(
+                "uses.env entry `{env}` is a model provider credential, which Igris never passes to a kit; give the kit an Igris secret under another name"
+            ));
         }
     }
     if problems.is_empty() {
@@ -511,6 +542,28 @@ env = ["OCR_LANG"]
         assert_eq!(manifest.uses.kits, ["ocr"]);
         assert_eq!(manifest.uses.igris, ["context", "memory.search"]);
         assert_eq!(manifest.uses.env, ["OCR_LANG"]);
+    }
+
+    #[test]
+    fn a_kit_never_receives_a_model_provider_credential() {
+        for name in [
+            "ANTHROPIC_API_KEY",
+            "anthropic_auth_token",
+            "CLAUDE_CODE_OAUTH_TOKEN",
+            "OPENAI_API_KEY",
+            "GEMINI_API_KEY",
+            "GOOGLE_API_KEY",
+            "GOOGLE_APPLICATION_CREDENTIALS",
+            "OPENROUTER_API_KEY",
+            "AZURE_OPENAI_API_KEY",
+            "AWS_BEARER_TOKEN_BEDROCK",
+        ] {
+            let text = VALID_MISE.replace(r#"env = ["OCR_LANG"]"#, &format!(r#"env = ["{name}"]"#));
+            assert!(validate(&text).is_err(), "{name} was accepted");
+        }
+        // A forge login stays possible.
+        let text = VALID_MISE.replace(r#"env = ["OCR_LANG"]"#, r#"env = ["GH_TOKEN"]"#);
+        assert!(validate(&text).is_ok());
     }
 
     #[test]

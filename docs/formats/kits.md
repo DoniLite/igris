@@ -42,7 +42,7 @@ time_limit = 300                # seconds, 1 to 86400, default 300
 [uses]
 kits = ["ocr"]                  # kits it may call
 igris = ["context", "tasks"]    # Igris features it may call: context, memory.search, tasks, ideas
-env = ["OCR_LANG"]              # variables passed through; reserved names (PATH, HOME, IGRIS_*, LD_*, ...) are refused
+env = ["OCR_LANG"]              # variables passed through; reserved names (PATH, HOME, IGRIS_*, LD_*, ...) are refused; so are model provider credentials (ANTHROPIC_*, OPENAI_*, GEMINI_*, ...): use an Igris secret under another name
 ```
 
 Unknown fields are refused, and every problem of a manifest is reported at once. `igris space check` reports an invalid `kit.toml` as a problem of that file; `igris kit list` lists an invalid kit with its problems rather than hiding it.
