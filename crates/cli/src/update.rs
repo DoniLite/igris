@@ -24,7 +24,7 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
     // state lives with the executable, whatever registry is named.
     let places = super::locations(args)?;
     let install_file = update::install::path(&target);
-    let mut install = update::install::load(&install_file)?;
+    let install = update::install::load(&install_file)?;
     install.may_download()?;
 
     let release = update::fetch_release(&source)?;
@@ -64,11 +64,12 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
         println!("warning: the daemon did not start again: {error}");
     }
     let previous = replaced?;
-    install.version = Some(release.version.clone());
-    install.previous = Some(update::install::Previous {
-        path: previous.display().to_string(),
-        version: current.to_owned(),
-    });
+    let install = install.replaced(
+        &previous.display().to_string(),
+        &release.version,
+        install.channel,
+        None,
+    );
     // The executable is replaced: failing to record it does not undo that.
     remember(
         &target,
@@ -94,7 +95,7 @@ pub(super) fn rollback(args: &[String]) -> Result<(), String> {
     update::tidy(&target);
     let places = super::locations(args)?;
     let install_file = update::install::path(&target);
-    let mut install = update::install::load(&install_file)?;
+    let install = update::install::load(&install_file)?;
     let current = install
         .version
         .clone()
@@ -113,11 +114,7 @@ pub(super) fn rollback(args: &[String]) -> Result<(), String> {
         .previous
         .as_ref()
         .map(|previous| previous.version.clone());
-    install.previous = Some(update::install::Previous {
-        path: update::previous_path(&target).display().to_string(),
-        version: current.clone(),
-    });
-    install.version = back.clone();
+    let install = install.rolled_back(&update::previous_path(&target).display().to_string());
     remember(
         &target,
         &install_file,

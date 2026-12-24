@@ -33,6 +33,11 @@ impl Channel {
 pub struct Previous {
     pub path: String,
     pub version: String,
+    /// The channel and evolutions of that executable, restored with it.
+    #[serde(default)]
+    pub channel: Channel,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub patch_set: Option<String>,
 }
 
 /// What is installed here.
@@ -52,6 +57,45 @@ pub struct Install {
 }
 
 impl Install {
+    /// The state once another executable (`version`, on `channel`, with
+    /// `patch_set`) replaced this one, which is kept at `previous_path`.
+    pub fn replaced(
+        &self,
+        previous_path: &str,
+        version: &str,
+        channel: Channel,
+        patch_set: Option<&str>,
+    ) -> Install {
+        Install {
+            channel,
+            version: Some(version.to_owned()),
+            patch_set: patch_set.map(str::to_owned),
+            previous: Some(Previous {
+                path: previous_path.to_owned(),
+                version: self
+                    .version
+                    .clone()
+                    .unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_owned()),
+                channel: self.channel,
+                patch_set: self.patch_set.clone(),
+            }),
+        }
+    }
+
+    /// The state once a rollback put the kept executable back: its own
+    /// version, channel, and evolutions, with this one kept in turn.
+    pub fn rolled_back(&self, previous_path: &str) -> Install {
+        match &self.previous {
+            Some(previous) => self.replaced(
+                previous_path,
+                &previous.version,
+                previous.channel,
+                previous.patch_set.as_deref(),
+            ),
+            None => self.clone(),
+        }
+    }
+
     /// Whether `igris update` may download a release over this install:
     /// never over an evolved one, which a release would silently undo.
     pub fn may_download(&self) -> Result<(), String> {
@@ -232,6 +276,31 @@ mod tests {
     }
 
     #[test]
+    fn a_rollback_brings_back_the_whole_install_it_replaced() {
+        let stable = Install {
+            version: Some("0.1.0".to_owned()),
+            ..Install::default()
+        };
+        let a = stable.replaced("igris.previous", "0.1.0", Channel::Evolved, Some("aaa"));
+        let b = a.replaced("igris.previous", "0.1.0", Channel::Evolved, Some("bbb"));
+        let back = b.rolled_back("igris.previous");
+        assert_eq!(back.channel, Channel::Evolved);
+        assert_eq!(back.patch_set.as_deref(), Some("aaa"));
+        // Rolling back from the first activation is a stable install again,
+        // which updates may download over.
+        let back = a.rolled_back("igris.previous");
+        assert_eq!(back.channel, Channel::Stable);
+        assert_eq!(back.patch_set, None);
+        assert!(back.may_download().is_ok());
+        // And a second rollback undoes the first.
+        assert_eq!(
+            back.rolled_back("igris.previous").patch_set.as_deref(),
+            Some("aaa")
+        );
+        assert_eq!(back.rolled_back("igris.previous").channel, Channel::Evolved);
+    }
+
+    #[test]
     fn a_machine_without_install_state_follows_stable_releases() {
         let dir = scratch("default");
         let file = path(&dir.join("igris.exe"));
@@ -306,6 +375,8 @@ mod tests {
             previous: Some(Previous {
                 path: "C:/igris/igris.exe.previous".to_owned(),
                 version: "0.1.0".to_owned(),
+                channel: Channel::Stable,
+                patch_set: None,
             }),
         };
         save(&file, &install).expect("save");

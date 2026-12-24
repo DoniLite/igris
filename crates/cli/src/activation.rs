@@ -175,16 +175,28 @@ pub(super) fn apply(
     let paths = Paths::for_registry(&places.registry)?;
     let bytes = std::fs::read(&checked.binary)
         .map_err(|error| format!("cannot read {}: {error}", checked.binary.display()))?;
-    if evolution::file_digest(&checked.binary)? != checked.digest {
+    // The bytes staged are the bytes hashed: a file swapped between a
+    // read and a separate hash is never activated.
+    if evolution::bytes_digest(&bytes) != checked.digest {
         return Err("the checked build changed; check the candidate again".to_owned());
     }
     let install_file = install::path(target);
-    let mut state = install::load(&install_file)?;
+    let state = install::load(&install_file)?;
+    let next = state.replaced(
+        &::update::previous_path(target).display().to_string(),
+        &checked.version,
+        Channel::Evolved,
+        Some(&checked.patch_set),
+    );
     let before = doctor_problems(target, &places.registry)?;
     let daemon_was_running = matches!(lifecycle::status(&paths)?, Status::Running(_));
     if daemon_was_running {
         lifecycle::stop(&paths)?;
     }
+    // Recorded first: a run cut short leaves an install marked evolved,
+    // which `igris update` leaves alone, never an evolved executable it
+    // would download over.
+    install::save(&install_file, &next)?;
     let activated = ::update::activate(target, &bytes, || {
         let output = Command::new(target)
             .arg("--version")
@@ -216,6 +228,11 @@ pub(super) fn apply(
         })
     });
     if let Err(problem) = activated {
+        if let Err(error) = install::save(&install_file, &state) {
+            said.push(format!(
+                "warning: the install state still says evolved ({error}); `igris evolve channel stable` puts it right"
+            ));
+        }
         if daemon_was_running && !matches!(lifecycle::status(&paths)?, Status::Running(_)) {
             let _ = daemon::launch(target, &paths, &places);
         }
@@ -225,17 +242,10 @@ pub(super) fn apply(
         .version
         .clone()
         .unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_owned());
-    state.previous = Some(install::Previous {
-        path: ::update::previous_path(target).display().to_string(),
-        version: from.clone(),
-    });
-    state.version = Some(checked.version.clone());
-    state.patch_set = Some(checked.patch_set.clone());
-    state.channel = Channel::Evolved;
     said.extend(update::record(
         target,
         &install_file,
-        &state,
+        &next,
         "activate",
         &from,
         &format!("{} ({})", checked.version, checked.patch_set),

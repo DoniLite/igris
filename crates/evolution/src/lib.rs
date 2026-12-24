@@ -469,6 +469,16 @@ pub fn file_digest(path: &Path) -> Result<String, String> {
     Ok(format!("sha256:{hex}"))
 }
 
+/// SHA-256 of bytes already read, in the form `file_digest` gives.
+pub fn bytes_digest(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    let hex: String = Sha256::digest(bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    format!("sha256:{hex}")
+}
+
 fn checked_file(root: &Path) -> PathBuf {
     root.join("target").join("igris-checked.json")
 }
@@ -486,6 +496,9 @@ fn read_checked(root: &Path) -> Result<Option<Checked>, String> {
     };
     let checked: Checked = serde_json::from_str(&text)
         .map_err(|error| format!("{} is invalid: {error}", file.display()))?;
+    if checked.binary != binary_path(root) {
+        return Ok(None);
+    }
     match file_digest(&checked.binary) {
         Ok(digest) if digest == checked.digest => Ok(Some(checked)),
         _ => Ok(None),
@@ -928,9 +941,13 @@ mod tests {
         let root =
             std::env::temp_dir().join(format!("igris-evolution-checked-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
-        let binary = root.join("target").join("release").join("igris");
+        let binary = binary_path(&root);
         fs::create_dir_all(binary.parent().expect("dir")).expect("dir");
         fs::write(&binary, b"igris build").expect("binary");
+        assert_eq!(
+            bytes_digest(b"igris build"),
+            file_digest(&binary).expect("digest")
+        );
         let checked = Checked {
             binary: binary.clone(),
             version: "0.2.1".to_owned(),
@@ -945,6 +962,18 @@ mod tests {
             None,
             "a changed binary is not the checked one"
         );
+        // A marker naming a binary other than the candidate's own build is
+        // not trusted, even when its digest matches.
+        let elsewhere = root.join("elsewhere");
+        fs::write(&elsewhere, b"another build").expect("elsewhere");
+        let forged = Checked {
+            binary: elsewhere.clone(),
+            version: "0.2.1".to_owned(),
+            digest: file_digest(&elsewhere).expect("digest"),
+            patch_set: "abc1234".to_owned(),
+        };
+        record_checked(&root, &forged).expect("record");
+        assert_eq!(read_checked(&root).expect("read"), None);
         let _ = fs::remove_dir_all(root);
     }
 }
