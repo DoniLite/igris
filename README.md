@@ -38,6 +38,8 @@ Any other harness or script can run tasks too: declare it as an executor in the 
 
 ## Quick start
 
+You need Git and at least one supported harness, signed in. [Getting started](docs/getting-started.md#prerequisites) lists every prerequisite.
+
 On Windows, run this in PowerShell (not the Command Prompt):
 
 ```powershell

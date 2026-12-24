@@ -52,7 +52,27 @@ Source: docs/getting-started.md
 
 # Getting started
 
-This page takes you from nothing to a harness that knows your project, keeps a record another harness can resume, and runs a task in the background. You need one of the supported harnesses (Claude Code, Codex, OpenCode, Hermes Agent, or Antigravity CLI) and Git.
+This page takes you from nothing to a harness that knows your project, keeps a record another harness can resume, and runs a task in the background.
+
+## Prerequisites
+
+Required:
+
+- **A supported system**: Windows on x86_64, Linux on x86_64 or ARM64, or macOS on Apple silicon or Intel.
+- **A shell to run the installer**: PowerShell on Windows (Windows PowerShell 5.1 or PowerShell 7; not the Command Prompt), or a POSIX shell with `curl` or `wget` and `sha256sum` or `shasum` on Linux and macOS.
+- **Git**, on `PATH`. Your workspace is a Git repository, and tasks run in Git worktrees.
+- **At least one supported harness**, installed and signed in with your own account: Claude Code, Codex, OpenCode, Hermes Agent, or Antigravity CLI. Igris never signs in for you and never reads a harness's credentials.
+
+Recommended:
+
+- **The GitHub CLI (`gh`)**, signed in with `gh auth login`. The installer and `igris update` then also check each release's build provenance. `igris space start --create github` uses it to create your workspace repository.
+- **A Git remote for your workspace**, on any forge or server you can push to, so your other machines can join it. You can add it later.
+
+Only for some features:
+
+- **Kits** with the `mise` runtime need [mise](https://mise.jdx.dev) 2026.10.2 or newer on `PATH`; kits with the `docker` runtime need Docker or Podman. Kits with the `none` runtime use what the machine has.
+- **Several machines** need a network between them (a LAN, a VPN, or a tailnet) and an open port for the node that listens.
+- **Rust** is needed only to build Igris from source, or to let agents evolve Igris itself.
 
 ## 1. Install
 
@@ -286,6 +306,12 @@ Source: docs/guides/workspace.md
 
 The workspace is a Git repository you own. It holds your rules for agents, the contexts you group work in, your projects, documents, and kits. Every machine you use joins it.
 
+## Before you start
+
+- Git on `PATH`.
+- A Git remote you can push to (GitHub, GitLab, Gitea, a bare repository...), to reach your workspace from other machines. Igris uses the remote's own authentication and stores no credential.
+- To create the remote on GitHub from Igris (`--create github`): the GitHub CLI, signed in with `gh auth login`.
+
 Your workspace is where everything you shape with Igris lives: your rules for agents, the contexts you group your work in (a company, a client, personal projects), your projects, documents, and kits. It is a folder of plain files; every file Igris reads says what it is in its first lines, so you can arrange folders as you like.
 
 Start with the guided first run. In a terminal it asks for each step; every step is also an option, and any can be skipped:
@@ -353,6 +379,13 @@ Source: docs/guides/kits.md
 
 A kit is a script or a program with a manifest that says how to set it up and call it. Agents call kits through Igris. Each runs in its own environment, with only the variables it declares, a time limit, and bounded output.
 
+## Before you start
+
+- Igris installed and set up ([getting started](../getting-started.md#prerequisites)).
+- For a kit with the `mise` runtime: [mise](https://mise.jdx.dev) 2026.10.2 or newer on `PATH`. Igris uses its own mise folders, never your mise configuration.
+- For a kit with the `docker` runtime: Docker or Podman, with its service running.
+- For a kit with the `none` runtime: the programs its functions run, on `PATH` outside your projects.
+
 A kit is a script and everything it needs, described by its author in a `kit.toml`: shell, PowerShell, Python, Rust, TypeScript, or any program, with its runtime (`mise` tools, a pinned or built Docker image that runs with no network and a read-only view of your folder, or what the machine has), its functions and their parameters, and what it uses. Kits live in the workspace (`kits/<name>/`) and follow you to every machine; a project's own kits live in its `.igris/kits/` and are offered only inside that project.
 
 ```powershell
@@ -378,6 +411,10 @@ Source: docs/guides/secrets.md
 # Secrets
 
 You give each machine its secrets yourself. Igris keeps them in the system's credential store, never syncs them, and never sends them to a model. It passes a secret only to processes it launches for a project in the secret's scope.
+
+## Before you start
+
+- A system credential store: Windows Credential Manager, the macOS login Keychain, or the Secret Service on Linux (GNOME Keyring, KWallet). Without one, Igris keeps values in a file of its own state readable only by you, and says so.
 
 Give Igris the secrets your work needs, such as each organization's Coolify token, on each machine yourself. Igris keeps the value in the system's credential store (Windows Credential Manager, the macOS login Keychain, the Secret Service on Linux). On a machine without one, such as a server with no desktop session, it keeps the value in a file of its own state readable only by you, and says so. The workspace keeps only a description, next to the organization or context it concerns, so your other machines know which secrets exist:
 
@@ -409,6 +446,13 @@ Source: docs/guides/tasks-and-fleet.md
 # Tasks and fleet
 
 A task is a harness run without a person at the keyboard, started by the daemon in its own Git worktree. Tasks can run on this machine or on a peer, alone or as a group that shares a board of notes.
+
+## Before you start
+
+- The daemon running: `igris daemon start` (`igris setup --apply` also starts it at logon).
+- The harness you start, installed on the machine that runs the task and signed in there with your account. A task runs it with your own credentials.
+- Git, and the project registered on that machine (`igris project clone ID` on a machine that has the workspace but not the checkout).
+- For tasks on another machine: a paired peer that grants `tasks` ([machines and grants](machines-and-grants.md)).
 
 A task is a harness run without a person at the keyboard: Codex (`codex exec`), Claude Code (`claude -p`), Hermes Agent (`hermes chat`), OpenCode (`opencode run`), or Antigravity CLI (`agy`, alias of `--harness antigravity`), started by the daemon on this machine with your own credentials.
 
@@ -482,6 +526,13 @@ Source: docs/guides/machines-and-grants.md
 
 Igris nodes on a laptop, a second machine, or a server talk to each other directly. Each pair trusts only the other's pinned key. A node can do nothing on another until you grant it capabilities.
 
+## Before you start
+
+- Igris on each machine, with a node identity (`igris node init`).
+- A network between the machines: a LAN, a VPN, or a tailnet. Igris does not cross NAT on its own.
+- On the node that listens: a reachable address and an open TCP port (7843 by default).
+- A channel you trust to pass the pairing codes between machines.
+
 Igris nodes on several machines (a laptop, a cloud instance) talk to each other directly, over a network you provide (LAN, VPN, tailnet). Each node has an identity: an Ed25519 key and a self-signed certificate in `node/` next to the registry. The key is encrypted for your Windows user with DPAPI, and readable only by you (mode 0600) elsewhere. Peers connect with TLS 1.3 and mutual authentication, each pinning the other's certificate fingerprint; there is no certificate authority.
 
 ```powershell
@@ -543,6 +594,11 @@ Source: docs/guides/organizations.md
 # Organizations
 
 An organization runs an Igris node that shares parts of its workspace with its contributors. Contributors join with an invitation, and what they receive is labeled with where it came from.
+
+## Before you start
+
+- On the organization's node: Igris with a node identity and a listener reachable by contributors, and the organization's workspace attached.
+- On a contributor's machine: Igris with a node identity (`igris node init`, no listener needed) and a network path to the organization's node.
 
 An organization runs an Igris node that serves parts of its workspace to the people working on its projects. On the organization's node, with its workspace attached and a listener:
 
@@ -672,6 +728,11 @@ Source: docs/guides/updating-and-evolving.md
 # Updating and evolving Igris
 
 Igris installs and updates on its own, apart from your harnesses. `igris update` takes the latest stable release after checking it. You can also let agents change Igris itself: the change is checked, activated only when you confirm, and rolled back if anything fails.
+
+## Before you start
+
+- To update: Igris installed from a release. The GitHub CLI, signed in, adds the build provenance check.
+- To evolve Igris itself: Git and a current stable [Rust toolchain](https://rustup.rs), since Igris builds and tests each change before activating it.
 
 ## Install
 

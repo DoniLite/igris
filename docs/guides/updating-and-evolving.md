@@ -7,6 +7,11 @@ description: How Igris installs and updates itself, and how your agents can chan
 
 Igris installs and updates on its own, apart from your harnesses. `igris update` takes the latest stable release after checking it. You can also let agents change Igris itself: the change is checked, activated only when you confirm, and rolled back if anything fails.
 
+## Before you start
+
+- To update: Igris installed from a release. The GitHub CLI, signed in, adds the build provenance check.
+- To evolve Igris itself: Git and a current stable [Rust toolchain](https://rustup.rs), since Igris builds and tests each change before activating it.
+
 ## Install
 
 Igris installs per user, apart from your harnesses: upgrading Codex, OpenCode, or another harness never touches it, and harness configuration points at a stable path to the `igris` executable. Installing needs no Rust toolchain. The install scripts come with each GitHub release of `DoniLite/igris` (see [getting started](../getting-started.md)).

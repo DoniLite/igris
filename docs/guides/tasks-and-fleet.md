@@ -7,6 +7,13 @@ description: Start another harness on a task in its own worktree, here or on ano
 
 A task is a harness run without a person at the keyboard, started by the daemon in its own Git worktree. Tasks can run on this machine or on a peer, alone or as a group that shares a board of notes.
 
+## Before you start
+
+- The daemon running: `igris daemon start` (`igris setup --apply` also starts it at logon).
+- The harness you start, installed on the machine that runs the task and signed in there with your account. A task runs it with your own credentials.
+- Git, and the project registered on that machine (`igris project clone ID` on a machine that has the workspace but not the checkout).
+- For tasks on another machine: a paired peer that grants `tasks` ([machines and grants](machines-and-grants.md)).
+
 A task is a harness run without a person at the keyboard: Codex (`codex exec`), Claude Code (`claude -p`), Hermes Agent (`hermes chat`), OpenCode (`opencode run`), or Antigravity CLI (`agy`, alias of `--harness antigravity`), started by the daemon on this machine with your own credentials.
 
 ```powershell

@@ -7,6 +7,12 @@ description: Your rules, contexts, projects, documents, and kits, in a Git repos
 
 The workspace is a Git repository you own. It holds your rules for agents, the contexts you group work in, your projects, documents, and kits. Every machine you use joins it.
 
+## Before you start
+
+- Git on `PATH`.
+- A Git remote you can push to (GitHub, GitLab, Gitea, a bare repository...), to reach your workspace from other machines. Igris uses the remote's own authentication and stores no credential.
+- To create the remote on GitHub from Igris (`--create github`): the GitHub CLI, signed in with `gh auth login`.
+
 Your workspace is where everything you shape with Igris lives: your rules for agents, the contexts you group your work in (a company, a client, personal projects), your projects, documents, and kits. It is a folder of plain files; every file Igris reads says what it is in its first lines, so you can arrange folders as you like.
 
 Start with the guided first run. In a terminal it asks for each step; every step is also an option, and any can be skipped:

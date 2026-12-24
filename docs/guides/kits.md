@@ -7,6 +7,13 @@ description: Scripts and CLIs packaged with their runtime, which follow you to e
 
 A kit is a script or a program with a manifest that says how to set it up and call it. Agents call kits through Igris. Each runs in its own environment, with only the variables it declares, a time limit, and bounded output.
 
+## Before you start
+
+- Igris installed and set up ([getting started](../getting-started.md#prerequisites)).
+- For a kit with the `mise` runtime: [mise](https://mise.jdx.dev) 2026.10.2 or newer on `PATH`. Igris uses its own mise folders, never your mise configuration.
+- For a kit with the `docker` runtime: Docker or Podman, with its service running.
+- For a kit with the `none` runtime: the programs its functions run, on `PATH` outside your projects.
+
 A kit is a script and everything it needs, described by its author in a `kit.toml`: shell, PowerShell, Python, Rust, TypeScript, or any program, with its runtime (`mise` tools, a pinned or built Docker image that runs with no network and a read-only view of your folder, or what the machine has), its functions and their parameters, and what it uses. Kits live in the workspace (`kits/<name>/`) and follow you to every machine; a project's own kits live in its `.igris/kits/` and are offered only inside that project.
 
 ```powershell

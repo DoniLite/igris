@@ -7,6 +7,10 @@ description: Give Igris the tokens your work needs; they stay on the machine and
 
 You give each machine its secrets yourself. Igris keeps them in the system's credential store, never syncs them, and never sends them to a model. It passes a secret only to processes it launches for a project in the secret's scope.
 
+## Before you start
+
+- A system credential store: Windows Credential Manager, the macOS login Keychain, or the Secret Service on Linux (GNOME Keyring, KWallet). Without one, Igris keeps values in a file of its own state readable only by you, and says so.
+
 Give Igris the secrets your work needs, such as each organization's Coolify token, on each machine yourself. Igris keeps the value in the system's credential store (Windows Credential Manager, the macOS login Keychain, the Secret Service on Linux). On a machine without one, such as a server with no desktop session, it keeps the value in a file of its own state readable only by you, and says so. The workspace keeps only a description, next to the organization or context it concerns, so your other machines know which secrets exist:
 
 ```powershell

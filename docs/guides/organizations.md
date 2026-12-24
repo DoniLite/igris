@@ -7,6 +7,11 @@ description: Serve an organization's rules, documents, and kits to the people wo
 
 An organization runs an Igris node that shares parts of its workspace with its contributors. Contributors join with an invitation, and what they receive is labeled with where it came from.
 
+## Before you start
+
+- On the organization's node: Igris with a node identity and a listener reachable by contributors, and the organization's workspace attached.
+- On a contributor's machine: Igris with a node identity (`igris node init`, no listener needed) and a network path to the organization's node.
+
 An organization runs an Igris node that serves parts of its workspace to the people working on its projects. On the organization's node, with its workspace attached and a listener:
 
 ```powershell

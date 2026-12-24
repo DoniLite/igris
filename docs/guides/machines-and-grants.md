@@ -7,6 +7,13 @@ description: Pair Igris nodes on several machines over mutual TLS and decide, pe
 
 Igris nodes on a laptop, a second machine, or a server talk to each other directly. Each pair trusts only the other's pinned key. A node can do nothing on another until you grant it capabilities.
 
+## Before you start
+
+- Igris on each machine, with a node identity (`igris node init`).
+- A network between the machines: a LAN, a VPN, or a tailnet. Igris does not cross NAT on its own.
+- On the node that listens: a reachable address and an open TCP port (7843 by default).
+- A channel you trust to pass the pairing codes between machines.
+
 Igris nodes on several machines (a laptop, a cloud instance) talk to each other directly, over a network you provide (LAN, VPN, tailnet). Each node has an identity: an Ed25519 key and a self-signed certificate in `node/` next to the registry. The key is encrypted for your Windows user with DPAPI, and readable only by you (mode 0600) elsewhere. Peers connect with TLS 1.3 and mutual authentication, each pinning the other's certificate fingerprint; there is no certificate authority.
 
 ```powershell
