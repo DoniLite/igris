@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.1.1 (2026-12-24)
+
+### Changed
+
+- The documentation is reorganised into an overview, concepts, one guide per task, a security page, and reference pages under `docs/reference/`. The context package points agents to the integrations guide at its new path, `docs/guides/integrations.md`.
+- A release's notes are now its changelog section, and say that the Windows install command runs in PowerShell.
+
+### Fixed
+
+- `igris setup` no longer fails on an empty or blank harness configuration file, such as an empty `opencode.json` or Antigravity's `mcp_config.json`: it treats it as holding no settings yet.
+
 ## 0.1.0 (2026-12-24)
 
 First release. Igris observes coding harnesses, adds per-context restrictions through their own configuration without overriding their rules, and keeps living session records so any harness can resume another's work.
