@@ -1,6 +1,7 @@
 //! `igris project init|check|node`: a project's own `.igris/` files (spec
 //! 0008 §8), for its maintainers and for the person working on it.
 
+use igris::application::project_clone;
 use igris::application::project_files::{self, Consent, Init, Node};
 use igris::application::space;
 use std::io::IsTerminal;
@@ -11,6 +12,17 @@ use super::{option_value, parse_path};
 pub(crate) fn run(command: &str, args: &[String]) -> Result<(), String> {
     let registry_path = parse_path(args)?;
     match command {
+        "clone" => {
+            let id = positional(args).ok_or("project clone needs a project id")?;
+            // `--path` names the registry, as everywhere.
+            let target = option_value(args, "--dir")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| std::env::current_dir().unwrap_or_default().join(&id));
+            let target = std::path::absolute(&target).map_err(|error| error.to_string())?;
+            project_clone::clone_project(&registry_path, &id, &target)?;
+            println!("cloned project `{id}` to {}", target.display());
+            Ok(())
+        }
         "init" => init(args),
         "check" => {
             let dir = checkout(positional(args))?;
@@ -66,7 +78,7 @@ pub(crate) fn run(command: &str, args: &[String]) -> Result<(), String> {
             Ok(())
         }
         _ => Err(format!(
-            "unknown project command `{command}`; use init, check, or node"
+            "unknown project command `{command}`; use clone, init, check, or node"
         )),
     }
 }
@@ -207,9 +219,8 @@ fn positional(args: &[String]) -> Option<String> {
             continue;
         }
         match arg.as_str() {
-            "--id" | "--organization" | "--node" | "--address" | "--fingerprint" | "--path" => {
-                skip = true
-            }
+            "--id" | "--organization" | "--node" | "--address" | "--fingerprint" | "--path"
+            | "--dir" => skip = true,
             "--share" => {}
             _ => return Some(arg.clone()),
         }

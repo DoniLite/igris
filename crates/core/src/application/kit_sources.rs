@@ -249,7 +249,7 @@ fn copy_pinned(cache: &Path, clone: &Path, added: &Added) -> Result<(), String> 
 }
 
 /// Whether `url` carries a password (`scheme://user:password@host`).
-fn holds_password(url: &str) -> bool {
+pub(crate) fn holds_password(url: &str) -> bool {
     url.split_once("://")
         .map(|(_, rest)| rest.split('/').next().unwrap_or_default())
         .and_then(|authority| authority.rsplit_once('@'))
