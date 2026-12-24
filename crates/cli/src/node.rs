@@ -24,21 +24,12 @@ pub(crate) fn run(command: &str, args: &[String]) -> Result<(), String> {
     let identity_dir = Identity::dir(&registry_path)?;
     match command {
         "init" => {
-            let registry = registry::load(&registry_path)?;
-            let id = option_value(args, "--id")
-                .or_else(|| registry.node.as_ref().map(|node| node.id.clone()))
-                .unwrap_or_else(|| plain(&registry.machine.id));
-            if !is_plain_name(&id) {
-                return Err(format!("node id `{id}` must be a plain name; pass --id"));
-            }
-            let identity = if Identity::exists(&identity_dir) {
-                println!("identity already exists in {}", identity_dir.display());
-                Identity::load(&identity_dir)?
-            } else {
-                Identity::create(&identity_dir, &id)?
-            };
             let listen = option_value(args, "--listen");
-            node::set_node(&registry_path, &id, listen.as_deref())?;
+            let id = option_value(args, "--id");
+            if Identity::exists(&identity_dir) {
+                println!("identity already exists in {}", identity_dir.display());
+            }
+            let (id, identity) = initialize(&registry_path, id.as_deref(), listen.as_deref())?;
             println!("node {id}\nfingerprint {}", identity.fingerprint());
             if listen.is_none() {
                 println!("no peer listener; set one with `igris node init --listen HOST:PORT`");
@@ -247,6 +238,60 @@ pub(crate) fn run(command: &str, args: &[String]) -> Result<(), String> {
             "unknown node command `{command}`; use init, show, pair, peers, grant, revoke, pending, confirm, unpair, rotate, or audit"
         )),
     }
+}
+
+/// Creates the node identity if absent and records its peer listener. The
+/// headless setup supplies its loopback default; `node init` leaves it unset
+/// unless the owner supplied `--listen`.
+fn initialize(
+    registry_path: &std::path::Path,
+    id_override: Option<&str>,
+    listen: Option<&str>,
+) -> Result<(String, Identity), String> {
+    let identity_dir = Identity::dir(registry_path)?;
+    let registry = registry::load(registry_path)?;
+    let id = id_override
+        .map(str::to_owned)
+        .or_else(|| registry.node.as_ref().map(|node| node.id.clone()))
+        .unwrap_or_else(|| plain(&registry.machine.id));
+    if !is_plain_name(&id) {
+        return Err(format!("node id `{id}` must be a plain name; pass --id"));
+    }
+    let identity = if Identity::exists(&identity_dir) {
+        Identity::load(&identity_dir)?
+    } else {
+        Identity::create(&identity_dir, &id)?
+    };
+    node::set_node(registry_path, &id, listen)?;
+    Ok((id, identity))
+}
+
+pub(super) fn initialize_for_headless(
+    registry_path: &std::path::Path,
+    listen: &str,
+) -> Result<(String, Identity), String> {
+    initialize(registry_path, None, Some(listen))
+}
+
+/// The node id and code a new peer should use to pair with this machine.
+pub(super) fn pairing_details(registry_path: &std::path::Path) -> Result<(String, String), String> {
+    let registry = registry::load(registry_path)?;
+    let node = registry
+        .node
+        .as_ref()
+        .ok_or("no node yet; run `igris node init`")?;
+    let address = node
+        .listen
+        .as_deref()
+        .ok_or("this node has no listener; run `igris node init --listen HOST:PORT`")?;
+    if address.starts_with("0.0.0.0") || address.starts_with("[::]") {
+        return Err(format!("{address} is not an address peers can dial"));
+    }
+    let identity = Identity::load(&Identity::dir(registry_path)?)?;
+    Ok((
+        node.id.clone(),
+        encode(&node.id, address, &identity.fingerprint()),
+    ))
 }
 
 /// Without a code, prints this node's pairing code. With the other node's

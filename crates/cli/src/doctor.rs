@@ -209,3 +209,67 @@ fn setup_findings(args: &[String], state_dir: &Path) -> Result<Vec<doctor::Findi
     }
     Ok(findings)
 }
+
+/// The bounded headless diagnosis: executable presence only (never a
+/// harness configuration or credential), and missing workspace checkouts.
+pub(super) fn headless_report(registry_path: &Path) -> Result<(), String> {
+    let registry = registry::load(registry_path)?;
+    println!("\nHeadless doctor");
+    println!("Harness commands (presence only; login state is not inspected):");
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let extensions = std::env::var("PATHEXT").unwrap_or_else(|_| ".EXE;.CMD;.BAT".to_owned());
+    let mut missing = 0;
+    for known in &harnesses::ALL {
+        let available = known.executor.is_some_and(|executor| {
+            igris::adapters::program::find_in(&executor().program, &path, &extensions).is_some()
+        });
+        if available {
+            println!("  {}: command found", known.name);
+        } else {
+            println!("  {}: command missing", known.name);
+            missing += 1;
+        }
+    }
+    if missing == 0 {
+        println!("  all supported harness commands are present; no login was tested");
+    }
+
+    if let Some(workspace) = &registry.workspace {
+        let root = PathBuf::from(&workspace.path);
+        let is_workspace_dir = std::fs::symlink_metadata(&root)
+            .is_ok_and(|metadata| metadata.is_dir() && !metadata.file_type().is_symlink());
+        if !is_workspace_dir {
+            println!(
+                "Project checkouts: workspace is not available at {}",
+                root.display()
+            );
+        } else {
+            let checkouts: std::collections::BTreeSet<&str> = registry
+                .checkouts
+                .iter()
+                .map(|checkout| checkout.project.as_str())
+                .collect();
+            let projects = igris::application::space::entries(&root)?;
+            let absent: Vec<String> = projects
+                .into_iter()
+                .filter(|entry| entry.file_type == igris::domain::space::FileType::Project)
+                .filter_map(|entry| entry.id)
+                .filter(|id| !checkouts.contains(id.as_str()))
+                .collect();
+            if absent.is_empty() {
+                println!("Project checkouts: none missing");
+            } else {
+                println!("Missing project checkouts:");
+                for id in absent {
+                    println!(
+                        "  {id}: run `igris project clone {id} --path {}`",
+                        registry_path.display()
+                    );
+                }
+            }
+        }
+    } else {
+        println!("Project checkouts: no workspace is attached to this registry");
+    }
+    Ok(())
+}

@@ -19,6 +19,9 @@ pub(super) fn targets() -> Vec<&'static str> {
 }
 
 pub(super) fn run(args: &[String]) -> Result<(), String> {
+    if args.iter().any(|arg| arg == "--headless") {
+        return run_headless(args);
+    }
     let apply = args.iter().any(|arg| arg == "--apply");
     let remove = args.iter().any(|arg| arg == "--remove");
     let places = locations(args)?;
@@ -93,6 +96,211 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
     }
 }
 
+fn run_headless(args: &[String]) -> Result<(), String> {
+    if args.iter().any(|arg| arg == "--remove") {
+        return Err("--remove cannot be combined with --headless".to_owned());
+    }
+    if args.iter().any(|arg| arg == "--harness") {
+        return Err("--headless never configures harnesses; omit --harness".to_owned());
+    }
+    let listen = headless_listen(args, existing_listener(args).as_deref())?;
+    let apply = args.iter().any(|arg| arg == "--apply");
+    if !apply {
+        print!("{}", plan_headless(args, autostart::current_os())?);
+        let registry_path = super::parse_path(args)?;
+        if registry_path.is_file() {
+            super::doctor::headless_report(&registry_path)?;
+        } else {
+            println!("\nHeadless doctor will run after the registry is created by --apply.");
+        }
+        println!("\nPreview only. Run again with --apply to write these changes.");
+        return Ok(());
+    }
+
+    let places = locations(args)?;
+    let exe = match option_value(args, "--exe") {
+        Some(path) => path,
+        None => env::current_exe()
+            .map_err(|error| format!("cannot find the igris executable: {error}"))?
+            .display()
+            .to_string()
+            .replace('\\', "/"),
+    };
+    let home = option_value(args, "--home").map(PathBuf::from);
+    let daemon = daemon_setup(&exe, &places.registry, home.as_deref())?;
+    if !places.registry.exists() {
+        let mut init_args = args.to_vec();
+        if !init_args.iter().any(|arg| arg == "--apply") {
+            init_args.push("--apply".to_owned());
+        }
+        super::registry::init(&init_args)?;
+    }
+    super::node::initialize_for_headless(&places.registry, &listen)?;
+
+    println!("== daemon (headless service)");
+    let registrations = if home.is_some() {
+        Registrations::Shown
+    } else {
+        Registrations::Run
+    };
+    report(&daemon, &places.state, true, false, registrations)?;
+    if autostart::current_os() == "linux" {
+        println!(
+            "   to do by hand: loginctl enable-linger $USER (keeps the user service running after logout)"
+        );
+    }
+    let (node_id, code) = super::node::pairing_details(&places.registry)?;
+    println!("\nPairing code for {node_id} (give it to the other machine over a trusted channel):");
+    println!("  {code}");
+    println!(
+        "On the other machine, run `igris node pair <code>`; it prints its own code: run `igris node pair <that code>` here, then compare the verification codes on both machines. Pairing grants nothing until you run `igris node grant`."
+    );
+    if is_loopback(&listen) {
+        println!(
+            "The listener {listen} is reachable from this machine only: reach it through a tunnel (for example `ssh -L 7843:{listen} server`) and pair with `--address 127.0.0.1:7843` on the other machine, or run `igris setup --headless --listen HOST:PORT --apply` with an address it can reach (a VPN or private network)."
+        );
+    }
+    super::doctor::headless_report(&places.registry)?;
+    Ok(())
+}
+
+/// A dry-run description of the headless setup, built without creating any
+/// directories, registry files, identities, or service entries.
+fn plan_headless(args: &[String], os: &str) -> Result<String, String> {
+    let listen = headless_listen(args, existing_listener(args).as_deref())?;
+    plan_headless_with_listen(args, &listen, os)
+}
+
+/// The peer listener the node of the registry in `args` already has.
+fn existing_listener(args: &[String]) -> Option<String> {
+    let path = super::parse_path(args).ok()?;
+    igris::application::registry::load_if_exists(&path)
+        .ok()
+        .flatten()?
+        .node?
+        .listen
+}
+
+fn plan_headless_with_listen(args: &[String], listen: &str, os: &str) -> Result<String, String> {
+    let places = locations(args)?;
+    let home = option_value(args, "--home").map(PathBuf::from);
+    let home_path = match &home {
+        Some(home) => home.clone(),
+        None => env::var_os("USERPROFILE")
+            .or_else(|| env::var_os("HOME"))
+            .map(PathBuf::from)
+            .ok_or("cannot find the home directory; pass --home DIR")?,
+    };
+    let exe = match option_value(args, "--exe") {
+        Some(path) => path,
+        None => env::current_exe()
+            .map_err(|error| format!("cannot find the igris executable: {error}"))?
+            .display()
+            .to_string(),
+    };
+    let daemon = daemon_setup_for_os(os, &exe, &places.registry, Some(&home_path))?;
+    let identity_dir = ::daemon::peer::Identity::dir(&places.registry)?;
+    let mut plan = String::from("Headless node setup plan\n");
+    if places.registry.is_file() {
+        plan.push_str(&format!("  registry: keep {}\n", places.registry.display()));
+    } else {
+        plan.push_str(&format!(
+            "  registry: create {} (igris registry init)\n",
+            places.registry.display()
+        ));
+    }
+    if ::daemon::peer::Identity::exists(&identity_dir) {
+        plan.push_str(&format!(
+            "  node identity: keep {}\n",
+            identity_dir.display()
+        ));
+    } else {
+        plan.push_str(&format!(
+            "  node identity: create {} (igris node init)\n",
+            identity_dir.display()
+        ));
+    }
+    plan.push_str(&format!("  peer listener: {listen}\n"));
+    plan.push_str("  daemon API: loopback only\n");
+    plan.push_str("  daemon service:\n");
+    for file in &daemon.files {
+        plan.push_str(&format!("    write {}\n", file.path.display()));
+    }
+    for registration in &daemon.registrations {
+        if home.is_some() {
+            plan.push_str(&format!(
+                "    show {} registration only with --home (not applied): {} {}\n",
+                registration.name,
+                registration.program,
+                registration.add.join(" ")
+            ));
+        } else {
+            plan.push_str(&format!(
+                "    register {} with {} {}\n",
+                registration.name,
+                registration.program,
+                registration.add.join(" ")
+            ));
+        }
+    }
+    plan.push_str(
+        "  pairing: print a fresh pairing code after the identity and listener are ready\n",
+    );
+    plan.push_str("  harnesses: none configured; no harness login is attempted\n");
+    if os == "linux" {
+        plan.push_str(
+            "  manual: loginctl enable-linger $USER keeps a user service running after logout\n",
+        );
+    }
+    plan.push_str("  after apply: run doctor checks for available harness commands and missing project checkouts\n");
+    Ok(plan)
+}
+
+/// The peer listener a headless setup records: `--listen`, else the one
+/// the node already has, else loopback, reached through a tunnel.
+fn headless_listen(args: &[String], existing: Option<&str>) -> Result<String, String> {
+    let listen = match option_value(args, "--listen") {
+        Some(listen) => listen,
+        None if args.iter().any(|arg| arg == "--listen") => {
+            return Err("--listen needs HOST:PORT".to_owned());
+        }
+        None => existing.unwrap_or(DEFAULT_LISTEN).to_owned(),
+    };
+    validate_peer_listener(&listen)?;
+    Ok(listen)
+}
+
+const DEFAULT_LISTEN: &str = "127.0.0.1:7843";
+
+/// Whether only this machine can dial `listen`.
+fn is_loopback(listen: &str) -> bool {
+    let host = listen
+        .rsplit_once(':')
+        .map_or(listen, |(host, _)| host)
+        .trim_matches(['[', ']']);
+    host == "localhost"
+        || host
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback())
+}
+
+fn validate_peer_listener(listen: &str) -> Result<(), String> {
+    let Some((host, port)) = listen.rsplit_once(':') else {
+        return Err("--listen must be HOST:PORT".to_owned());
+    };
+    let host = host.trim_matches(['[', ']']);
+    if port.parse::<u16>().ok().filter(|port| *port != 0).is_none() {
+        return Err("--listen must use a port from 1 to 65535".to_owned());
+    }
+    if host.is_empty() || host.contains(char::is_whitespace) {
+        return Err("--listen must name a host and port".to_owned());
+    }
+    if matches!(host, "0.0.0.0" | "::") {
+        return Err("--listen must be a peer-reachable host, not a wildcard address".to_owned());
+    }
+    Ok(())
+}
+
 fn chosen_harnesses(args: &[String]) -> Result<Vec<String>, String> {
     let mut chosen = Vec::new();
     for pair in args.windows(2) {
@@ -119,6 +327,15 @@ pub(super) fn daemon_setup(
     registry_path: &Path,
     home: Option<&Path>,
 ) -> Result<Setup, String> {
+    daemon_setup_for_os(autostart::current_os(), exe, registry_path, home)
+}
+
+fn daemon_setup_for_os(
+    os: &str,
+    exe: &str,
+    registry_path: &Path,
+    home: Option<&Path>,
+) -> Result<Setup, String> {
     let home = match home {
         Some(home) => home.to_path_buf(),
         None => env::var_os("USERPROFILE")
@@ -129,12 +346,7 @@ pub(super) fn daemon_setup(
     let registry = std::path::absolute(registry_path)
         .map_err(|error| format!("cannot resolve {}: {error}", registry_path.display()))?;
     let registry = registry.display().to_string().replace('\\', "/");
-    Ok(autostart::setup(
-        autostart::current_os(),
-        exe,
-        &registry,
-        &home,
-    ))
+    Ok(autostart::setup(os, exe, &registry, &home))
 }
 
 /// Whether registrations call the harness's CLI. With `--home` they are
@@ -379,5 +591,94 @@ mod tests {
         assert!(chosen_harnesses(&args).is_err());
         let alias = ["--harness".to_owned(), "agy".to_owned()];
         assert_eq!(chosen_harnesses(&alias), Ok(vec!["antigravity".to_owned()]));
+    }
+
+    struct HeadlessFixture(PathBuf);
+
+    impl HeadlessFixture {
+        fn new(name: &str) -> Self {
+            let dir = std::env::temp_dir()
+                .join(format!("igris-headless-plan-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).expect("fixture");
+            Self(dir)
+        }
+
+        fn args(&self, extra: &[&str]) -> Vec<String> {
+            let mut args = vec![
+                "--home".to_owned(),
+                self.0.join("home").display().to_string(),
+                "--path".to_owned(),
+                self.0.join("config/registry.toml").display().to_string(),
+            ];
+            args.extend(extra.iter().map(|arg| (*arg).to_owned()));
+            args
+        }
+    }
+
+    impl Drop for HeadlessFixture {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn headless_dry_run_plans_registry_node_service_and_pairing_without_harnesses() {
+        let fixture = HeadlessFixture::new("default");
+        let plan = plan_headless(&fixture.args(&[]), "linux").expect("plan");
+        for required in [
+            "registry",
+            "node identity",
+            "127.0.0.1:7843",
+            "igris.service",
+            "pairing code",
+            "loginctl enable-linger $USER",
+        ] {
+            assert!(plan.contains(required), "missing {required}: {plan}");
+        }
+        for harness in ["claude-code", "codex", "opencode", "hermes", "antigravity"] {
+            assert!(
+                !plan.contains(harness),
+                "unexpected harness {harness}: {plan}"
+            );
+        }
+        assert!(!fixture.0.join("config/registry.toml").exists());
+        assert!(!fixture.0.join("home").exists());
+    }
+
+    #[test]
+    fn headless_setup_keeps_a_listener_the_node_already_has() {
+        let args = |line: &str| line.split(' ').map(str::to_owned).collect::<Vec<_>>();
+        assert_eq!(
+            headless_listen(&args("--apply"), Some("100.64.0.5:7843")),
+            Ok("100.64.0.5:7843".to_owned())
+        );
+        assert_eq!(
+            headless_listen(&args("--listen 10.0.0.2:9000"), Some("100.64.0.5:7843")),
+            Ok("10.0.0.2:9000".to_owned())
+        );
+        assert_eq!(
+            headless_listen(&args("--apply"), None),
+            Ok("127.0.0.1:7843".to_owned())
+        );
+        assert!(headless_listen(&args("--listen"), None).is_err());
+        assert!(headless_listen(&args("--listen 0.0.0.0:7843"), None).is_err());
+        assert!(
+            is_loopback("127.0.0.1:7843")
+                && is_loopback("[::1]:7843")
+                && is_loopback("localhost:1")
+        );
+        assert!(!is_loopback("100.64.0.5:7843"));
+    }
+
+    #[test]
+    fn headless_dry_run_honors_an_explicit_peer_listener() {
+        let fixture = HeadlessFixture::new("listen");
+        let plan =
+            plan_headless(&fixture.args(&["--listen", "10.20.30.40:9000"]), "macos").expect("plan");
+        assert!(plan.contains("10.20.30.40:9000"), "{plan}");
+        assert!(!plan.contains("127.0.0.1:7843"), "{plan}");
+        assert!(plan.contains("dev.igris.daemon.plist"), "{plan}");
+        assert!(!plan.contains("loginctl enable-linger"), "{plan}");
     }
 }
