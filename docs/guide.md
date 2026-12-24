@@ -99,7 +99,7 @@ The workspace is a Git repository; Igris uses the remote's own authentication an
 
 ## Kits
 
-A kit is a script and everything it needs, described by its author in a `kit.toml`: shell, PowerShell, Python, Rust, TypeScript, or any program, with its runtime (`mise` tools, a pinned Docker image, or what the machine has), its functions and their parameters, and what it uses. Kits live in the workspace (`kits/<name>/`) and follow you to every machine; a project's own kits live in its `.igris/kits/` and are offered only inside that project.
+A kit is a script and everything it needs, described by its author in a `kit.toml`: shell, PowerShell, Python, Rust, TypeScript, or any program, with its runtime (`mise` tools, a pinned or built Docker image that runs with no network and a read-only view of your folder, or what the machine has), its functions and their parameters, and what it uses. Kits live in the workspace (`kits/<name>/`) and follow you to every machine; a project's own kits live in its `.igris/kits/` and are offered only inside that project.
 
 ```powershell
 igris kit new pdf-extract            # a starter kit with a Python script, using mise

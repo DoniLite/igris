@@ -30,6 +30,37 @@ pub struct Manifest {
     pub functions: Vec<Function>,
     #[serde(default)]
     pub uses: Uses,
+    /// How a `docker` kit's container reaches the machine.
+    #[serde(default, skip_serializing_if = "DockerOptions::is_default")]
+    pub docker: DockerOptions,
+}
+
+/// What a `docker` kit's container may reach: the caller's working folder
+/// (read-only unless it says otherwise) and the network (off unless it
+/// says otherwise).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DockerOptions {
+    #[serde(default)]
+    pub workspace: WorkspaceMount,
+    #[serde(default)]
+    pub network: bool,
+}
+
+impl DockerOptions {
+    fn is_default(&self) -> bool {
+        *self == DockerOptions::default()
+    }
+}
+
+/// How the caller's working folder is mounted in a `docker` kit.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum WorkspaceMount {
+    #[default]
+    Read,
+    Write,
+    None,
 }
 
 /// Which runtime executes a kit's functions.
@@ -206,6 +237,16 @@ pub fn validate(text: &str) -> Result<Manifest, Vec<String>> {
                 );
             }
         }
+    }
+    if manifest.runtime.kind == RuntimeKind::Docker {
+        if !manifest.uses.kits.is_empty() || !manifest.uses.igris.is_empty() {
+            problems.push(
+                "a docker kit cannot call other kits or Igris: its container does not reach the machine's Igris"
+                    .to_owned(),
+            );
+        }
+    } else if !manifest.docker.is_default() {
+        problems.push("[docker] is valid only for runtime docker".to_owned());
     }
     if manifest.runtime.setup.iter().any(Vec::is_empty) {
         problems.push("each setup entry must be a non-empty argv list".to_owned());
@@ -531,6 +572,41 @@ run = ["app"]
 "#;
         let m = validate(with_build).expect("valid docker build kit");
         assert_eq!(m.runtime.build.as_deref(), Some("docker/Dockerfile"));
+    }
+
+    #[test]
+    fn a_docker_kit_has_no_network_and_reads_the_working_folder_unless_it_says_so() {
+        let kit = |extra: &str| {
+            format!(
+                "type = \"kit\"\nschema = 1\nname = \"d\"\nversion = \"1.0.0\"\n[runtime]\nkind = \"docker\"\nbuild = \"Dockerfile\"\n{extra}\n[[functions]]\nname = \"run\"\nrun = [\"app\"]\n"
+            )
+        };
+        let plain = validate(&kit("")).expect("defaults");
+        assert_eq!(plain.docker, DockerOptions::default());
+        assert_eq!(plain.docker.workspace, WorkspaceMount::Read);
+        assert!(!plain.docker.network);
+        let open =
+            validate(&kit("[docker]\nworkspace = \"write\"\nnetwork = true\n")).expect("open");
+        assert_eq!(open.docker.workspace, WorkspaceMount::Write);
+        assert!(open.docker.network);
+        let hidden = validate(&kit("[docker]\nworkspace = \"none\"\n")).expect("hidden");
+        assert_eq!(hidden.docker.workspace, WorkspaceMount::None);
+        assert!(validate(&kit("[docker]\nworkspace = \"all\"\n")).is_err());
+        let mise = VALID_MISE.replace("[uses]", "[docker]\nnetwork = true\n\n[uses]");
+        let problems = validate(&mise).expect_err("docker options on mise");
+        assert!(
+            problems.iter().any(|problem| problem.contains("[docker]")),
+            "{problems:?}"
+        );
+        // A container cannot reach the Igris program of the machine.
+        let calling = format!("{}[uses]\nigris = [\"tasks\"]\n", kit(""));
+        let problems = validate(&calling).expect_err("docker kit calling Igris");
+        assert!(
+            problems
+                .iter()
+                .any(|problem| problem.contains("docker kit")),
+            "{problems:?}"
+        );
     }
 
     #[test]

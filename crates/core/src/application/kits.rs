@@ -276,7 +276,13 @@ pub fn new(
         .and_then(|mut f| f.write_all(source.as_bytes()))
         .map_err(|e| e.to_string())?;
     if runtime_kind == RuntimeKind::Docker {
-        fs::write(dir.join("Dockerfile"), "FROM python:3.12-slim\nWORKDIR /kit\nCOPY main.py .\nENTRYPOINT [\"python3\", \"main.py\"]\n").map_err(|e| e.to_string())?;
+        // The kit's files are mounted read-only at /kit when a function
+        // runs, so the image holds only the tools; pin the base by digest.
+        fs::write(
+            dir.join("Dockerfile"),
+            "# Tools only: the kit is mounted read-only at /kit. Pin the base by digest.\nFROM python:3.12-slim\n",
+        )
+        .map_err(|e| e.to_string())?;
     }
     Ok(dir)
 }

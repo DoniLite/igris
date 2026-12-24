@@ -40,6 +40,21 @@ const KEPT: &[&str] = &[
     "TERM",
 ];
 
+/// Variables the container engine's own program keeps, to find its
+/// service; they never enter the container.
+const ENGINE_KEPT: &[&str] = &[
+    "DOCKER_HOST",
+    "DOCKER_CONTEXT",
+    "DOCKER_CONFIG",
+    "DOCKER_CERT_PATH",
+    "DOCKER_TLS_VERIFY",
+    "CONTAINER_HOST",
+    "CONTAINER_CONNECTION",
+    "XDG_RUNTIME_DIR",
+    "XDG_CONFIG_HOME",
+    "XDG_DATA_HOME",
+];
+
 /// One call of a kit's function.
 pub struct Call<'a> {
     pub name: &'a str,
@@ -88,6 +103,7 @@ pub fn environment(cache: &Path, name: &str, digest: &str) -> PathBuf {
 pub fn clean_version(cache: &Path, name: &str, digest: &str) -> Result<(), String> {
     let env = environment(cache, name, digest);
     if env.exists() {
+        forget_images(&env);
         fs::remove_dir_all(&env)
             .map_err(|error| format!("cannot remove {}: {error}", env.display()))?;
     }
@@ -271,6 +287,9 @@ pub fn call(call: &Call<'_>) -> Result<Answer, String> {
     kit::check_arguments(function.parameters.as_ref(), call.arguments)?;
     let env = environment(call.cache, call.name, call.digest);
     let copy = prepare(call, &env)?;
+    if call.manifest.runtime.kind == RuntimeKind::Docker {
+        return call_container(call, function, &env, &copy);
+    }
     let (argv, stdin) = kit::command(function, &copy.display().to_string(), call.arguments);
     let mut command = launcher(call, &env, &argv)?;
     command
@@ -291,6 +310,218 @@ pub fn call(call: &Call<'_>) -> Result<Answer, String> {
     )
 }
 
+/// Runs a `docker` kit's function in a container of its image: the kit
+/// read-only at `/kit`, the caller's folder at `/work` as the manifest
+/// says (read-only by default), no network unless declared, and only the
+/// declared variables. A container that outlives its time limit is removed.
+fn call_container(
+    call: &Call<'_>,
+    function: &kit::Function,
+    env: &Path,
+    copy: &Path,
+) -> Result<Answer, String> {
+    let engine = engine(call.untrusted)?;
+    let image = fs::read_to_string(env.join("image"))
+        .map_err(|error| format!("the kit's image is not prepared: {error}"))?;
+    let (argv, stdin) = kit::command(function, "/kit", call.arguments);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| elapsed.subsec_nanos())
+        .unwrap_or_default();
+    let container = format!(
+        "igris-kit-{}-{}-{nanos}",
+        call.name.to_lowercase(),
+        std::process::id()
+    );
+    let args = container_args(call, copy, image.trim(), &container, &argv, stdin.is_some())?;
+    let mut command = engine_command(call, &engine);
+    command
+        .args(&args)
+        .current_dir(call.cwd)
+        .stdin(if stdin.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let answer = run(
+        command,
+        stdin,
+        Duration::from_secs(function.time_limit),
+        &env.join("calls.log"),
+    )?;
+    if answer.timed_out {
+        let _ = engine_command(call, &engine)
+            .args(["rm", "-f", &container])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+    Ok(answer)
+}
+
+/// The engine's arguments running `argv` in `image` as `container`.
+fn container_args(
+    call: &Call<'_>,
+    copy: &Path,
+    image: &str,
+    container: &str,
+    argv: &[String],
+    stdin: bool,
+) -> Result<Vec<String>, String> {
+    let source = |path: &Path| {
+        let text = path.display().to_string();
+        if text.contains(',') {
+            Err(format!(
+                "a docker kit cannot mount {text}: its path holds a comma"
+            ))
+        } else {
+            Ok(text)
+        }
+    };
+    let options = call.manifest.docker;
+    let mut args: Vec<String> = ["run", "--rm", "--pull", "never", "--name", container]
+        .iter()
+        .map(|arg| (*arg).to_owned())
+        .collect();
+    if stdin {
+        args.push("-i".to_owned());
+    }
+    if !options.network {
+        args.extend(["--network".to_owned(), "none".to_owned()]);
+    }
+    args.extend(
+        ["--cap-drop", "ALL", "--security-opt", "no-new-privileges"]
+            .iter()
+            .map(|arg| (*arg).to_owned()),
+    );
+    args.push("--mount".to_owned());
+    args.push(format!(
+        "type=bind,source={},target=/kit,readonly",
+        source(copy)?
+    ));
+    let workdir = match options.workspace {
+        kit::WorkspaceMount::None => "/kit",
+        mount => {
+            let readonly = if mount == kit::WorkspaceMount::Read {
+                ",readonly"
+            } else {
+                ""
+            };
+            args.push("--mount".to_owned());
+            args.push(format!(
+                "type=bind,source={},target=/work{readonly}",
+                source(call.cwd)?
+            ));
+            "/work"
+        }
+    };
+    args.extend(["-w".to_owned(), workdir.to_owned()]);
+    for name in ["IGRIS_KIT", "IGRIS_CALL"]
+        .into_iter()
+        .chain(call.manifest.uses.env.iter().map(String::as_str))
+    {
+        args.extend(["-e".to_owned(), name.to_owned()]);
+    }
+    args.push(image.to_owned());
+    args.extend(argv.iter().cloned());
+    Ok(args)
+}
+
+/// The container engine: `docker`, else `podman`, found outside the
+/// workspace and the checkouts.
+fn engine(untrusted: &[PathBuf]) -> Result<PathBuf, String> {
+    program::find_trusted("docker", untrusted)
+        .or_else(|| program::find_trusted("podman", untrusted))
+        .ok_or_else(|| "this kit uses docker, and neither docker nor podman is on PATH".to_owned())
+}
+
+/// The engine's program with the kit's cleared environment and the
+/// variables the engine needs to reach its service.
+fn engine_command(call: &Call<'_>, engine: &Path) -> Command {
+    let mut command = base(call);
+    for name in ENGINE_KEPT {
+        if let Some(value) = std::env::var_os(name) {
+            command.env(name, value);
+        }
+    }
+    command.program_from(engine);
+    command
+}
+
+/// Gets a `docker` kit's image ready: pulls the pinned image, or builds
+/// the kit's Dockerfile under a tag of this version; records it in `image`.
+fn prepare_image(call: &Call<'_>, env: &Path, copy: &Path) -> Result<(), String> {
+    let engine = engine(call.untrusted)?;
+    let mut command = engine_command(call, &engine);
+    let image = if let Some(image) = &call.manifest.runtime.image {
+        command.args(["pull", image.as_str()]);
+        setup_step(command, env, &format!("pull {image}"))?;
+        image.clone()
+    } else {
+        let build = call
+            .manifest
+            .runtime
+            .build
+            .as_deref()
+            .ok_or("a docker kit needs an image or a build file")?;
+        let hex = call.digest.trim_start_matches("sha256:");
+        let tag = format!(
+            "{BUILT_PREFIX}{}:{}",
+            call.name.to_lowercase(),
+            &hex[..hex.len().min(16)]
+        );
+        command
+            .args(["build", "-t", &tag, "-f"])
+            .arg(copy.join(build))
+            .arg(copy)
+            .current_dir(copy);
+        setup_step(command, env, &format!("build {build}"))?;
+        tag
+    };
+    fs::write(env.join("image"), image).map_err(|error| error.to_string())
+}
+
+/// Tags of images Igris built from kits, removed with their environment.
+const BUILT_PREFIX: &str = "igris-kit-";
+
+/// Removes the images Igris built for the environments under `dir`, when
+/// the engine is here; pulled images stay, since others may use them.
+fn forget_images(dir: &Path) {
+    let mut built = Vec::new();
+    let mut folders = vec![dir.to_path_buf()];
+    while let Some(folder) = folders.pop() {
+        let Ok(entries) = fs::read_dir(&folder) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if entry.file_type().is_ok_and(|kind| kind.is_dir()) && entry.file_name() != "kit" {
+                folders.push(path);
+            } else if entry.file_name() == "image"
+                && let Ok(image) = fs::read_to_string(&path)
+                && image.starts_with(BUILT_PREFIX)
+            {
+                built.push(image.trim().to_owned());
+            }
+        }
+    }
+    if built.is_empty() {
+        return;
+    }
+    if let Ok(engine) = engine(&[]) {
+        let _ = Command::new(engine)
+            .arg("rmi")
+            .args(&built)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+}
+
 /// Removes the environments of `name`, or of every kit; what was removed.
 pub fn clean(cache: &Path, name: Option<&str>) -> Result<Vec<String>, String> {
     let mut removed = Vec::new();
@@ -305,6 +536,7 @@ pub fn clean(cache: &Path, name: Option<&str>) -> Result<Vec<String>, String> {
         let path = entry.path();
         // A link is removed, never followed.
         let result = if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+            forget_images(&path);
             fs::remove_dir_all(&path)
         } else {
             fs::remove_file(&path)
@@ -324,6 +556,7 @@ fn prepare(call: &Call<'_>, env: &Path) -> Result<PathBuf, String> {
     }
     // A failed earlier setup starts over.
     if env.exists() {
+        forget_images(env);
         fs::remove_dir_all(env)
             .map_err(|error| format!("cannot reset {}: {error}", env.display()))?;
     }
@@ -346,7 +579,7 @@ fn prepare(call: &Call<'_>, env: &Path) -> Result<PathBuf, String> {
             setup_step(command, env, &argv.join(" "))?;
         }
     } else if call.manifest.runtime.kind == RuntimeKind::Docker {
-        return Err("the docker runtime comes with spec 0009 K5".to_owned());
+        prepare_image(call, env, &copy)?;
     }
     fs::write(&ready, call.digest).map_err(|error| error.to_string())?;
     Ok(copy)
@@ -663,6 +896,213 @@ mod tests {
             organization: Some("Gurren"),
             registry: None,
         })
+    }
+
+    /// A `docker` kit running busybox, pinned.
+    const BUSYBOX: &str = "docker.io/library/busybox@sha256:60b3536cdae28c42a469bc8291dbedbf721fee7507b4ddb0f6e1b8a79e88e339";
+
+    fn docker_kit(dir: &Path, script: &str, time_limit: u64, options: &str) -> Manifest {
+        fs::create_dir_all(dir).expect("kit");
+        fs::write(dir.join("main.sh"), script).expect("script");
+        let manifest = format!(
+            "type = \"kit\"\nschema = 1\nname = \"k\"\nversion = \"0.1.0\"\n[runtime]\nkind = \"docker\"\nimage = \"{BUSYBOX}\"\n[[functions]]\nname = \"f\"\nrun = [\"sh\", \"{{kit}}/main.sh\"]\ntime_limit = {time_limit}\n[uses]\nenv = [\"KIT_TEST_DECLARED\"]\n{options}"
+        );
+        fs::write(dir.join("kit.toml"), &manifest).expect("manifest");
+        kit::validate(&manifest).expect("valid")
+    }
+
+    static NO_ARGUMENTS: std::sync::LazyLock<serde_json::Value> =
+        std::sync::LazyLock::new(|| serde_json::json!({}));
+
+    fn docker_call<'a>(scratch: &'a Scratch, manifest: &'a Manifest, digest: &'a str) -> Call<'a> {
+        Call {
+            name: "k",
+            kit_dir: &scratch.0,
+            manifest,
+            digest,
+            function: "f",
+            arguments: &NO_ARGUMENTS,
+            cwd: &scratch.0,
+            cache: &scratch.0,
+            igris_exe: "igris",
+            chain: "",
+            untrusted: &[],
+            organization: Some("Gurren"),
+            registry: None,
+        }
+    }
+
+    #[test]
+    fn a_docker_kit_runs_without_network_and_reads_the_working_folder_only() {
+        let scratch = scratch("docker-args");
+        let manifest = docker_kit(&scratch.0.join("kit"), "", 30, "");
+        let call = docker_call(&scratch, &manifest, "sha256:00");
+        let copy = scratch.0.join("env/kit");
+        let argv = vec!["sh".to_owned(), "/kit/main.sh".to_owned()];
+        let args =
+            container_args(&call, &copy, BUSYBOX, "igris-kit-k-1", &argv, true).expect("args");
+        let pair = |flag: &str, value: &str| {
+            args.windows(2)
+                .any(|window| window[0] == flag && window[1] == value)
+        };
+        assert!(pair("--network", "none"), "{args:?}");
+        assert!(pair("--pull", "never"), "{args:?}");
+        assert!(pair("--cap-drop", "ALL"), "{args:?}");
+        assert!(pair("--name", "igris-kit-k-1"), "{args:?}");
+        assert!(
+            pair(
+                "--mount",
+                &format!("type=bind,source={},target=/kit,readonly", copy.display())
+            ),
+            "{args:?}"
+        );
+        assert!(
+            pair(
+                "--mount",
+                &format!(
+                    "type=bind,source={},target=/work,readonly",
+                    scratch.0.display()
+                )
+            ),
+            "{args:?}"
+        );
+        assert!(pair("-w", "/work"), "{args:?}");
+        assert!(pair("-e", "KIT_TEST_DECLARED"), "{args:?}");
+        assert!(pair("-e", "IGRIS_KIT"), "{args:?}");
+        assert!(
+            !args.iter().any(|arg| arg == "IGRIS_EXE" || arg == "PATH"),
+            "only declared variables enter the container: {args:?}"
+        );
+        assert!(args.contains(&"-i".to_owned()));
+        assert_eq!(&args[args.len() - 3..], [BUSYBOX, "sh", "/kit/main.sh"]);
+
+        let open = docker_kit(
+            &scratch.0.join("open"),
+            "",
+            30,
+            "[docker]\nworkspace = \"write\"\nnetwork = true\n",
+        );
+        let call = docker_call(&scratch, &open, "sha256:00");
+        let args = container_args(&call, &copy, BUSYBOX, "n", &argv, false).expect("args");
+        assert!(!args.contains(&"none".to_owned()), "{args:?}");
+        assert!(!args.contains(&"-i".to_owned()), "{args:?}");
+        assert!(
+            args.contains(&format!(
+                "type=bind,source={},target=/work",
+                scratch.0.display()
+            )),
+            "{args:?}"
+        );
+
+        let hidden = docker_kit(
+            &scratch.0.join("hidden"),
+            "",
+            30,
+            "[docker]\nworkspace = \"none\"\n",
+        );
+        let call = docker_call(&scratch, &hidden, "sha256:00");
+        let args = container_args(&call, &copy, BUSYBOX, "n", &argv, false).expect("args");
+        assert!(!args.iter().any(|arg| arg.contains("/work")), "{args:?}");
+
+        // `--mount` splits on commas: such a folder is refused, not misread.
+        let odd = scratch.0.join("a,b");
+        let call = Call {
+            cwd: &odd,
+            ..docker_call(&scratch, &manifest, "sha256:00")
+        };
+        assert!(container_args(&call, &copy, BUSYBOX, "n", &argv, false).is_err());
+    }
+
+    /// The container engine, when it runs Linux containers here; real
+    /// docker tests are skipped elsewhere (macOS runners, Windows containers).
+    fn linux_engine() -> Option<PathBuf> {
+        let engine = engine(&[]).ok()?;
+        let output = Command::new(&engine)
+            .args(["info", "--format", "{{.OSType}}"])
+            .output()
+            .ok()?;
+        (output.status.success() && String::from_utf8_lossy(&output.stdout).trim() == "linux")
+            .then_some(engine)
+    }
+
+    fn call_docker_kit(
+        scratch: &Scratch,
+        manifest: &Manifest,
+        name: &str,
+    ) -> Result<Answer, String> {
+        let digest = igris::application::kits::digest(&scratch.0.join("kit")).expect("digest");
+        call(&Call {
+            name,
+            kit_dir: &scratch.0.join("kit"),
+            cwd: &scratch.0.join("work"),
+            cache: &scratch.0.join("cache"),
+            ..docker_call(scratch, manifest, &digest)
+        })
+    }
+
+    #[test]
+    fn a_docker_kit_reads_its_folder_but_cannot_write_it_or_reach_the_network() {
+        let Some(_) = linux_engine() else {
+            eprintln!("skipped: no Linux container engine");
+            return;
+        };
+        let scratch = scratch("docker-run");
+        fs::create_dir_all(scratch.0.join("work")).expect("work");
+        fs::write(scratch.0.join("work/f.txt"), "hello").expect("file");
+        let manifest = docker_kit(
+            &scratch.0.join("kit"),
+            "cat f.txt; echo\ntouch x 2>/dev/null || echo read-only\nwget -T 3 -q -O- http://example.com >/dev/null 2>&1 || echo offline\necho \"declared=$KIT_TEST_DECLARED other=$KIT_TEST_OTHER\"\n",
+            120,
+            "",
+        );
+        // SAFETY: tests in this module do not read these variables otherwise.
+        unsafe {
+            std::env::set_var("KIT_TEST_DECLARED", "yes");
+            std::env::set_var("KIT_TEST_OTHER", "leaked");
+        }
+        let answer = call_docker_kit(&scratch, &manifest, "reader").expect("call");
+        assert_eq!(answer.exit_code, Some(0), "{answer:?}");
+        let output = answer.output;
+        assert!(output.contains("hello"), "{output}");
+        assert!(output.contains("read-only"), "{output}");
+        assert!(output.contains("offline"), "{output}");
+        assert!(output.contains("declared=yes"), "{output}");
+        assert!(!output.contains("leaked"), "{output}");
+        assert!(!scratch.0.join("work/x").exists());
+    }
+
+    #[test]
+    fn a_slow_docker_kit_is_ended_with_its_container() {
+        let Some(engine) = linux_engine() else {
+            eprintln!("skipped: no Linux container engine");
+            return;
+        };
+        let scratch = scratch("docker-slow");
+        fs::create_dir_all(scratch.0.join("work")).expect("work");
+        // The image is pulled once, outside the time limit.
+        call_docker_kit(
+            &scratch,
+            &docker_kit(&scratch.0.join("kit"), "true\n", 120, ""),
+            "slow",
+        )
+        .expect("pull");
+        let manifest = docker_kit(&scratch.0.join("kit"), "sleep 60\n", 5, "");
+        let started = Instant::now();
+        let answer = call_docker_kit(&scratch, &manifest, "slow").expect("call");
+        assert!(answer.timed_out, "{answer:?}");
+        assert!(
+            started.elapsed() < Duration::from_secs(40),
+            "{:?}",
+            started.elapsed()
+        );
+        let left = Command::new(&engine)
+            .args(["ps", "-aq", "--filter", "name=igris-kit-slow-"])
+            .output()
+            .expect("ps");
+        assert!(
+            String::from_utf8_lossy(&left.stdout).trim().is_empty(),
+            "a container outlived its call"
+        );
     }
 
     #[test]
