@@ -264,11 +264,23 @@ impl Deadline {
     }
 }
 
+/// A socket timeout, which Unix reports as `WouldBlock`, as `TimedOut`.
+fn timed_out(error: std::io::Error) -> std::io::Error {
+    if error.kind() == std::io::ErrorKind::WouldBlock {
+        std::io::Error::new(
+            std::io::ErrorKind::TimedOut,
+            "the peer took too long to answer",
+        )
+    } else {
+        error
+    }
+}
+
 impl std::io::Read for Deadline {
     fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
         let wait = self.wait()?;
         self.tcp.set_read_timeout(Some(wait))?;
-        self.tcp.read(buffer)
+        self.tcp.read(buffer).map_err(timed_out)
     }
 }
 
@@ -276,7 +288,7 @@ impl std::io::Write for Deadline {
     fn write(&mut self, buffer: &[u8]) -> std::io::Result<usize> {
         let wait = self.wait()?;
         self.tcp.set_write_timeout(Some(wait))?;
-        self.tcp.write(buffer)
+        self.tcp.write(buffer).map_err(timed_out)
     }
 
     fn flush(&mut self) -> std::io::Result<()> {
