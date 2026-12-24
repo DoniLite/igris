@@ -13,6 +13,7 @@ pub mod pending_grants;
 pub mod policy;
 pub mod project_clone;
 pub mod project_files;
+pub mod rebuild;
 pub mod registry;
 pub mod secrets;
 pub mod session;

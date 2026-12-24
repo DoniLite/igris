@@ -100,6 +100,25 @@ pub fn fetch_release(source: &str) -> Result<Release, String> {
     Ok(release)
 }
 
+/// The source commit the release was built from: its `COMMIT` asset,
+/// verified against the release checksums. An evolved install rebuilds
+/// its evolutions on exactly that commit.
+pub fn release_commit(source: &str, release: &Release) -> Result<String, String> {
+    if !release.sums.contains_key("COMMIT") {
+        return Err("this release records no source commit (COMMIT), so an evolved install cannot be rebuilt on it".to_owned());
+    }
+    let bytes = get(source, "COMMIT")?;
+    verify(release, "COMMIT", &bytes)?;
+    let commit = String::from_utf8(bytes)
+        .map_err(|_| "COMMIT is not text".to_owned())?
+        .trim()
+        .to_owned();
+    if !matches!(commit.len(), 40 | 64) || !commit.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err("COMMIT does not hold a commit id".to_owned());
+    }
+    Ok(commit.to_ascii_lowercase())
+}
+
 /// `true` when `candidate` is a newer release than `current`. A
 /// pre-release (`0.2.0-rc`) never counts as newer than its release.
 pub fn is_newer(candidate: &str, current: &str) -> bool {
@@ -470,6 +489,36 @@ mod tests {
         files[1].1 = b"9.9.9\n".to_vec();
         let error = fetch_release(&serve(files)).expect_err("tampered version");
         assert!(error.contains("VERSION"), "{error}");
+    }
+
+    #[test]
+    fn a_release_names_its_source_commit_only_when_its_checksums_cover_it() {
+        let commit = "a".repeat(40);
+        let mut files = release_files("0.2.0", b"new igris");
+        let commit_file = format!("{commit}\n").into_bytes();
+        let sums = format!(
+            "{}{}  COMMIT\n",
+            String::from_utf8(files[2].1.clone()).expect("sums"),
+            sha(&commit_file)
+        );
+        files[2].1 = sums.into_bytes();
+        files.push(("COMMIT", commit_file));
+        let release = fetch_release(&serve(files.clone())).expect("release");
+        assert_eq!(
+            release_commit(&serve(files.clone()), &release).expect("commit"),
+            commit
+        );
+
+        // Tampered, or not covered by the checksums: no commit.
+        let mut tampered = files.clone();
+        tampered[3].1 = format!("{}\n", "b".repeat(40)).into_bytes();
+        let source = serve(tampered);
+        let error = release_commit(&source, &release).expect_err("tampered");
+        assert!(error.contains("checksum"), "{error}");
+        let plain = serve(release_files("0.2.0", b"new igris"));
+        let release = fetch_release(&plain).expect("release");
+        let error = release_commit(&plain, &release).expect_err("no commit");
+        assert!(error.contains("COMMIT"), "{error}");
     }
 
     #[test]

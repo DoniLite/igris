@@ -140,7 +140,13 @@ fn dispatch(args: &[String]) -> Result<(), String> {
             update::channel(rest)
         }
         [group, command, rest @ ..] if group == "evolve" && command == "status" => {
-            update::status(rest)
+            update::status(rest)?;
+            if !rest.iter().any(|arg| arg == "--json")
+                && let Some(line) = evolution::rebuild_line(&parse_path(rest)?)
+            {
+                println!("{line}");
+            }
+            Ok(())
         }
         [group, command, rest @ ..] if group == "registry" && command == "init" => {
             registry::init(rest)

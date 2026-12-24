@@ -1,7 +1,8 @@
 pub mod managed;
 
 pub use managed::{
-    Current, Managed, Saved, Started, candidate_path, prepare_current, read_current, save, start,
+    Current, Managed, Rebuilt, Saved, Started, candidate_path, prepare_current, read_current,
+    rebuild, save, save_rebuilt, start,
 };
 use serde::{Deserialize, Serialize};
 use std::ffi::OsStr;
@@ -268,18 +269,20 @@ pub fn prepare_candidate(plan: &CandidatePlan, build: bool) -> Result<PathBuf, S
         ],
     )?;
 
-    for patch_name in &plan.series.patches {
-        let patch = plan.patch_set.join(patch_name);
-        if let Err(error) = git_output(
-            &plan.candidate,
-            replay_args(&plan.candidate, patch.as_os_str()),
-        ) {
-            return Err(format!(
-                "patch application stopped in candidate {}: {error}; resolve it there and run `igris evolve continue --candidate {}`",
-                plan.candidate.display(),
-                plan.candidate.display()
-            ));
-        }
+    // One `git am` for the whole series: after a conflict, Git's own
+    // `--continue` and `--skip` go on with the patches that follow.
+    let patches: Vec<PathBuf> = plan
+        .series
+        .patches
+        .iter()
+        .map(|name| plan.patch_set.join(name))
+        .collect();
+    if let Err(error) = git_output(&plan.candidate, replay_args(&plan.candidate, &patches)) {
+        return Err(format!(
+            "patch application stopped in candidate {}: {error}; resolve it there and run `igris evolve continue --candidate {}`",
+            plan.candidate.display(),
+            plan.candidate.display()
+        ));
     }
 
     if build {
@@ -557,11 +560,13 @@ fn identity(root: &Path) -> Vec<std::ffi::OsString> {
         .to_vec()
 }
 
-/// `git am --3way PATCH`, with a committer identity when Git has none:
-/// a replay commits, and a machine that never committed has no identity.
-pub(crate) fn replay_args(root: &Path, patch: &OsStr) -> Vec<std::ffi::OsString> {
+/// `git am --3way PATCHES...`, with a committer identity when Git has
+/// none: a replay commits, and a machine that never committed has no
+/// identity.
+pub(crate) fn replay_args(root: &Path, patches: &[PathBuf]) -> Vec<std::ffi::OsString> {
     let mut args = identity(root);
-    args.extend(["am".into(), "--3way".into(), patch.to_os_string()]);
+    args.extend(["am".into(), "--3way".into()]);
+    args.extend(patches.iter().map(|patch| patch.as_os_str().to_os_string()));
     args
 }
 
@@ -906,6 +911,107 @@ mod tests {
         for kept in [r"\\?\UNC\host\share", r"C:\a", "/tmp/a"] {
             assert_eq!(for_git(Path::new(kept)), Path::new(kept));
         }
+    }
+
+    #[test]
+    fn a_new_release_is_rebuilt_with_the_evolution_or_stops_on_a_conflict() {
+        let root =
+            std::env::temp_dir().join(format!("igris-evolution-rebuild-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).expect("root");
+        let (upstream_url, workspace) = upstream_and_workspace(&root);
+        let upstream = PathBuf::from(&upstream_url);
+        let a = Managed::new(root.join("cache"));
+        let source = start(&a, &upstream_url, Some(&workspace), "v0.1.0", "main")
+            .expect("start")
+            .source;
+        fs::write(
+            source.join("src/lib.rs"),
+            "pub fn answer() -> u32 {\n    42\n}\n",
+        )
+        .expect("edit");
+        git(&source, &["commit", "-qam", "answer 42"]);
+        fs::write(source.join("notes.txt"), "notes\n").expect("notes");
+        git(&source, &["add", "."]);
+        git(&source, &["commit", "-qm", "notes"]);
+        let from = save(&a, &workspace, "a").expect("save").set;
+
+        // A release that leaves the evolution's lines alone.
+        fs::write(upstream.join("README.md"), "release 0.2.0\n").expect("readme");
+        git(&upstream, &["add", "."]);
+        git(&upstream, &["commit", "-qm", "0.2.0"]);
+        git(&upstream, &["tag", "v0.2.0"]);
+        let commit = git(&upstream, &["rev-parse", "HEAD"]);
+        let wrong = git(&upstream, &["rev-parse", "v0.1.0"]);
+        let refused = rebuild(&a, &workspace, "0.2.0", &wrong).expect_err("tag mismatch");
+        assert!(refused.contains("tag"), "{refused}");
+        let Rebuilt::Ready(candidate) = rebuild(&a, &workspace, "0.2.0", &commit).expect("rebuild")
+        else {
+            panic!("a release that leaves the evolution alone rebuilds");
+        };
+        assert!(
+            fs::read_to_string(candidate.join("src/lib.rs"))
+                .expect("src")
+                .contains("42")
+        );
+        assert!(candidate.join("README.md").is_file());
+
+        // Not over an evolution saved since the rebuild started.
+        let newer =
+            save_rebuilt(&workspace, "a", &candidate, &commit, &"c".repeat(40)).expect_err("newer");
+        assert!(newer.contains("newer"), "{newer}");
+        // The rebuilt evolution is saved on the release.
+        let saved = save_rebuilt(&workspace, "a", &candidate, &commit, &from).expect("save");
+        let current = read_current(&workspace).expect("read").expect("current");
+        assert_eq!(current.base, commit);
+        assert_eq!(current.set, saved.set);
+        assert_eq!(saved.patches, 2);
+
+        // A release changing the same lines stops on the conflict and
+        // keeps the candidate for a harness or person to resolve.
+        git(&upstream, &["checkout", "-q", "-b", "conflict", "v0.2.0"]);
+        fs::write(
+            upstream.join("src/lib.rs"),
+            "pub fn answer() -> u32 {\n    43\n}\n",
+        )
+        .expect("conflict");
+        git(&upstream, &["commit", "-qam", "0.3.0"]);
+        git(&upstream, &["tag", "v0.3.0"]);
+        let commit = git(&upstream, &["rev-parse", "HEAD"]);
+        match rebuild(&a, &workspace, "0.3.0", &commit).expect("rebuild") {
+            Rebuilt::Stopped { candidate, problem } => {
+                assert!(candidate.is_dir());
+                assert!(problem.contains("stopped"), "{problem}");
+                let unfinished = save_rebuilt(&workspace, "a", &candidate, &commit, &saved.set)
+                    .expect_err("unfinished replay");
+                assert!(unfinished.contains("unfinished"), "{unfinished}");
+                // Given up, then tried again: replayed afresh, never taken
+                // as ready with patches missing.
+                abort_candidate_patch(&candidate).expect("abort");
+                assert!(matches!(
+                    rebuild(&a, &workspace, "0.3.0", &commit).expect("again"),
+                    Rebuilt::Stopped { .. }
+                ));
+                // Resolved and continued: the patches after the conflict
+                // are replayed too.
+                fs::write(
+                    candidate.join("src/lib.rs"),
+                    "pub fn answer() -> u32 {\n    42\n}\n",
+                )
+                .expect("resolve");
+                git(&candidate, &["add", "src/lib.rs"]);
+                continue_candidate(&candidate, false).expect("continue");
+                assert!(
+                    candidate.join("notes.txt").is_file(),
+                    "later patches replayed"
+                );
+                let resolved = save_rebuilt(&workspace, "a", &candidate, &commit, &saved.set)
+                    .expect("save resolved");
+                assert_eq!(resolved.patches, 2);
+            }
+            Rebuilt::Ready(_) => panic!("a conflicting release must stop"),
+        }
+        let _ = fs::remove_dir_all(root);
     }
 
     #[test]

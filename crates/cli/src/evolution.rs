@@ -1,4 +1,5 @@
 use evolution::Managed;
+use igris::application::rebuild::{self, Rebuild};
 use igris::application::space_sync;
 use std::path::PathBuf;
 
@@ -92,38 +93,139 @@ pub(super) fn save(args: &[String]) -> Result<(), String> {
     let root = workspace(args)?
         .ok_or("no workspace: evolutions are kept in it; create one with `igris space start`")?;
     let machine = space::machine(&registry);
-    let saved = evolution::save(&managed, &root, &machine)?;
+    // A release rebuild that stopped is finished here, from its candidate.
+    let saved = match rebuild::load(&registry) {
+        Some(stopped) if PathBuf::from(&stopped.candidate).is_dir() => {
+            let saved = evolution::save_rebuilt(
+                &root,
+                &machine,
+                std::path::Path::new(&stopped.candidate),
+                &stopped.commit,
+                &stopped.from_set,
+            )?;
+            rebuild::clear(&registry);
+            println!(
+                "your evolution, resolved on igris {}, is saved",
+                stopped.version
+            );
+            saved
+        }
+        _ => evolution::save(&managed, &root, &machine)?,
+    };
     println!(
         "saved {} change(s) as evolution {}",
         saved.patches,
         short(&saved.set)
     );
-    if root.join(".git").exists() {
-        let set = format!("igris/evolution/sets/{}", saved.set);
-        let mut paths: Vec<String> = std::fs::read_dir(root.join(&set))
-            .map_err(|error| format!("cannot list {set}: {error}"))?
-            .filter_map(|entry| entry.ok())
-            .map(|entry| format!("{set}/{}", entry.file_name().to_string_lossy()))
-            .collect();
-        paths.sort();
-        paths.push("igris/evolution/current.toml".to_owned());
-        let message = format!("igris: save evolution {} from {machine}", short(&saved.set));
-        space_sync::commit_paths(&root, &machine, &paths, &message)?;
-        let report = space_sync::share(&root, &machine)?;
-        for note in &report.notes {
-            println!("{note}");
-        }
-        for path in &report.conflicts {
-            println!(
-                "conflict on {path}: another machine saved an evolution at the same time; run `igris evolve start` to take it, then save again"
-            );
-        }
-        if report.pushed {
-            println!("your other machines get it at their next `igris evolve start` or `apply`");
-        }
-    }
+    share_set(&root, &machine, &saved.set)?;
     println!("build and activate it here with `igris evolve apply`");
     Ok(())
+}
+
+/// Commits the saved set and `current.toml` alone, and shares them.
+fn share_set(root: &std::path::Path, machine: &str, set_id: &str) -> Result<(), String> {
+    if !root.join(".git").exists() {
+        return Ok(());
+    }
+    let set = format!("igris/evolution/sets/{set_id}");
+    let mut paths: Vec<String> = std::fs::read_dir(root.join(&set))
+        .map_err(|error| format!("cannot list {set}: {error}"))?
+        .filter_map(|entry| entry.ok())
+        .map(|entry| format!("{set}/{}", entry.file_name().to_string_lossy()))
+        .collect();
+    paths.sort();
+    paths.push("igris/evolution/current.toml".to_owned());
+    let message = format!("igris: save evolution {} from {machine}", short(set_id));
+    space_sync::commit_paths(root, machine, &paths, &message)?;
+    let report = space_sync::share(root, machine)?;
+    for note in &report.notes {
+        println!("{note}");
+    }
+    for path in &report.conflicts {
+        println!(
+            "conflict on {path}: another machine saved an evolution at the same time; run `igris evolve start` to take it, then save again"
+        );
+    }
+    if report.pushed {
+        println!("your other machines get it at their next `igris evolve start` or `apply`");
+    }
+    Ok(())
+}
+
+/// `igris update` on an evolved install (spec 0015 E4): the verified
+/// release's source with the workspace's evolution replayed, checked,
+/// saved on the release, and activated once a person confirms. On a
+/// conflict or failed checks the running Igris stays, the candidate is
+/// kept, and every session's context says so.
+pub(super) fn rebuild_release(args: &[String], version: &str, commit: &str) -> Result<(), String> {
+    let registry = parse_path(args)?;
+    let managed = managed(args)?;
+    let root = workspace(args)?
+        .ok_or("this install is evolved, but no workspace holds its evolution to rebuild")?;
+    let current = evolution::read_current(&root)?
+        .ok_or("this install is evolved, but the workspace holds no evolution to rebuild")?;
+    if current.base == commit {
+        // Already saved on this release (a rebuild resolved earlier).
+        println!("your evolution is already on igris {version}: building it");
+        return apply(args);
+    }
+    println!(
+        "igris {version}: rebuilding it with your evolution {} (release build and the whole test suite; this takes a while)",
+        short(&current.set)
+    );
+    let mut record = Rebuild {
+        version: version.to_owned(),
+        commit: commit.to_owned(),
+        from_set: current.set.clone(),
+        candidate: String::new(),
+        problem: None,
+    };
+    let stop = |record: &mut Rebuild, problem: String| -> String {
+        record.problem = Some(clip(&problem, 2000));
+        let _ = rebuild::record(&registry, record);
+        format!(
+            "igris {version} was not rebuilt: {}; the running Igris is unchanged. Resolve it in {} (`igris evolve continue|skip|abort --candidate {}` for a patch conflict, or commit a fix there), then `igris evolve save` and `igris evolve apply`",
+            clip(&problem, 2000),
+            record.candidate,
+            record.candidate
+        )
+    };
+    let candidate = match evolution::rebuild(&managed, &root, version, commit)? {
+        evolution::Rebuilt::Ready(candidate) => candidate,
+        evolution::Rebuilt::Stopped { candidate, problem } => {
+            record.candidate = candidate.display().to_string();
+            return Err(stop(
+                &mut record,
+                format!("your evolution does not apply to it ({problem})"),
+            ));
+        }
+    };
+    record.candidate = candidate.display().to_string();
+    rebuild::record(&registry, &record)?;
+    if let Err(problem) = activation::check_at(&candidate) {
+        return Err(stop(&mut record, format!("its checks failed ({problem})")));
+    }
+    let machine = space::machine(&registry);
+    let saved = evolution::save_rebuilt(&root, &machine, &candidate, commit, &current.set)?;
+    println!(
+        "your evolution is saved on igris {version} as {}",
+        short(&saved.set)
+    );
+    share_set(&root, &machine, &saved.set)?;
+    rebuild::clear(&registry);
+    activation::activate_candidate(args, &candidate)
+}
+
+/// `text` cut to at most `limit` bytes, on a character boundary.
+fn clip(text: &str, limit: usize) -> String {
+    if text.len() <= limit {
+        return text.to_owned();
+    }
+    let mut cut = limit;
+    while !text.is_char_boundary(cut) {
+        cut -= 1;
+    }
+    format!("{}…", &text[..cut])
 }
 
 /// `igris evolve apply`: the workspace's evolutions, built, checked and
@@ -258,6 +360,9 @@ fn status(args: &[String]) -> Result<String, String> {
         }
         None => lines.push("workspace evolution: none saved".to_owned()),
     }
+    if let Some(line) = rebuild_line(&registry) {
+        lines.push(line);
+    }
     let log = build_log(&managed);
     let tail = log_tail(&log);
     if !tail.is_empty() {
@@ -268,6 +373,28 @@ fn status(args: &[String]) -> Result<String, String> {
         lines.extend(tail.into_iter().map(|line| format!("  {line}")));
     }
     Ok(lines.join("\n"))
+}
+
+/// What a release rebuild in progress or stopped is at, in one line.
+pub(super) fn rebuild_line(registry: &std::path::Path) -> Option<String> {
+    let record = rebuild::load(registry)?;
+    Some(match &record.problem {
+        Some(problem) => format!(
+            "release rebuild: igris {} stopped in {}: {}",
+            igris::domain::task::printable(&record.version),
+            record.candidate,
+            if igris::domain::session::looks_like_secret(problem) {
+                "[hidden: it looks like it holds a secret]".to_owned()
+            } else {
+                clip(&igris::domain::task::printable(problem), 600)
+            }
+        ),
+        None => format!(
+            "release rebuild: igris {} in progress in {}",
+            igris::domain::task::printable(&record.version),
+            record.candidate
+        ),
+    })
 }
 
 /// The last lines of the build log for a model: read from its last 16 KB,
@@ -430,6 +557,18 @@ pub(super) fn abort(args: &[String]) -> Result<(), String> {
     let candidate = required_path(args, "--candidate")?;
     evolution::abort_candidate_patch(&candidate)?;
     println!("aborted patch application in {}", candidate.display());
+    // An aborted release rebuild is given up: `save` goes back to the
+    // evolution source rather than saving a partial replay.
+    let registry = parse_path(args)?;
+    if let Some(stopped) = rebuild::load(&registry)
+        && std::path::absolute(&candidate).ok() == std::path::absolute(&stopped.candidate).ok()
+    {
+        rebuild::clear(&registry);
+        println!(
+            "the rebuild of igris {} is given up; `igris update` tries it again",
+            stopped.version
+        );
+    }
     println!(
         "the candidate worktree was kept for inspection; the active Igris installation was not changed"
     );

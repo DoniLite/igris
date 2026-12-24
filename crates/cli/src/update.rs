@@ -25,7 +25,6 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
     let places = super::locations(args)?;
     let install_file = update::install::path(&target);
     let install = update::install::load(&install_file)?;
-    install.may_download()?;
 
     let release = update::fetch_release(&source)?;
     if !update::is_newer(&release.version, current) {
@@ -35,13 +34,31 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
         );
         return Ok(());
     }
+    let evolved = install.channel == update::install::Channel::Evolved;
     if check_only {
         println!(
-            "igris {} is available (installed: {current}); run `igris update`",
-            release.version
+            "igris {} is available (installed: {current}); run `igris update`{}",
+            release.version,
+            if evolved {
+                ", which rebuilds it with your evolutions"
+            } else {
+                ""
+            }
         );
         return Ok(());
     }
+    if evolved {
+        // An evolved install is never downloaded over (spec 0015 E1): the
+        // release's verified source is rebuilt with its evolutions (E4).
+        let commit = update::release_commit(&source, &release)?;
+        if source == DEFAULT_SOURCE {
+            check_provenance("COMMIT", format!("{commit}\n").as_bytes())?;
+        } else {
+            println!("note: provenance not checked for a custom release source");
+        }
+        return super::evolution::rebuild_release(args, &release.version, &commit);
+    }
+    install.may_download()?;
     let asset = update::asset_name().ok_or("releases do not cover this platform")?;
     let bytes = update::download_verified(&source, &release, asset)?;
     println!("checksum of {asset} verified");
@@ -330,8 +347,60 @@ mod tests {
         (dir, args)
     }
 
+    /// Serves a release of `version` without a `COMMIT` until the test
+    /// ends; answers its URL and how many requests named the binary.
+    fn release_without_commit(
+        version: &str,
+    ) -> (String, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+        use std::io::{BufRead, BufReader, Write};
+        let version_file = format!("{version}\n");
+        let digest = evolution::bytes_digest(version_file.as_bytes());
+        let hex = digest.trim_start_matches("sha256:");
+        let sums = format!("{hex}  VERSION\n");
+        let downloads = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let seen = downloads.clone();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let address = listener.local_addr().expect("address");
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let mut reader = BufReader::new(stream.try_clone().expect("clone"));
+                let mut request = String::new();
+                reader.read_line(&mut request).expect("request");
+                loop {
+                    let mut header = String::new();
+                    if reader.read_line(&mut header).unwrap_or(0) <= 2 {
+                        break;
+                    }
+                }
+                let body = if request.contains("/SHA256SUMS ") {
+                    Some(sums.clone())
+                } else if request.contains("/VERSION ") {
+                    Some(version_file.clone())
+                } else {
+                    if request.contains("/igris-") {
+                        seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    }
+                    None
+                };
+                let mut stream = stream;
+                let _ = match body {
+                    Some(body) => write!(
+                        stream,
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    ),
+                    None => write!(
+                        stream,
+                        "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    ),
+                };
+            }
+        });
+        (format!("http://{address}"), downloads)
+    }
+
     #[test]
-    fn an_evolved_install_refuses_a_download_before_asking_for_a_release() {
+    fn an_evolved_install_is_rebuilt_from_a_release_and_never_downloaded_over() {
         let (dir, args) = registry("evolved");
         let with = |extra: &[&str]| -> Vec<String> {
             extra
@@ -343,21 +412,27 @@ mod tests {
         channel(&with(&["evolved"])).expect("switch");
         let install = update::install::load(&dir.join("igris.install.toml")).expect("load");
         assert_eq!(install.channel, update::install::Channel::Evolved);
-        // The source does not answer: the refusal comes first.
-        let refused = run(&with(&["--source", "http://127.0.0.1:1"])).expect_err("evolved");
-        assert!(refused.contains("evolved"), "{refused}");
-        let refused =
-            run(&with(&["--check", "--source", "http://127.0.0.1:1"])).expect_err("evolved");
-        assert!(refused.contains("evolved"), "{refused}");
+        let (source, downloads) = release_without_commit("99.0.0");
+        // `--check` says the release is rebuilt with the evolutions.
+        run(&with(&["--check", "--source", &source])).expect("check");
+        // A release recording no source commit is not rebuilt, and nothing
+        // is downloaded over the evolved executable.
+        let refused = run(&with(&["--source", &source])).expect_err("no commit");
+        assert!(refused.contains("COMMIT"), "{refused}");
         // Another registry does not make this executable stable.
         let other = dir.join("other").join("registry.toml");
         std::fs::create_dir_all(other.parent().expect("dir")).expect("dir");
         std::fs::write(&other, igris::application::registry::init_template()).expect("other");
-        let mut elsewhere = with(&["--source", "http://127.0.0.1:1"]);
+        let mut elsewhere = with(&["--source", &source]);
         elsewhere[3] = other.display().to_string();
         assert_eq!(elsewhere[2], "--path");
         let refused = run(&elsewhere).expect_err("still evolved");
-        assert!(refused.contains("evolved"), "{refused}");
+        assert!(refused.contains("COMMIT"), "{refused}");
+        assert_eq!(
+            downloads.load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "an evolved executable is never downloaded over"
+        );
         channel(&with(&["stable"])).expect("back");
         let unreachable = run(&with(&["--source", "http://127.0.0.1:1"])).expect_err("offline");
         assert!(!unreachable.contains("evolved"), "{unreachable}");

@@ -42,6 +42,7 @@ async fn project_context(State(state): State<AppState>, Path(id): Path<String>) 
             current_session: None,
             space: registry.space_root(),
             limit: registry.package_limit(),
+            registry_path: Some(&state.config.registry_path),
         })?;
         if let Some(shares) = peers::organization_of(&state, &project.id) {
             package.add_organization(&shares);

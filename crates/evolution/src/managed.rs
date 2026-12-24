@@ -265,18 +265,14 @@ pub fn start(
     if let (Some(current), Some(workspace)) = (&current, workspace) {
         let set = set_dir(workspace, &current.set)?;
         let series = load_series(&set)?;
-        for patch in &series.patches {
-            if let Err(error) = git_output(
-                &source,
-                super::replay_args(&source, set.join(patch).as_os_str()),
-            ) {
-                return Err(format!(
-                    "replaying the workspace's evolutions stopped in {}: {error}; resolve it there and run `git am --continue`",
-                    source.display()
-                ));
-            }
-            applied += 1;
+        let patches: Vec<PathBuf> = series.patches.iter().map(|name| set.join(name)).collect();
+        if let Err(error) = git_output(&source, super::replay_args(&source, &patches)) {
+            return Err(format!(
+                "replaying the workspace's evolutions stopped in {}: {error}; resolve it there and run `git am --continue`",
+                source.display()
+            ));
         }
+        applied = patches.len();
         state.set = Some(current.set.clone());
         state.head = git_text(&source, ["rev-parse", "HEAD"])?;
         save_state(managed, &state)?;
@@ -309,7 +305,23 @@ pub fn save(managed: &Managed, workspace: &Path, machine: &str) -> Result<Saved,
             current.machine
         ));
     }
-    let plan = plan_export(&source, workspace, &state.base).map_err(|error| {
+    let saved = publish(&source, workspace, &state.base, &state.upstream, machine)?;
+    state.set = Some(saved.set.clone());
+    state.head = saved.set.clone();
+    save_state(managed, &state)?;
+    Ok(saved)
+}
+
+/// Exports `source`'s commits since `base` as the workspace's evolution,
+/// screened for secrets, and names it in `current.toml`.
+fn publish(
+    source: &Path,
+    workspace: &Path,
+    base: &str,
+    upstream: &str,
+    machine: &str,
+) -> Result<Saved, String> {
+    let plan = plan_export(source, workspace, base).map_err(|error| {
         if error.contains("already exists") {
             "these commits are already saved in the workspace".to_owned()
         } else {
@@ -323,20 +335,149 @@ pub fn save(managed: &Managed, workspace: &Path, machine: &str) -> Result<Saved,
     }
     let current = Current {
         set: plan.head_commit.clone(),
-        base: state.base.clone(),
-        upstream: state.upstream.clone(),
+        base: base.to_owned(),
+        upstream: upstream.to_owned(),
         machine: machine.to_owned(),
     };
     let file = current_file(workspace);
     let text = toml::to_string(&current).map_err(|error| error.to_string())?;
     fs::write(&file, text).map_err(|error| format!("cannot write {}: {error}", file.display()))?;
-    state.set = Some(plan.head_commit.clone());
-    state.head = plan.head_commit.clone();
-    save_state(managed, &state)?;
     Ok(Saved {
         set: plan.head_commit,
         patches: series.patches.len(),
     })
+}
+
+/// What rebuilding the workspace's evolution on a release gave.
+#[derive(Debug)]
+pub enum Rebuilt {
+    /// The evolution applied: the candidate is ready to check.
+    Ready(PathBuf),
+    /// Replaying stopped; the candidate is kept, with the patch replay in
+    /// progress, for a harness or person to resolve.
+    Stopped { candidate: PathBuf, problem: String },
+}
+
+/// The release `version`'s source with the workspace's evolution
+/// replayed, in a candidate of its own. `commit` is the source commit the
+/// verified release records; its tag must name the same commit.
+pub fn rebuild(
+    managed: &Managed,
+    workspace: &Path,
+    version: &str,
+    commit: &str,
+) -> Result<Rebuilt, String> {
+    if !is_commit(commit) {
+        return Err(format!("the release records `{commit}`, not a commit id"));
+    }
+    if !version
+        .bytes()
+        .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-'))
+    {
+        return Err(format!("`{version}` is not a release version"));
+    }
+    let current = read_current(workspace)?
+        .ok_or("the workspace holds no evolution: there is nothing to rebuild")?;
+    let clone = ensure_clone(managed, &current.upstream)?;
+    let tagged = git_text(
+        &clone,
+        [
+            "rev-parse",
+            "--verify",
+            &format!("refs/tags/v{version}^{{commit}}"),
+        ],
+    )
+    .map_err(|_| format!("Igris's source has no tag v{version}"))?;
+    if tagged != commit {
+        return Err(format!(
+            "tag v{version} names {tagged}, but the verified release was built from {commit}: not rebuilt"
+        ));
+    }
+    let candidates = managed.candidates();
+    fs::create_dir_all(&candidates)
+        .map_err(|error| format!("cannot create {}: {error}", candidates.display()))?;
+    let candidate = candidates.join(format!(
+        "{}-v{version}",
+        &current.set[..current.set.len().min(12)]
+    ));
+    let set = set_dir(workspace, &current.set)?;
+    if candidate.exists() {
+        if replay_unfinished(&candidate) {
+            return Ok(Rebuilt::Stopped {
+                problem: "patch replay stopped earlier and is not finished".to_owned(),
+                candidate,
+            });
+        }
+        // Reused only when every patch is there; a replay given up is
+        // made again.
+        let patches = load_series(&set)?.patches.len();
+        let held = git_text(
+            &candidate,
+            ["rev-list", "--count", &format!("{commit}..HEAD")],
+        )
+        .ok()
+        .and_then(|count| count.parse::<usize>().ok());
+        if held == Some(patches) {
+            return Ok(Rebuilt::Ready(candidate));
+        }
+        git_output(
+            &clone,
+            [
+                OsStr::new("worktree"),
+                OsStr::new("remove"),
+                OsStr::new("--force"),
+                candidate.as_os_str(),
+            ],
+        )?;
+    }
+    let plan = plan_candidate(&clone, workspace, &set, commit, &candidate)?;
+    match prepare_candidate(&plan, false) {
+        Ok(_) => Ok(Rebuilt::Ready(candidate)),
+        Err(problem) if candidate.exists() => Ok(Rebuilt::Stopped { candidate, problem }),
+        Err(problem) => Err(problem),
+    }
+}
+
+/// Whether Git's patch replay is still in progress in `candidate`.
+fn replay_unfinished(candidate: &Path) -> bool {
+    git_text(candidate, ["rev-parse", "--git-path", "rebase-apply"])
+        .map(|path| {
+            let path = PathBuf::from(path);
+            let path = if path.is_absolute() {
+                path
+            } else {
+                candidate.join(path)
+            };
+            path.exists()
+        })
+        .unwrap_or(false)
+}
+
+/// Saves a rebuilt candidate's commits since the release `commit` as the
+/// workspace's evolution, when the workspace still holds `from`, the set
+/// it was rebuilt from.
+pub fn save_rebuilt(
+    workspace: &Path,
+    machine: &str,
+    candidate: &Path,
+    commit: &str,
+    from: &str,
+) -> Result<Saved, String> {
+    if replay_unfinished(candidate) {
+        return Err(format!(
+            "the patch replay in {} is unfinished: resolve it, then `igris evolve continue --candidate {}`",
+            candidate.display(),
+            candidate.display()
+        ));
+    }
+    let current = read_current(workspace)?.ok_or("the workspace holds no evolution")?;
+    if current.set != from {
+        return Err(format!(
+            "the workspace holds a newer evolution, saved on {}, than the one rebuilt: run `igris update` again",
+            current.machine
+        ));
+    }
+    publish(candidate, workspace, commit, &current.upstream, machine)
 }
 
 /// Refuses patches that add secret-like text or touch secret-like files.

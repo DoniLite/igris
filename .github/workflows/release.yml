@@ -100,7 +100,10 @@ jobs:
           version="${GITHUB_REF_NAME#v}"
           if [ "${GITHUB_REF_TYPE}" != "tag" ]; then version="0.0.0-dry-run"; fi
           printf '%s\n' "$version" > VERSION
-          sha256sum igris-* VERSION install.ps1 install.sh > SHA256SUMS
+          # The source commit the binaries were built from: evolved installs
+          # rebuild their evolutions on exactly this commit.
+          printf '%s\n' "$GITHUB_SHA" > COMMIT
+          sha256sum igris-* VERSION COMMIT install.ps1 install.sh > SHA256SUMS
           cat SHA256SUMS
       - name: Attest build provenance
         if: github.ref_type == 'tag'

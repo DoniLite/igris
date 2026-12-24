@@ -35,6 +35,7 @@ pub(super) fn resolve(args: &[String]) -> Result<(), String> {
         current_session: None,
         space: registry.space_root(),
         limit: registry.package_limit(),
+        registry_path: Some(&registry_path),
     })?;
     if let Some(shares) =
         ::daemon::peer::organization_shares(&registry_path, std::path::Path::new(&project.path))

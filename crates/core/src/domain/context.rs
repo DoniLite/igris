@@ -261,6 +261,9 @@ pub struct Sources<'a> {
     pub ideas_waiting: usize,
     /// Kits callable here: the workspace's and the project's.
     pub kits: usize,
+    /// One line about Igris itself on this machine, such as a release that
+    /// could not be rebuilt with the owner's evolutions.
+    pub evolution: Option<&'a str>,
     /// The package size, in bytes; see `PACKAGE_LIMIT`.
     pub limit: usize,
     /// Records of this project, newest first.
@@ -345,6 +348,9 @@ pub fn package(sources: &Sources<'_>) -> ContextPackage {
             1,
             300,
         ));
+    }
+    if let Some(line) = sources.evolution {
+        sections.push(section("Igris", vec![line.to_owned()], 1, 600));
     }
     sections.push(policy_section(sources.policy));
     if let Some((latest, earlier)) = sources.records.split_first() {
@@ -604,6 +610,7 @@ mod tests {
                 workspace: None,
                 ideas_waiting: 0,
                 kits: 0,
+                evolution: None,
                 records: &[],
                 limit,
             })
@@ -681,6 +688,7 @@ mod tests {
             workspace: None,
             ideas_waiting: 0,
             kits: 0,
+            evolution: None,
             records: &[],
             limit: PACKAGE_LIMIT,
         });
@@ -725,6 +733,7 @@ mod tests {
             workspace: None,
             ideas_waiting: 0,
             kits: 0,
+            evolution: None,
             records: &records,
             limit: PACKAGE_LIMIT,
         });
@@ -824,6 +833,7 @@ mod tests {
                 workspace: None,
                 ideas_waiting: 99,
                 kits: 3,
+                evolution: None,
                 records: &records,
                 limit,
             });
@@ -874,6 +884,7 @@ mod tests {
             workspace: Some("C:/Users/doni/igris-space"),
             ideas_waiting: 0,
             kits: 0,
+            evolution: None,
             records: &[],
             limit: PACKAGE_LIMIT,
         });
@@ -916,6 +927,7 @@ mod tests {
             workspace: None,
             ideas_waiting: 0,
             kits: 0,
+            evolution: None,
             records: &[],
             limit: PACKAGE_LIMIT,
         });
@@ -962,6 +974,7 @@ mod tests {
             workspace: None,
             ideas_waiting: 0,
             kits: 0,
+            evolution: None,
             records: &[],
             limit: PACKAGE_LIMIT,
         });
@@ -974,5 +987,37 @@ mod tests {
             "a later file is not named"
         );
         assert!(!text.contains("late file"));
+    }
+
+    #[test]
+    fn a_stopped_rebuild_of_igris_is_said_in_one_line() {
+        let checkout = Checkout {
+            branch: None,
+            head: None,
+            uncommitted: Vec::new(),
+            commits_since: Vec::new(),
+        };
+        let build = |evolution| {
+            package(&Sources {
+                project: &project(),
+                checkout: &checkout,
+                policy: None,
+                instructions: &[],
+                workspace_rules: &[],
+                documents: &[],
+                project_files: &[],
+                workspace: None,
+                ideas_waiting: 0,
+                kits: 0,
+                evolution,
+                records: &[],
+                limit: PACKAGE_LIMIT,
+            })
+            .render()
+        };
+        assert!(!build(None).contains("## Igris"));
+        let text = build(Some("Igris 0.2.0 could not be rebuilt"));
+        assert!(text.contains("## Igris\n"), "{text}");
+        assert!(text.contains("Igris 0.2.0 could not be rebuilt"), "{text}");
     }
 }

@@ -215,6 +215,7 @@ pub(super) fn session_start(args: &[String]) -> Result<(), String> {
                             .saturating_sub(messages.len())
                             .max(igris::domain::context::MIN_LIMIT),
                     ),
+                    registry_path: Some(&registry_path),
                 })?;
             if let Some(shares) = ::daemon::peer::organization_shares(
                 &registry_path,

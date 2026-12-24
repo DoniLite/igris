@@ -46,6 +46,9 @@ pub struct Inputs<'a> {
     pub space: Option<&'a Path>,
     /// The package size, in bytes: `Registry::package_limit`.
     pub limit: usize,
+    /// The registry, for news about Igris on this machine (a release that
+    /// could not be rebuilt with the owner's evolutions).
+    pub registry_path: Option<&'a Path>,
 }
 
 pub fn resolve(inputs: &Inputs<'_>) -> Result<ContextPackage, String> {
@@ -111,6 +114,9 @@ pub fn resolve(inputs: &Inputs<'_>) -> Result<ContextPackage, String> {
             "- {message} (`igris project check` shows every problem)"
         )),
     }
+    let notice = inputs
+        .registry_path
+        .and_then(crate::application::rebuild::notice);
     Ok(context::package(&Sources {
         project,
         checkout: &checkout,
@@ -122,6 +128,7 @@ pub fn resolve(inputs: &Inputs<'_>) -> Result<ContextPackage, String> {
         workspace: workspace.as_deref(),
         ideas_waiting,
         kits: crate::application::kits::list(inputs.space, Some(root)).len(),
+        evolution: notice.as_deref(),
         records: &records,
         limit: inputs.limit,
     }))
@@ -391,6 +398,7 @@ mod tests {
                 current_session: current,
                 space: self.space.as_deref(),
                 limit: crate::domain::context::PACKAGE_LIMIT,
+                registry_path: None,
             })
             .expect("resolve")
             .render()
@@ -659,6 +667,40 @@ mod tests {
     }
 
     #[test]
+    fn a_stopped_rebuild_on_this_machine_reaches_every_session() {
+        let dir = TempDir::new("rebuild");
+        let project = project("app", "Gurren", &dir.0);
+        let registry = dir.0.join("igris.toml");
+        crate::application::rebuild::record(
+            &registry,
+            &crate::application::rebuild::Rebuild {
+                version: "0.2.0".to_owned(),
+                commit: "a".repeat(40),
+                from_set: "b".repeat(40),
+                candidate: "cache/candidates/x-v0.2.0".to_owned(),
+                problem: Some("patch conflict".to_owned()),
+            },
+        )
+        .expect("record");
+        let text = |registry_path| {
+            resolve(&Inputs {
+                memory_root: &dir.0.join("memory"),
+                policies_dir: &dir.0.join("policies"),
+                project: &project,
+                cwd: &dir.0,
+                current_session: None,
+                space: None,
+                limit: crate::domain::context::PACKAGE_LIMIT,
+                registry_path,
+            })
+            .expect("package")
+            .render()
+        };
+        assert!(text(Some(&registry)).contains("Igris 0.2.0 could not be rebuilt"));
+        assert!(!text(None).contains("could not be rebuilt"));
+    }
+
+    #[test]
     fn a_project_without_git_or_records_still_resolves() {
         let dir = TempDir::new("bare");
         let project = project("app", "Gurren", &dir.0);
@@ -670,6 +712,7 @@ mod tests {
             current_session: None,
             space: None,
             limit: crate::domain::context::PACKAGE_LIMIT,
+            registry_path: None,
         })
         .expect("resolve")
         .render();

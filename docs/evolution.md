@@ -48,4 +48,12 @@ The managed commands keep everything in place for you: the source lives in the m
 
 Harnesses do the same through the MCP tools `igris_evolve_status`, `igris_evolve_start`, `igris_evolve_save`, `igris_evolve_build` (the check, in the background; `igris_evolve_status` follows it), and `igris_evolve_activate`. An activation asked from the chat is applied at once only with Claude Code or OpenCode, whose own approval prompt comes first: `igris setup` adds an ask rule for `igris_evolve_activate` there, and that rule is what stands for your confirmation. Any other harness gets a request that changes nothing until you run `igris evolve confirm ID` in a terminal. No tool confirms an activation.
 
-Rebuilding new releases on an evolved install is not implemented yet (spec 0015 E4).
+## New releases on an evolved install
+
+`igris update` never downloads over an evolved install. When a newer release is out, it rebuilds that release with your evolution instead:
+
+1. It reads the release's `SHA256SUMS`, `VERSION`, and `COMMIT` (the source commit the release was built from), checks them against the checksums and, with `gh`, the build attestation, and checks that the release's tag in Igris's source names that same commit.
+2. It prepares a candidate in the cache from that commit and replays your evolution onto it with Git's three-way patch application.
+3. It checks the candidate like `igris evolve check`. When everything passes, your evolution is saved on the new release in your workspace and shared, so your other machines rebuild the same thing, and the candidate is activated once you confirm, as with `igris evolve activate`.
+
+If a patch conflicts or the checks fail, the running Igris stays as it is. The candidate is kept, `igris evolve status` says what stopped, and the context package of every session on the machine says so in one line, so a harness can help when you ask. Resolve a conflict in the candidate and run `igris evolve continue --candidate PATH` (`skip` drops the patch, `abort` gives the rebuild up); fix failed checks by committing in the candidate. Then `igris evolve save` records the resolved evolution on the release, and `igris evolve apply` builds and activates it. `igris update --check` says when a release is waiting to be rebuilt.

@@ -85,6 +85,7 @@ impl Server {
             current_session: self.session.as_ref().map(|session| session.id.as_str()),
             space: project.space.as_deref(),
             limit: project.package_limit,
+            registry_path: Some(&project.registry_path),
         })?;
         let names_node = igris::application::project_files::read(&project.root)
             .ok()
