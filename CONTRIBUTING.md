@@ -39,6 +39,36 @@ Follow [Conventional Commits](https://www.conventionalcommits.org): `<type>(<sco
 - Do not add dependencies for hypothetical extension points.
 - Describe user-visible behavior and known limits in the pull request.
 
+## Changing a public surface
+
+Some parts of Igris are promises: the files a person owns, what harnesses and scripts see, and the peer protocol. [Releases and compatibility](docs/releases.md#public-surfaces) lists them. A breaking change to one ships only in a `0.X.0` release, with an automatic migration and a backup, at least one minor version of deprecation, a "Breaking" changelog entry, and the upgrade test covering it. Say in the pull request which public surfaces it touches.
+
 ## Pull requests
 
-Open a focused pull request with a clear problem statement, the design choice, and the commands used to check the change. Do not include personal workbench files, organization context, project codebases, registry files, or credentials.
+From v0.1.0 on, `main` takes changes only through pull requests with green checks.
+
+Open a focused pull request with a clear problem statement, the design choice, and the commands used to check the change; the [template](.github/pull_request_template.md) asks for them. Do not include personal workbench files, organization context, project codebases, registry files, or credentials.
+
+A pull request that changes behaviour adds a changelog fragment, `changes/<short-name>.md`:
+
+```markdown
+---
+type: fixed
+---
+
+`igris task show --node` no longer prints control characters a peer sent.
+```
+
+`type` is one of `added`, `changed`, `fixed`, `deprecated`, `removed`, `security`, or `breaking`; the text is one to three sentences for the people using Igris. A pull request with no user-visible change says `No user-visible change.` in its description instead. Fragments start after the v0.1.0 tag; the release process gathers them into the changelog ([how a change reaches a release](docs/releases.md#how-a-change-reaches-a-release)).
+
+## Checks
+
+Before asking for review, run what CI runs:
+
+```sh
+cargo fmt --all --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+cargo xtask docs --check        # generated docs are up to date
+cargo run -q -p igris-cli -- project check .   # the repository's .igris/ files
+```

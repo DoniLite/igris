@@ -72,6 +72,7 @@ Open any connected harness in one of your projects and ask it what the project i
 - [Harnesses](docs/harnesses.md): what `igris setup` writes for each harness, and how policies apply.
 - [HTTP API](docs/api.md): the daemon's loopback API.
 - [Workspace formats](docs/formats/workspace.md) and [kit manifests](docs/formats/kits.md).
+- [Releases and compatibility](docs/releases.md): what a release contains, what never breaks, and how changes ship.
 - [Distribution and updates](docs/distribution.md), [architecture](docs/architecture.md), and [source evolution](docs/evolution.md).
 - [CHANGELOG](CHANGELOG.md).
 

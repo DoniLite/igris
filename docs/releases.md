@@ -1,0 +1,77 @@
+---
+title: Releases and compatibility
+description: What a release contains, what never breaks between versions, and how a change reaches a release.
+---
+
+# Releases and compatibility
+
+Igris keeps your data and your setup working across updates. This page says what a release contains, which parts of Igris are promises, what may change freely, and how a change becomes a release.
+
+## What a release contains
+
+Each release is one GitHub release of `DoniLite/igris`, built by CI from a version tag:
+
+- one `igris` binary per platform: Windows x86-64, Linux x86-64 and ARM64 (static), macOS ARM64 and x86-64;
+- the install scripts `install.ps1` and `install.sh`;
+- `VERSION`, `COMMIT` (the source commit the binaries were built from), and `SHA256SUMS` covering every file;
+- build provenance attestations, which `gh attestation verify` checks.
+
+There is one channel, `stable`. An install that carries your own changes to Igris (the `evolved` channel, see [source evolution](evolution.md)) follows `stable` and replays those changes on each release. The release notes are the version's section of the [CHANGELOG](../CHANGELOG.md).
+
+## Public surfaces
+
+These are promises. A change to one follows the rules in [Versions](#versions):
+
+- **Files you own**: the registry (`registry.toml`), the workspace's typed files (`schema = 1`), `kit.toml`, a repository's `.igris/` files, secret declarations, and `igris.install.toml`.
+- **What harnesses see**: MCP tool names, parameters, and result shapes; the entries `igris setup` writes and removes; hook commands and their answers.
+- **What scripts see**: the documented CLI commands, flags, and exit status; the loopback HTTP API under `/v1` (it only grows, see [the API](api.md)); the `IGRIS_*` variables given to kits and tasks.
+- **Between machines**: the peer API and pairing. Nodes one minor version apart keep working together; further apart, they say which version to update to instead of failing with an obscure error.
+
+Free to change at any time:
+
+- internal crates, modules, and functions;
+- wording meant for people (messages, help text);
+- the content and order of the context package;
+- log formats, and the layout of state and cache folders that only Igris reads (data in them is migrated when the layout changes).
+
+## Versions
+
+Until 1.0, versions follow these rules:
+
+- **`0.x.Y`** carries fixes and compatible additions only.
+- **`0.X.0`** may carry a breaking change to a public surface, and only with all four of:
+  1. an automatic migration of the affected files, done by `igris update` or at the first run of the new version, with a backup and a way back;
+  2. a deprecation period of at least one minor version: the old form still works and warns, naming the new one;
+  3. a "Breaking" entry in the changelog that says what to do;
+  4. the upgrade test (below) covering the change.
+
+Version 1.0 will freeze the public surfaces under strict [semantic versioning](https://semver.org). It is not scheduled.
+
+The version a release gets comes from its changelog entries, not from commit messages: an entry of type `breaking` or `removed` makes it the next `0.X.0`; any other type (`added`, `changed`, `fixed`, `deprecated`, `security`) makes it the next `0.x.Y`.
+
+## No installation is lost
+
+- `igris update` takes any published version to the latest in one step. It verifies the download (checksums, and provenance when the GitHub CLI is signed in) and keeps your registry, workspace, indexes, tasks, and secrets.
+- `igris evolve rollback` puts the previous executable back.
+- After 0.1.0, CI installs the previous release and v0.1.0, creates a registry, a workspace, a kit, a secret declaration, and a paired node with them, then updates to the new build and checks that everything still works and that old and new nodes still talk.
+
+## How a change reaches a release
+
+**Until v0.1.0**, changes land on `main` as they pass CI, and the changelog is written by hand.
+
+**After v0.1.0:**
+
+1. Every change goes through a pull request. `main` is protected: CI must be green and nothing is pushed directly.
+2. A pull request that changes behaviour adds a changelog fragment, `changes/<short-name>.md`: its type in front matter (`added`, `changed`, `fixed`, `deprecated`, `removed`, `security`, or `breaking`), then one to three sentences for the people using Igris. A pull request without a user-visible change says `No user-visible change.` in its description.
+3. To release, the repository's `release` kit gathers the fragments into a new changelog section, computes the version, bumps it, runs the release build without publishing, and opens a release pull request. It never tags and never merges.
+4. A person reviews and merges the release pull request. Merging it tags the version and publishes the release in the same run.
+
+GitHub sometimes cannot find a macOS runner. Publishing waits for all five builds, so nothing is released half-built; re-running the failed jobs (`gh run rerun <run> --failed`) completes it.
+
+## If you evolve Igris locally
+
+Your changes are a patch series replayed on each release (see [source evolution](evolution.md)):
+
+- A change that only touches internals is yours to keep; a release that moved the same code may make it conflict on replay. Igris then keeps your current version running and tells you what to resolve.
+- A change to a public surface is the kind upstream promises to migrate; yours is not migrated by upstream. Keep such changes small, or propose them upstream.
+- The changelog notes the internal areas that moved a lot in each release, so you can expect conflicts before they happen.
