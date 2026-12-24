@@ -45,11 +45,11 @@ Some parts of Igris are promises: the files a person owns, what harnesses and sc
 
 ## Pull requests
 
-From v0.1.0 on, `main` takes changes only through pull requests with green checks.
+`main` takes changes only through pull requests: CI on Linux and Windows and the changelog fragment check must pass.
 
 Open a focused pull request with a clear problem statement, the design choice, and the commands used to check the change; the [template](.github/pull_request_template.md) asks for them. Do not include personal workbench files, organization context, project codebases, registry files, or credentials.
 
-A pull request that changes behaviour adds a changelog fragment, `changes/<short-name>.md`:
+A pull request that changes code or configuration adds a changelog fragment, `changes/<short-name>.md` (lowercase letters, digits, and dashes):
 
 ```markdown
 ---
@@ -59,7 +59,7 @@ type: fixed
 `igris task show --node` no longer prints control characters a peer sent.
 ```
 
-`type` is one of `added`, `changed`, `fixed`, `deprecated`, `removed`, `security`, or `breaking`; the text is one to three sentences for the people using Igris. A pull request with no user-visible change says `No user-visible change.` in its description instead. Fragments start after the v0.1.0 tag; the release process gathers them into the changelog ([how a change reaches a release](docs/releases.md#how-a-change-reaches-a-release)).
+`type` is one of `added`, `changed`, `fixed`, `deprecated`, `removed`, `security`, or `breaking`; the text is one to three sentences for the people using Igris. A pull request with no user-visible change says `No user-visible change.` on a line of its description instead. Changes to `docs/`, tests, and Markdown files need no fragment. `cargo xtask changes check` checks the fragments locally; the release process gathers them into the changelog ([how a change reaches a release](docs/releases.md#how-a-change-reaches-a-release)).
 
 ## Checks
 
@@ -70,5 +70,6 @@ cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 cargo xtask docs --check        # generated docs are up to date
+cargo xtask changes check       # changelog fragments are valid
 cargo run -q -p igris-cli -- project check .   # the repository's .igris/ files
 ```

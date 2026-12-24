@@ -15,11 +15,11 @@ Before changing one, say so to the owner. A breaking change ships only in a `0.X
 
 ## Changelog
 
-Until v0.1.0, add a line to `CHANGELOG.md` for each user-visible change. After v0.1.0, add a fragment `changes/<short-name>.md` instead (front matter `type:` one of `added`, `changed`, `fixed`, `deprecated`, `removed`, `security`, `breaking`; one to three sentences for users), or write `No user-visible change.` in the pull request.
+Do not edit released sections of `CHANGELOG.md`. For each change to code or configuration, add a fragment `changes/<short-name>.md` (front matter `type:` one of `added`, `changed`, `fixed`, `deprecated`, `removed`, `security`, `breaking`; one to three sentences for users; see `changes/README.md`), or write `No user-visible change.` on a line of the pull request description. `cargo xtask changes check` validates them.
 
 ## Releasing
 
-A person releases. Ask the owner before changing `.github/workflows/release.yml`, `install/scripts/`, or `crates/update/`, and never tag, push a tag, or publish a release yourself; the project's policies ask before those commands.
+A person releases. The `release` kit (`.igris/kits/release`) previews the next version and prepares the release pull request when a person asks; it never tags or merges, and merging the release pull request publishes. Ask the owner before changing `.github/workflows/release.yml`, `install/scripts/`, or `crates/update/`, and never tag, push a tag, or publish a release yourself; the project's policies ask before those commands.
 
 ## Generated files
 

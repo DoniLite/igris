@@ -1,15 +1,28 @@
 name: Release
 
 # A version tag (v0.1.0) builds every platform binary, checksums and
-# attests them, then publishes one GitHub release with all assets at once.
-# A manual run builds and checksums the same assets without publishing.
+# attests them, then publishes one GitHub release with all assets at once,
+# its notes being the version's CHANGELOG section. The tag comes from a
+# push or from tag.yml, which calls this workflow when a release pull
+# request is merged. A manual run builds and checksums the same assets
+# without publishing.
 
 on:
   push:
     tags: ["v*"]
+  workflow_call:
+    inputs:
+      tag:
+        description: The tag to build and publish, already pushed.
+        type: string
+        required: true
   workflow_dispatch:
 
 permissions: {}
+
+env:
+  # The tag being released; empty for a manual dry run.
+  TAG: ${{ inputs.tag || (github.ref_type == 'tag' && github.ref_name) || '' }}
 
 concurrency:
   group: release-${{ github.ref }}
@@ -43,6 +56,8 @@ jobs:
     steps:
       - name: Check out source
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
       - name: Install stable Rust
         uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
@@ -52,12 +67,12 @@ jobs:
         if: contains(matrix.target, 'musl')
         run: sudo apt-get update && sudo apt-get install -y musl-tools
       - name: Check that the tag matches the package version
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: env.TAG != ''
         shell: bash
         run: |
           version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
-          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
-            echo "tag $GITHUB_REF_NAME does not match package version $version" >&2
+          if [ "v$version" != "$TAG" ]; then
+            echo "tag $TAG does not match package version $version" >&2
             exit 1
           fi
       - name: Build
@@ -83,10 +98,14 @@ jobs:
       id-token: write
       attestations: write
     steps:
-      - name: Check out the install scripts
+      - name: Check out the install scripts and the changelog
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          sparse-checkout: install/scripts
+          ref: ${{ inputs.tag || github.ref }}
+          sparse-checkout: |
+            install/scripts
+            CHANGELOG.md
+          sparse-checkout-cone-mode: false
       - name: Download the assets
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -96,32 +115,60 @@ jobs:
         shell: bash
         run: |
           cp install/scripts/install.ps1 install/scripts/install.sh dist/
-          cd dist
-          version="${GITHUB_REF_NAME#v}"
-          if [ "${GITHUB_REF_TYPE}" != "tag" ]; then version="0.0.0-dry-run"; fi
-          printf '%s\n' "$version" > VERSION
           # The source commit the binaries were built from: evolved installs
           # rebuild their evolutions on exactly this commit.
-          printf '%s\n' "$GITHUB_SHA" > COMMIT
+          commit=$(git rev-parse HEAD)
+          cd dist
+          version="${TAG#v}"
+          if [ -z "$TAG" ]; then version="0.0.0-dry-run"; fi
+          printf '%s\n' "$version" > VERSION
+          printf '%s\n' "$commit" > COMMIT
           sha256sum igris-* VERSION COMMIT install.ps1 install.sh > SHA256SUMS
           cat SHA256SUMS
       - name: Attest build provenance
-        if: github.ref_type == 'tag'
+        if: env.TAG != ''
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: dist/*
       - name: Publish the release
-        if: github.ref_type == 'tag'
+        if: env.TAG != ''
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$GITHUB_REF_NAME" dist/* \
-            --repo "$GITHUB_REPOSITORY" \
-            --title "Igris $GITHUB_REF_NAME" \
-            --notes "Install: \`irm https://github.com/$GITHUB_REPOSITORY/releases/latest/download/install.ps1 | iex\` (Windows) or \`curl -fsSL https://github.com/$GITHUB_REPOSITORY/releases/latest/download/install.sh | sh\` (Linux, macOS). Update: \`igris update\`. Verify assets against SHA256SUMS and with \`gh attestation verify <file> --repo $GITHUB_REPOSITORY\`." \
-            --verify-tag
+          version="${TAG#v}"
+          # The version's CHANGELOG section, without its heading.
+          awk -v heading="## $version" '
+            index($0, heading) == 1 && (length($0) == length(heading) || substr($0, length(heading) + 1, 1) == " ") { found = 1; next }
+            found && /^## / { exit }
+            found { print }
+          ' CHANGELOG.md > notes.md
+          if ! grep -q '[^[:space:]]' notes.md; then
+            echo "CHANGELOG.md has no section for $version" >&2
+            exit 1
+          fi
+          {
+            echo
+            echo "Install: in PowerShell on Windows, \`irm https://github.com/$GITHUB_REPOSITORY/releases/latest/download/install.ps1 | iex\`; in a shell on Linux or macOS, \`curl -fsSL https://github.com/$GITHUB_REPOSITORY/releases/latest/download/install.sh | sh\`. Update: \`igris update\`. Verify assets against SHA256SUMS and with \`gh attestation verify <file> --repo $GITHUB_REPOSITORY\`."
+          } >> notes.md
+          # Assets go to a draft first, published once every upload is
+          # done; a rerun completes the draft of a failed run.
+          draft=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft 2>/dev/null || true)
+          if [ "$draft" = "false" ]; then
+            echo "release $TAG is already published" >&2
+            exit 1
+          elif [ "$draft" = "true" ]; then
+            gh release upload "$TAG" dist/* --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            gh release create "$TAG" dist/* \
+              --repo "$GITHUB_REPOSITORY" \
+              --title "Igris $TAG" \
+              --notes-file notes.md \
+              --verify-tag \
+              --draft
+          fi
+          gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --notes-file notes.md --draft=false
       - name: Keep the dry-run assets
-        if: github.ref_type != 'tag'
+        if: env.TAG == ''
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-dry-run

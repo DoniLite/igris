@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.0 (unreleased)
+## 0.1.0 (2026-12-24)
 
 First release. Igris observes coding harnesses, adds per-context restrictions through their own configuration without overriding their rules, and keeps living session records so any harness can resume another's work.
 

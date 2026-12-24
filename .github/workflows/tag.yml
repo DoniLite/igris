@@ -1,0 +1,72 @@
+name: Tag release
+
+# Merging a release pull request (branch release/vX.Y.Z, opened by the
+# repository's release kit) tags its merge commit and publishes the release
+# through release.yml in the same run, so no extra token is needed. A person
+# merges; nothing here runs before that (spec 0016 §7).
+
+on:
+  pull_request:
+    types: [closed]
+    branches: [main]
+
+permissions: {}
+
+jobs:
+  tag:
+    name: Tag the merge
+    if: >-
+      github.event.pull_request.merged == true &&
+      startsWith(github.event.pull_request.head.ref, 'release/v') &&
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+    steps:
+      - name: Check out the merge commit
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.event.pull_request.merge_commit_sha }}
+      - name: Create the tag
+        id: tag
+        env:
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          MERGE_SHA: ${{ github.event.pull_request.merge_commit_sha }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
+          tag="v$version"
+          if [ "release/$tag" != "$HEAD_REF" ]; then
+            echo "branch $HEAD_REF does not match package version $version" >&2
+            exit 1
+          fi
+          # A fragment merged after the release was prepared would ship
+          # without its changelog entry: prepare the release again instead.
+          left=$(find changes -maxdepth 1 -name '*.md' ! -name README.md 2>/dev/null | sort)
+          if [ -n "$left" ]; then
+            echo "changes merged after the release was prepared are not in its changelog: $left" >&2
+            echo "close this release, then run the release kit again from main" >&2
+            exit 1
+          fi
+          existing=$(git ls-remote --tags origin "refs/tags/$tag" | cut -f1)
+          if [ -z "$existing" ]; then
+            gh api "repos/$GITHUB_REPOSITORY/git/refs" -f "ref=refs/tags/$tag" -f "sha=$MERGE_SHA" >/dev/null
+          elif [ "$existing" != "$MERGE_SHA" ]; then
+            echo "tag $tag already exists on another commit ($existing)" >&2
+            exit 1
+          fi
+          # A rerun finds its own tag and goes on to publish.
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+  release:
+    name: Release
+    needs: tag
+    uses: ./.github/workflows/release.yml
+    with:
+      tag: ${{ needs.tag.outputs.tag }}
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
