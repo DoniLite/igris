@@ -179,7 +179,7 @@ Pairing prints a six-digit verification code computed from both fingerprints. Co
 
 ### Managing one machine from another
 
-`admin` lets a node manage this one. Give it here, in a terminal, after pairing: `igris node grant laptop --organization Gurren --capability admin`, or `--organization all` for every organization. It is never part of `--capability all`, never given to a session, and never granted from chat, by a trusted session, or by another node. From the laptop, `--on` then acts on that node:
+`admin` lets a node manage this one. Give it here, in a terminal, after pairing: `igris node grant laptop --organization Gurren --capability admin`, or `--organization all` for every organization. It covers whole organizations, so it takes no `--project`; it is never part of `--capability all`, never given to a session, and never granted from chat, by a trusted session, or by another node. From the laptop, `--on` then acts on that node:
 
 ```bash
 igris node peers --on vps                    # the grants vps gives, for the organizations you administer

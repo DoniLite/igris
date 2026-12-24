@@ -127,16 +127,16 @@ pub(crate) fn run(command: &str, args: &[String]) -> Result<(), String> {
                 );
             }
             let session = option_value(args, "--session");
-            admin_rules(&organization, &capabilities, session.as_deref())?;
+            let projects: Vec<String> = option_value(args, "--project")
+                .map(|list| list.split(',').map(|name| name.trim().to_owned()).collect())
+                .unwrap_or_default();
+            admin_rules(&organization, &capabilities, session.as_deref(), &projects)?;
             // A session grant ends with the session; if the peer never
             // says so, after 12 hours unless the person says otherwise.
             let expires = option_value(args, "--expires")
                 .or_else(|| session.as_ref().map(|_| SESSION_GRANT.to_owned()))
                 .map(|spec| expiry_seconds(&spec, unix_now()).map(clock::format_utc))
                 .transpose()?;
-            let projects: Vec<String> = option_value(args, "--project")
-                .map(|list| list.split(',').map(|name| name.trim().to_owned()).collect())
-                .unwrap_or_default();
             let ends = node::grant(
                 &registry_path,
                 &peer,
@@ -569,10 +569,14 @@ fn admin_rules(
     organization: &str,
     capabilities: &[Capability],
     session: Option<&str>,
+    projects: &[String],
 ) -> Result<(), String> {
     let admin = capabilities.contains(&Capability::Admin);
     if admin && session.is_some() {
         return Err("admin is granted to a node, never to one of its sessions".to_owned());
+    }
+    if admin && !projects.is_empty() {
+        return Err("admin covers whole organizations; grant it without --project".to_owned());
     }
     if organization == igris::domain::peer::ADMIN_ALL
         && capabilities
@@ -785,15 +789,17 @@ mod tests {
     #[test]
     fn admin_is_a_node_grant_and_alone_covers_every_organization() {
         let admin = [Capability::Admin];
-        assert!(admin_rules("all", &admin, None).is_ok());
-        assert!(admin_rules("acme", &[Capability::Admin, Capability::Tasks], None).is_ok());
-        assert!(admin_rules("all", &[Capability::Admin, Capability::Tasks], None).is_err());
-        assert!(admin_rules("acme", &admin, Some("t-20261224-100000-codex-3f2a")).is_err());
+        assert!(admin_rules("all", &admin, None, &[]).is_ok());
+        assert!(admin_rules("acme", &admin, None, &["billing".to_owned()]).is_err());
+        assert!(admin_rules("acme", &[Capability::Admin, Capability::Tasks], None, &[]).is_ok());
+        assert!(admin_rules("all", &[Capability::Admin, Capability::Tasks], None, &[]).is_err());
+        assert!(admin_rules("acme", &admin, Some("t-20261224-100000-codex-3f2a"), &[]).is_err());
         assert!(
             admin_rules(
                 "acme",
                 &[Capability::Tasks],
-                Some("t-20261224-100000-codex-3f2a")
+                Some("t-20261224-100000-codex-3f2a"),
+                &[]
             )
             .is_ok()
         );

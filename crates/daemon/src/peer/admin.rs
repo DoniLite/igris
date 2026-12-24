@@ -112,6 +112,11 @@ async fn list_grants(State(state): State<PeerState>, Extension(peer): Extension<
                         peer.administers_all(&now) || peer.administers(&grant.organization, &now)
                     })
                     .collect();
+                (other, grants)
+            })
+            // Peers known only to other organizations stay unnamed.
+            .filter(|(_, grants)| peer.administers_all(&now) || !grants.is_empty())
+            .map(|(other, grants)| {
                 json!({ "id": other.id, "address": other.address, "grants": grants })
             })
             .collect();

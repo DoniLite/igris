@@ -291,8 +291,11 @@ impl Peer {
     }
 
     fn admin_grants<'a>(&'a self, now: &'a str) -> impl Iterator<Item = &'a Grant> {
+        // Admin covers whole organizations: one narrowed to projects or
+        // given to a session is not an admin grant and gives nothing.
         self.grants.iter().filter(move |grant| {
             grant.session.is_none()
+                && grant.projects.is_empty()
                 && grant.capabilities.contains(&Capability::Admin)
                 && grant.active(now)
         })
@@ -369,6 +372,12 @@ mod tests {
         assert!(every.administers("OBAAS", NOW) && every.administers_all(NOW));
         let session = peer(vec![admin(ADMIN_ALL, Some("t-20261224-100000-codex-3f2a"))]);
         assert!(!session.administers("Gurren", NOW), "admin is a node grant");
+        let mut narrowed = admin("Gurren", None);
+        narrowed.projects = vec!["billing".to_owned()];
+        assert!(
+            !peer(vec![narrowed]).administers("Gurren", NOW),
+            "admin covers organizations"
+        );
         let mut expired = admin("Gurren", None);
         expired.expires = Some("2026-01-01T00:00:00Z".to_owned());
         assert!(!peer(vec![expired]).administers("Gurren", NOW));

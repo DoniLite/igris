@@ -196,6 +196,10 @@ mod tests {
         assert_eq!(status, 200, "{listed}");
         let text = listed.to_string();
         assert!(text.contains("acme") && !text.contains("beta"), "{text}");
+        assert!(
+            !text.contains("other"),
+            "a peer of another organization only: {text}"
+        );
 
         let grant = |body: &str| fixture.call("POST", "/v1/peers/cloud/admin/grants", Some(body));
         let (status, granted) = grant(
