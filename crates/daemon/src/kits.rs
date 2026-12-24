@@ -80,6 +80,9 @@ pub struct Call<'a> {
     /// The registry the caller used: an Igris the kit runs uses it too
     /// (`IGRIS_REGISTRY`).
     pub registry: Option<&'a Path>,
+    /// Where the kit comes from when it is someone else's: the kits it
+    /// calls are looked for there only (`IGRIS_KIT_SOURCE`).
+    pub source: Option<String>,
 }
 
 /// What a call gave back.
@@ -118,7 +121,10 @@ fn shared_mise(cache: &Path) -> PathBuf {
 
 /// Calls `function` of the kit `name` for a caller working in `cwd`: the
 /// workspace's kit, else the kit of the registered project holding `cwd`,
-/// which runs only once the person accepted this version.
+/// which runs only once the person accepted this version. `source` is the
+/// calling kit's source when it came from someone else
+/// (`IGRIS_KIT_SOURCE`): the kit called is then looked for there only
+/// (spec 0009 K7).
 pub fn invoke(
     registry_path: &Path,
     name: &str,
@@ -126,6 +132,7 @@ pub fn invoke(
     arguments: &serde_json::Value,
     cwd: &Path,
     chain: &str,
+    source: &str,
 ) -> Result<Answer, String> {
     use igris::application::{kit_versions, kits, registry, space_sync};
     if chain.split(',').any(|called| called == name) {
@@ -165,16 +172,47 @@ pub fn invoke(
         .unwrap_or(Path::new("."))
         .join("cache")
         .join("kits");
-    // Else a kit the project's organization shares (spec 0009 K6).
+    // A kit from someone else calls kits from the same source only.
+    let caller = chain.rsplit(',').next().filter(|caller| !caller.is_empty());
     let mut shared_by = None;
-    let detail = match kits::show(name, workspace.as_deref(), checkout.as_deref()) {
-        Ok(detail) => detail,
-        Err(missing) => match checkout.as_deref() {
-            Some(checkout) => match shared(registry_path, checkout, name, &cache)? {
-                Some((detail, organization)) => {
-                    shared_by = Some(kits::organization_source(&organization));
-                    detail
-                }
+    let mut local_name = name.to_owned();
+    let detail = if let (Some(caller), false) = (caller, source.is_empty()) {
+        let (detail, key, local) = in_source(registry_path, checkout.as_deref(), source, name, &cache)?
+            .ok_or_else(|| {
+                let hint = source
+                    .strip_prefix("added:")
+                    .map(|url| format!(": add and accept it with `igris kit add {url} {name}`"))
+                    .unwrap_or_default();
+                format!(
+                    "kit `{caller}` comes from {source} and may call only kits from the same source; `{name}` is not there{hint}"
+                )
+            })?;
+        if chain.split(',').any(|called| called == local) {
+            return Err(format!(
+                "kit `{local}` is already in this call chain ({chain})"
+            ));
+        }
+        shared_by = Some(key);
+        local_name = local;
+        detail
+    } else {
+        // Else a kit the project's organization shares (spec 0009 K6).
+        match kits::show(name, workspace.as_deref(), checkout.as_deref()) {
+            Ok(detail) => detail,
+            Err(missing) => match checkout.as_deref() {
+                Some(checkout) => match shared(registry_path, checkout, name, &cache)? {
+                    Some((detail, organization)) => {
+                        shared_by = Some(kits::organization_source(&organization));
+                        detail
+                    }
+                    None => match added(registry_path, name, &cache)? {
+                        Some((detail, source)) => {
+                            shared_by = Some(source);
+                            detail
+                        }
+                        None => return Err(missing),
+                    },
+                },
                 None => match added(registry_path, name, &cache)? {
                     Some((detail, source)) => {
                         shared_by = Some(source);
@@ -183,15 +221,9 @@ pub fn invoke(
                     None => return Err(missing),
                 },
             },
-            None => match added(registry_path, name, &cache)? {
-                Some((detail, source)) => {
-                    shared_by = Some(source);
-                    detail
-                }
-                None => return Err(missing),
-            },
-        },
+        }
     };
+    let name = local_name.as_str();
     let manifest = match (&detail.manifest, detail.problems.is_empty()) {
         (Some(manifest), true) => manifest,
         _ => {
@@ -213,14 +245,22 @@ pub fn invoke(
             project.organization
         ));
     }
-    if let Some(caller) = chain.rsplit(',').next().filter(|caller| !caller.is_empty()) {
-        let declared = kits::show(caller, workspace.as_deref(), checkout.as_deref())
-            .ok()
-            .and_then(|detail| detail.manifest)
-            .is_some_and(|manifest| manifest.uses.kits.iter().any(|kit| kit == name));
+    if let Some(caller) = caller {
+        // The caller is read from its own source, under the name it was
+        // called by; it names the kit it calls as its source does.
+        let caller_manifest = if source.is_empty() {
+            kits::show(caller, workspace.as_deref(), checkout.as_deref())
+                .ok()
+                .and_then(|detail| detail.manifest)
+        } else {
+            source_manifest(registry_path, checkout.as_deref(), source, caller, &cache)
+        };
+        let requested = chain_request(registry_path, source, name);
+        let declared =
+            caller_manifest.is_some_and(|manifest| manifest.uses.kits.contains(&requested));
         if !declared {
             return Err(format!(
-                "kit `{caller}` does not declare `{name}` in uses.kits"
+                "kit `{caller}` does not declare `{requested}` in uses.kits"
             ));
         }
     }
@@ -290,7 +330,78 @@ pub fn invoke(
             .as_ref()
             .map(|project| project.organization.as_str()),
         registry: Some(registry_path),
+        source: shared_by.as_ref().map(|key| key.display().to_string()),
     })
+}
+
+/// The kit its source calls `name`, found in `source` only (an
+/// `organization:` or `added:` key), with the key its acceptance uses and
+/// the name it is called by here. `None` when that source has no such kit
+/// on this machine.
+fn in_source(
+    registry_path: &Path,
+    checkout: Option<&Path>,
+    source: &str,
+    name: &str,
+    cache: &Path,
+) -> Result<Option<(igris::application::kits::KitDetail, PathBuf, String)>, String> {
+    use igris::application::{kit_sources, kits};
+    if let Some(organization) = source.strip_prefix("organization:") {
+        let Some(checkout) = checkout else {
+            return Ok(None);
+        };
+        return Ok(shared(registry_path, checkout, name, cache)?
+            .filter(|(_, by)| by == organization)
+            .map(|(detail, by)| (detail, kits::organization_source(&by), name.to_owned())));
+    }
+    if let Some(url) = source.strip_prefix("added:") {
+        let Some(entry) = kit_sources::load(registry_path)
+            .into_iter()
+            .find(|added| added.url == url && added.kit == name)
+        else {
+            return Ok(None);
+        };
+        return Ok(added(registry_path, &entry.name, cache)?
+            .map(|(detail, key)| (detail, key, entry.name.clone())));
+    }
+    Err(format!("unknown kit source `{source}`"))
+}
+
+/// The manifest of the kit called `local` here, from `source` only.
+fn source_manifest(
+    registry_path: &Path,
+    checkout: Option<&Path>,
+    source: &str,
+    local: &str,
+    cache: &Path,
+) -> Option<Manifest> {
+    use igris::application::kit_sources;
+    if source.starts_with("organization:") {
+        return in_source(registry_path, checkout, source, local, cache)
+            .ok()
+            .flatten()
+            .and_then(|(detail, _, _)| detail.manifest);
+    }
+    let url = source.strip_prefix("added:")?;
+    let entry = kit_sources::load(registry_path)
+        .into_iter()
+        .find(|added| added.url == url && added.name == local)?;
+    let text = fs::read_to_string(kit_sources::copy_dir(cache, &entry).join("kit.toml")).ok()?;
+    kit::validate(&text).ok()
+}
+
+/// The name a kit of `source` uses in `uses.kits` for the kit called
+/// `local` here: its name in the publisher's workspace for an added kit.
+fn chain_request(registry_path: &Path, source: &str, local: &str) -> String {
+    use igris::application::kit_sources;
+    source
+        .strip_prefix("added:")
+        .and_then(|url| {
+            kit_sources::load(registry_path)
+                .into_iter()
+                .find(|added| added.url == url && added.name == local)
+        })
+        .map_or_else(|| local.to_owned(), |added| added.kit)
 }
 
 /// The kit `name` as the organization of `checkout` offers it now: its
@@ -965,6 +1076,10 @@ fn base(call: &Call<'_>) -> Command {
     if let Some(registry) = call.registry {
         command.env("IGRIS_REGISTRY", registry);
     }
+    match &call.source {
+        Some(source) => command.env("IGRIS_KIT_SOURCE", source),
+        None => command.env_remove("IGRIS_KIT_SOURCE"),
+    };
     command
 }
 
@@ -1160,6 +1275,7 @@ mod tests {
             untrusted: &[],
             organization: Some("Gurren"),
             registry: None,
+            source: None,
         })
     }
 
@@ -1194,6 +1310,7 @@ mod tests {
             untrusted: &[],
             organization: Some("Gurren"),
             registry: None,
+            source: None,
         }
     }
 
@@ -1515,6 +1632,7 @@ mod tests {
                 &serde_json::json!({}),
                 &scratch.0,
                 "",
+                "",
             )
         };
         let waiting = call().expect_err("not accepted");
@@ -1530,6 +1648,144 @@ mod tests {
         kit_versions::revoke(&theirs, "hi", None, "ada").expect("revoke");
         let revoked = call().expect_err("revoked");
         assert!(revoked.contains("revoked"), "{revoked}");
+    }
+
+    /// Makes the workspace kit `name` print `text`, declaring `uses` in
+    /// `uses.kits`.
+    fn echo_kit(space: &Path, name: &str, text: &str, uses: &[&str]) {
+        let dir = space.join("kits").join(name);
+        fs::create_dir_all(&dir).expect("kit");
+        let run = if cfg!(windows) {
+            fs::write(
+                dir.join("main.cmd"),
+                format!("@echo off\r\necho {text}\r\n"),
+            )
+            .expect("script");
+            r#"["cmd", "/d", "/c", "{kit}\\main.cmd"]"#
+        } else {
+            fs::write(dir.join("main.sh"), format!("echo {text}\n")).expect("script");
+            r#"["sh", "{kit}/main.sh"]"#
+        };
+        let uses: Vec<String> = uses.iter().map(|kit| format!("\"{kit}\"")).collect();
+        fs::write(
+            dir.join("kit.toml"),
+            format!(
+                "type = \"kit\"\nschema = 1\nname = \"{name}\"\nversion = \"0.1.0\"\n[runtime]\nkind = \"none\"\n[uses]\nkits = [{}]\n[[functions]]\nname = \"say\"\nrun = {run}\n",
+                uses.join(", ")
+            ),
+        )
+        .expect("manifest");
+    }
+
+    #[test]
+    fn a_kit_from_another_person_calls_only_accepted_kits_from_the_same_workspace() {
+        use igris::application::{kit_sources, kit_versions, kits, space, space_sync};
+        let scratch = scratch("added-chain");
+        let remote = scratch.0.join("theirs.git");
+        let status = std::process::Command::new("git")
+            .args(["init", "-q", "--bare", "-b", "main"])
+            .arg(&remote)
+            .status()
+            .expect("git");
+        assert!(status.success());
+        let url = remote.display().to_string().replace('\\', "/");
+        let theirs = scratch.0.join("theirs");
+        space::init(
+            &theirs,
+            igris::domain::space::WorkspaceKind::Personal,
+            "Ada",
+        )
+        .expect("init");
+        space_sync::set_remote(&theirs, &url).expect("remote");
+        echo_kit(&theirs, "relay", "relay", &["hi", "quiet"]);
+        echo_kit(&theirs, "hi", "hi-from-ada", &[]);
+        space_sync::sync(&theirs, "ada").expect("sync");
+        kit_versions::publish(&theirs, "relay", "ada", None).expect("publish");
+        kit_versions::publish(&theirs, "hi", "ada", None).expect("publish");
+        // This machine has its own `hi`, which Ada's kit must never reach.
+        let mine = scratch.0.join("mine");
+        space::init(&mine, igris::domain::space::WorkspaceKind::Personal, "Doni").expect("init");
+        echo_kit(&mine, "hi", "hi-local", &[]);
+        let registry = machine(&scratch.0, "me", &mine);
+        let cache = scratch.0.join("cache/kits");
+        let relay = kit_sources::add(&registry, &cache, &url, "relay", None, Some("ada-relay"))
+            .expect("add relay");
+        let source = kit_sources::source(&relay).display().to_string();
+        let accepted = kits::accepted_path(&registry);
+        kits::accept(
+            &accepted,
+            &kit_sources::source(&relay),
+            "ada-relay",
+            &relay.digest,
+        )
+        .expect("accept relay");
+        let from_relay = |name: &str| {
+            invoke(
+                &registry,
+                name,
+                "say",
+                &serde_json::json!({}),
+                &scratch.0,
+                "ada-relay",
+                &source,
+            )
+        };
+        let elsewhere = from_relay("hi").expect_err("Ada's hi is not added");
+        assert!(elsewhere.contains("same source"), "{elsewhere}");
+        assert!(
+            elsewhere.contains(&format!("igris kit add {url} hi")),
+            "{elsewhere}"
+        );
+
+        let hi =
+            kit_sources::add(&registry, &cache, &url, "hi", None, Some("ada-hi")).expect("add");
+        let waiting = from_relay("hi").expect_err("not accepted");
+        assert!(waiting.contains("igris kit accept ada-hi"), "{waiting}");
+        kits::accept(&accepted, &kit_sources::source(&hi), "ada-hi", &hi.digest).expect("accept");
+        assert_eq!(from_relay("hi").expect("runs").output.trim(), "hi-from-ada");
+
+        // A kit of that workspace that does not declare the callee may not call it.
+        let undeclared = invoke(
+            &registry,
+            "relay",
+            "say",
+            &serde_json::json!({}),
+            &scratch.0,
+            "ada-hi",
+            &source,
+        )
+        .expect_err("hi declares nothing");
+        assert!(undeclared.contains("does not declare"), "{undeclared}");
+        // A kit of that name added, and accepted, from a third person's
+        // workspace is not Ada's.
+        let bob_remote = scratch.0.join("bob.git");
+        let status = std::process::Command::new("git")
+            .args(["init", "-q", "--bare", "-b", "main"])
+            .arg(&bob_remote)
+            .status()
+            .expect("git");
+        assert!(status.success());
+        let bob_url = bob_remote.display().to_string().replace('\\', "/");
+        let bob = scratch.0.join("bob");
+        space::init(&bob, igris::domain::space::WorkspaceKind::Personal, "Bob").expect("init");
+        space_sync::set_remote(&bob, &bob_url).expect("remote");
+        echo_kit(&bob, "quiet", "quiet-from-bob", &[]);
+        space_sync::sync(&bob, "bob").expect("sync");
+        kit_versions::publish(&bob, "quiet", "bob", None).expect("publish");
+        let quiet =
+            kit_sources::add(&registry, &cache, &bob_url, "quiet", None, None).expect("add");
+        kits::accept(
+            &accepted,
+            &kit_sources::source(&quiet),
+            "quiet",
+            &quiet.digest,
+        )
+        .expect("accept");
+        let other = from_relay("quiet").expect_err("Bob's kit is not Ada's");
+        assert!(other.contains("same source"), "{other}");
+        // Calling itself by its name over there is a loop.
+        let looped = from_relay("relay").expect_err("loop");
+        assert!(looped.contains("already in this call chain"), "{looped}");
     }
 
     #[test]
@@ -1558,6 +1814,7 @@ mod tests {
                 "say",
                 &serde_json::json!({}),
                 &scratch.0,
+                "",
                 "",
             )
         };

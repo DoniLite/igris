@@ -111,8 +111,17 @@ pub(crate) fn run(command: &str, args: &[String]) -> Result<(), String> {
             let cwd = std::env::current_dir().map_err(|error| error.to_string())?;
             // A kit calling a kit passes its chain on, so loops end.
             let chain = std::env::var("IGRIS_CALL").unwrap_or_default();
-            let answer =
-                daemon::kits::invoke(&registry_path, name, function, &arguments, &cwd, &chain)?;
+            // A kit from someone else calls kits from its own source only.
+            let source = std::env::var("IGRIS_KIT_SOURCE").unwrap_or_default();
+            let answer = daemon::kits::invoke(
+                &registry_path,
+                name,
+                function,
+                &arguments,
+                &cwd,
+                &chain,
+                &source,
+            )?;
             if as_json {
                 return print_json(serde_json::to_string_pretty(&answer));
             }

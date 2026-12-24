@@ -59,6 +59,9 @@ struct CallRequest {
     cwd: String,
     #[serde(default)]
     chain: String,
+    /// The calling kit's source when it is someone else's (spec 0009 K7).
+    #[serde(default)]
+    source: String,
 }
 
 fn empty() -> Value {
@@ -83,6 +86,7 @@ async fn call(
             &request.arguments,
             std::path::Path::new(&request.cwd),
             &request.chain,
+            &request.source,
         )
         .map_err(|message| Failure(StatusCode::UNPROCESSABLE_ENTITY, message))?;
         Ok(Json(
