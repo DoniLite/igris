@@ -5,7 +5,6 @@ use crate::domain::peer::is_plain_name;
 use crate::domain::space::{SCHEMA, reserved_env, valid_env_name};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
-use std::path::{Component, Path};
 
 /// Default per-function execution time limit in seconds.
 pub const DEFAULT_TIME_LIMIT: u64 = 300;
@@ -245,11 +244,13 @@ pub fn validate(text: &str) -> Result<Manifest, Vec<String>> {
     }
 }
 
+/// A path inside the kit, the same on every system: parts separated by `/`
+/// or `\\`, none empty, `.`, `..`, or holding a drive's `:`.
 fn safe_relative_path(value: &str) -> bool {
-    let path = Path::new(value);
     !value.is_empty()
-        && !path.is_absolute()
-        && path.components().all(|c| matches!(c, Component::Normal(_)))
+        && value
+            .split(['/', '\\'])
+            .all(|part| !part.is_empty() && part != "." && part != ".." && !part.contains(':'))
 }
 
 #[cfg(test)]
@@ -494,6 +495,9 @@ run = ["x"]
             "../Dockerfile",
             "sub/../Dockerfile",
             "C:/Dockerfile",
+            "C:Dockerfile",
+            "sub\\..\\Dockerfile",
+            "/Dockerfile",
             "",
         ] {
             let text = format!(
