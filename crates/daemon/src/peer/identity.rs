@@ -13,6 +13,9 @@ use std::path::{Path, PathBuf};
 pub struct Identity {
     pub certificate: CertificateDer<'static>,
     pub key: PrivateKeyDer<'static>,
+    /// The workspace identity this node says to peers (spec 0022), when
+    /// loaded with [`Identity::of_registry`] and the node follows one.
+    pub workspace: Option<String>,
 }
 
 impl Clone for Identity {
@@ -20,8 +23,18 @@ impl Clone for Identity {
         Identity {
             certificate: self.certificate.clone(),
             key: self.key.clone_key(),
+            workspace: self.workspace.clone(),
         }
     }
+}
+
+/// The identity of the workspace the registry at `registry_path` follows.
+pub fn workspace_identity(registry_path: &Path) -> Option<String> {
+    let workspace = igris::application::registry::load_if_exists(registry_path)
+        .ok()
+        .flatten()?
+        .workspace?;
+    igris::application::nodes::identity(Path::new(&workspace.path)).ok()
 }
 
 impl Identity {
@@ -95,7 +108,19 @@ impl Identity {
         };
         let key = PrivateKeyDer::from_pem_slice(&pem)
             .map_err(|error| missing("key", error.to_string()))?;
-        Ok(Identity { certificate, key })
+        Ok(Identity {
+            certificate,
+            key,
+            workspace: None,
+        })
+    }
+
+    /// The identity of the registry at `registry_path`, with the identity
+    /// of the workspace it follows, said to peers on every exchange.
+    pub fn of_registry(registry_path: &Path) -> Result<Identity, String> {
+        let mut identity = Identity::load(&Identity::dir(registry_path)?)?;
+        identity.workspace = workspace_identity(registry_path);
+        Ok(identity)
     }
 
     pub fn exists(dir: &Path) -> bool {

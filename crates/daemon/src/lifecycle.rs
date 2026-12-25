@@ -121,7 +121,7 @@ fn peer_listener(registry_path: &Path) -> Result<Option<server::PeerListener>, S
     let Some(listen) = node.listen else {
         return Ok(None);
     };
-    let identity = Identity::load(&Identity::dir(registry_path)?)?;
+    let identity = Identity::of_registry(registry_path)?;
     let listener = std::net::TcpListener::bind(&listen)
         .map_err(|error| format!("cannot listen for peers on {listen}: {error}"))?;
     listener

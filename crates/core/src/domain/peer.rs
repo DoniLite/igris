@@ -210,6 +210,27 @@ impl Peer {
         peer
     }
 
+    /// This peer as one of the owner's machines: every capability on
+    /// each of `organizations`, and admin on all, computed for one request
+    /// and never stored.
+    pub fn as_mine(&self, organizations: &[&str]) -> Peer {
+        let mut peer = self.clone();
+        let grant = |organization: &str, capabilities: Vec<Capability>| Grant {
+            organization: organization.to_owned(),
+            capabilities,
+            expires: None,
+            projects: Vec::new(),
+            shares: Vec::new(),
+            session: None,
+        };
+        peer.grants = organizations
+            .iter()
+            .map(|organization| grant(organization, Capability::ALL.to_vec()))
+            .collect();
+        peer.grants.push(grant(ADMIN_ALL, vec![Capability::Admin]));
+        peer
+    }
+
     /// Whether this peer may use `capability` on `project` of
     /// `organization` at `now` (`YYYY-MM-DDTHH:MM:SSZ`): expired grants
     /// give nothing, and a grant narrowed to projects covers only those.
@@ -308,6 +329,44 @@ impl Peer {
             .filter(|grant| grant.capabilities.contains(&capability) && grant.active(now))
             .map(|grant| grant.organization.as_str())
             .collect()
+    }
+}
+
+/// The header that carries the workspace identity a node follows, on
+/// every peer request and answer (spec 0022).
+pub const WORKSPACE_HEADER: &str = "igris-workspace";
+
+/// Whether a peer is one of this node owner's machines or another
+/// person's node (spec 0022).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Relation {
+    Mine,
+    Foreign,
+}
+
+impl Relation {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Relation::Mine => "mine",
+            Relation::Foreign => "foreign",
+        }
+    }
+}
+
+/// Mine when the peer's key is listed in this node's workspace
+/// (`listed`, only writable by the owner) and the peer says the same
+/// workspace identity as this node's `own`; foreign otherwise.
+pub fn relation(
+    own: Option<&str>,
+    listed: &[String],
+    fingerprint: &str,
+    said: Option<&str>,
+) -> Relation {
+    match (own, said) {
+        (Some(own), Some(said)) if own == said && listed.iter().any(|key| key == fingerprint) => {
+            Relation::Mine
+        }
+        _ => Relation::Foreign,
     }
 }
 
@@ -545,6 +604,73 @@ mod tests {
         ] {
             assert!(expiry_seconds(bad, 0).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn a_peer_is_mine_only_when_listed_and_on_the_same_workspace() {
+        let listed = vec![format!("sha256:{}", "a".repeat(64))];
+        let key = listed[0].as_str();
+        let other = format!("sha256:{}", "b".repeat(64));
+        assert_eq!(
+            relation(Some("root1"), &listed, key, Some("root1")),
+            Relation::Mine
+        );
+        assert_eq!(
+            relation(Some("root1"), &listed, key, Some("root2")),
+            Relation::Foreign,
+            "another workspace"
+        );
+        assert_eq!(
+            relation(Some("root1"), &listed, key, None),
+            Relation::Foreign,
+            "no identity said"
+        );
+        assert_eq!(
+            relation(Some("root1"), &listed, &other, Some("root1")),
+            Relation::Foreign,
+            "not listed"
+        );
+        assert_eq!(
+            relation(None, &listed, key, None),
+            Relation::Foreign,
+            "this node has no workspace"
+        );
+        assert_eq!(Relation::Mine.as_str(), "mine");
+        assert_eq!(Relation::Foreign.as_str(), "foreign");
+    }
+
+    #[test]
+    fn my_machine_holds_every_capability_without_stored_grants() {
+        let peer = Peer {
+            id: "laptop".to_owned(),
+            address: "127.0.0.1:1".to_owned(),
+            fingerprint: format!("sha256:{}", "a".repeat(64)),
+            grants: vec![],
+        };
+        let mine = peer.as_mine(&["Gurren", "personal"]);
+        let now = "2026-12-25T00:00:00Z";
+        for capability in [
+            Capability::Context,
+            Capability::Workspace,
+            Capability::Tasks,
+            Capability::Control,
+            Capability::Shares,
+        ] {
+            assert!(
+                mine.allows("Gurren", "app", capability, now),
+                "{capability:?}"
+            );
+            assert!(
+                mine.allows("personal", "x", capability, now),
+                "{capability:?}"
+            );
+        }
+        assert!(mine.administers_all(now));
+        assert!(
+            !mine.allows("Elsewhere", "app", Capability::Tasks, now),
+            "only this node's organizations"
+        );
+        assert!(peer.grants.is_empty(), "nothing is stored");
     }
 
     #[test]

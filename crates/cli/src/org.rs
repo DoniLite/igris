@@ -242,7 +242,7 @@ fn join(registry_path: &Path, args: &[String]) -> Result<(), String> {
         .as_ref()
         .map(|node| node.id.clone())
         .ok_or("this machine has no node yet: `igris node init` (a listener is not needed)")?;
-    let identity = Identity::load(&Identity::dir(registry_path)?)?;
+    let identity = Identity::of_registry(registry_path)?;
     let organization_node = Node {
         id: invitation.node.clone(),
         address: invitation.address.clone(),
@@ -333,7 +333,7 @@ fn request(registry_path: &Path, args: &[String]) -> Result<(), String> {
         .as_ref()
         .map(|node| node.id.clone())
         .ok_or("this machine has no node yet: `igris node init` (a listener is not needed)")?;
-    let identity = Identity::load(&Identity::dir(registry_path)?)?;
+    let identity = Identity::of_registry(registry_path)?;
     let body = json!({
         "node": node_id,
         "address": option_value(args, "--address").unwrap_or_default(),
@@ -417,7 +417,7 @@ fn decode(code: &str) -> Result<Invitation, String> {
 }
 
 fn own_fingerprint(registry_path: &Path) -> Result<String, String> {
-    Ok(Identity::load(&Identity::dir(registry_path)?)?.fingerprint())
+    Ok(Identity::of_registry(registry_path)?.fingerprint())
 }
 
 fn list(args: &[String], option: &str) -> Vec<String> {

@@ -401,10 +401,15 @@ pub(super) fn pairing_details(registry_path: &std::path::Path) -> Result<(String
     if address.starts_with("0.0.0.0") || address.starts_with("[::]") {
         return Err(format!("{address} is not an address peers can dial"));
     }
-    let identity = Identity::load(&Identity::dir(registry_path)?)?;
+    let identity = Identity::of_registry(registry_path)?;
     Ok((
         node.id.clone(),
-        encode(&node.id, address, &identity.fingerprint()),
+        encode(
+            &node.id,
+            address,
+            &identity.fingerprint(),
+            identity.workspace.as_deref(),
+        ),
     ))
 }
 
@@ -421,7 +426,8 @@ fn pair(
         .node
         .as_ref()
         .ok_or("no node yet; run `igris node init --listen HOST:PORT`")?;
-    let identity = Identity::load(identity_dir)?;
+    let _ = identity_dir;
+    let identity = Identity::of_registry(registry_path)?;
     let address = option_value(args, "--address")
         .or_else(|| node.listen.clone())
         .ok_or(
@@ -449,10 +455,25 @@ fn pair(
             peer.id,
             peer.id
         );
+        let listed = super::space::root(registry_path, &[])
+            .ok()
+            .and_then(|root| igris::application::nodes::members(&root).ok())
+            .is_some_and(|members| members.iter().any(|m| m.fingerprint == peer.fingerprint));
+        let theirs = code_workspace(&code);
+        println!(
+            "{}",
+            pairing_relation(
+                &peer.id,
+                identity.workspace.as_deref(),
+                theirs.as_deref(),
+                listed
+            )
+        );
+        let mine = listed && identity.workspace.is_some() && theirs == identity.workspace;
         let granted = registry::load(registry_path)?
             .peer(&peer.id)
             .is_some_and(|known| !known.grants.is_empty());
-        if !granted {
+        if !granted && !mine {
             println!(
                 "it has no grants yet: `igris node grant {} --organization ORG --capability ...`",
                 peer.id
@@ -461,14 +482,27 @@ fn pair(
         println!(
             "\nOn {}, if not done yet, run:\n  igris node pair {}",
             peer.id,
-            encode(&node.id, &address, &identity.fingerprint())
+            encode(
+                &node.id,
+                &address,
+                &identity.fingerprint(),
+                identity.workspace.as_deref()
+            )
         );
     } else {
         println!(
             "Pairing code of {} (give it to the other node, by a channel you trust):",
             node.id
         );
-        println!("  {}", encode(&node.id, &address, &identity.fingerprint()));
+        println!(
+            "  {}",
+            encode(
+                &node.id,
+                &address,
+                &identity.fingerprint(),
+                identity.workspace.as_deref()
+            )
+        );
         println!("Then run `igris node pair <its code>` here with the code it prints.");
     }
     Ok(())
@@ -502,7 +536,12 @@ fingerprint {}",
     let Some(address) = option_value(args, "--address").or_else(|| node.listen.clone()) else {
         return Ok(());
     };
-    let code = encode(&node.id, &address, &identity.fingerprint());
+    let code = encode(
+        &node.id,
+        &address,
+        &identity.fingerprint(),
+        identity.workspace.as_deref(),
+    );
     for peer in &registry.peers {
         println!(
             "\nOn {}, run:\n  igris node pair --replace {code}\nverification code {}",
@@ -609,8 +648,14 @@ fn unix_now() -> u64 {
         .unwrap_or_default()
 }
 
-fn encode(id: &str, address: &str, fingerprint: &str) -> String {
-    let payload = json!({"id": id, "address": address, "fingerprint": fingerprint});
+/// A pairing code: the node's id, address, and key, and the identity of
+/// the workspace it follows when it has one (spec 0022; older readers
+/// ignore it).
+fn encode(id: &str, address: &str, fingerprint: &str, workspace: Option<&str>) -> String {
+    let mut payload = json!({"id": id, "address": address, "fingerprint": fingerprint});
+    if let Some(workspace) = workspace {
+        payload["workspace"] = json!(workspace);
+    }
     format!(
         "{CODE_PREFIX}{}",
         URL_SAFE_NO_PAD.encode(payload.to_string())
@@ -635,11 +680,51 @@ fn decode(code: &str) -> Result<Peer, String> {
     Ok(peer)
 }
 
+/// The workspace identity a pairing code carries, when it is one.
+fn code_workspace(code: &str) -> Option<String> {
+    let payload = code.trim().strip_prefix(CODE_PREFIX)?;
+    let bytes = URL_SAFE_NO_PAD.decode(payload).ok()?;
+    let value: Value = serde_json::from_slice(&bytes).ok()?;
+    let workspace = value["workspace"].as_str()?;
+    (workspace.len() >= 40
+        && workspace.len() <= 64
+        && workspace.chars().all(|c| c.is_ascii_hexdigit()))
+    .then(|| workspace.to_owned())
+}
+
+/// What pairing tells about whose node `id` is, from this node's
+/// workspace identity, the one its code carries, and whether its key is
+/// listed in this node's workspace.
+fn pairing_relation(id: &str, own: Option<&str>, theirs: Option<&str>, listed: bool) -> String {
+    match (own, theirs) {
+        (None, _) => format!(
+            "this node has no workspace, so {id} counts as another person's node; `igris space start` gives it one"
+        ),
+        (Some(_), None) => format!(
+            "{id} has no workspace yet (or runs an older Igris): another person's node until it follows yours"
+        ),
+        (Some(own), Some(theirs)) if own != theirs => {
+            format!("{id} follows another workspace: another person's node")
+        }
+        _ if listed => format!("{id} is one of your machines (same workspace): it needs no grant"),
+        _ => format!(
+            "{id} follows your workspace but is not listed in it: `igris node adopt {id}` makes it one of your machines"
+        ),
+    }
+}
+
 fn reachability(identity: &Identity, peer: &Peer) -> String {
     match peer::request(identity, peer, "GET", "/peer/v1/health", None) {
         Ok((200, body)) => {
             let value: Value = serde_json::from_str(&body).unwrap_or_default();
             let granted = value["grants"].as_array().map(Vec::len).unwrap_or(0);
+            if value["relation"] == "mine" {
+                return format!(
+                    "reachable (node {}, version {}; one of your machines: it holds every capability)",
+                    value["node"].as_str().unwrap_or("?"),
+                    value["version"].as_str().unwrap_or("?")
+                );
+            }
             format!(
                 "reachable (node {}, version {}; it grants this node {granted} organization(s))",
                 value["node"].as_str().unwrap_or("?"),
@@ -904,7 +989,7 @@ mod tests {
     #[test]
     fn a_pairing_code_round_trips_and_rejects_garbage() {
         let fingerprint = format!("sha256:{}", "ab".repeat(32));
-        let code = encode("cloud-1", "100.64.0.9:7843", &fingerprint);
+        let code = encode("cloud-1", "100.64.0.9:7843", &fingerprint, None);
         let peer = decode(&code).expect("decode");
         assert_eq!(
             (peer.id.as_str(), peer.address.as_str()),
@@ -913,8 +998,48 @@ mod tests {
         assert_eq!(peer.fingerprint, fingerprint);
         assert!(peer.grants.is_empty());
         assert!(decode("igris-pair:%%%").is_err());
-        assert!(decode(&encode("../x", "a:1", &fingerprint)).is_err());
-        assert!(decode(&encode("x", "a:1", "sha256:short")).is_err());
+        assert!(decode(&encode("../x", "a:1", &fingerprint, None)).is_err());
+        assert!(decode(&encode("x", "a:1", "sha256:short", None)).is_err());
+    }
+
+    #[test]
+    fn a_pairing_code_carries_the_workspace_identity_when_there_is_one() {
+        let fingerprint = format!("sha256:{}", "ab".repeat(32));
+        let root = "c".repeat(40);
+        let code = encode("cloud-1", "a:1", &fingerprint, Some(&root));
+        assert_eq!(
+            decode(&code).expect("decode").id,
+            "cloud-1",
+            "older readers ignore it"
+        );
+        assert_eq!(code_workspace(&code).as_deref(), Some(root.as_str()));
+        assert_eq!(
+            code_workspace(&encode("x", "a:1", &fingerprint, None)),
+            None
+        );
+        assert_eq!(
+            code_workspace(&encode("x", "a:1", &fingerprint, Some("not hex!"))),
+            None
+        );
+    }
+
+    #[test]
+    fn pairing_says_whose_node_it_is() {
+        let (own, other) = ("a".repeat(40), "b".repeat(40));
+        assert!(
+            pairing_relation("vps", Some(&own), Some(&own), true).contains("one of your machines")
+        );
+        let unlisted = pairing_relation("vps", Some(&own), Some(&own), false);
+        assert!(unlisted.contains("igris node adopt vps"), "{unlisted}");
+        assert!(
+            pairing_relation("vps", Some(&own), Some(&other), true)
+                .contains("another person's node")
+        );
+        assert!(pairing_relation("vps", Some(&own), None, false).contains("has no workspace"));
+        assert!(
+            pairing_relation("vps", None, Some(&other), false)
+                .contains("this node has no workspace")
+        );
     }
 
     #[test]

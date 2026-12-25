@@ -41,6 +41,10 @@ pub(super) struct PeerView {
     pub version: Option<String>,
     pub error: Option<String>,
     pub tasks: Vec<Value>,
+    /// Mine or foreign, from its answer (spec 0022); `None` unreachable.
+    pub relation: Option<&'static str>,
+    /// Whether its key is listed in this node's workspace.
+    pub listed: bool,
 }
 
 /// Asks every peer at once for its health and tasks (narrowed to
@@ -50,9 +54,17 @@ pub(super) fn peer_views(
     registry: &Registry,
     organization: Option<&str>,
 ) -> Vec<PeerView> {
-    let identity = crate::peer::Identity::dir(&state.config.registry_path)
-        .and_then(|dir| crate::peer::Identity::load(&dir))
-        .ok();
+    let identity = crate::peer::Identity::of_registry(&state.config.registry_path).ok();
+    let listed_keys: Vec<String> = registry
+        .workspace
+        .as_ref()
+        .and_then(|workspace| {
+            igris::application::nodes::members(std::path::Path::new(&workspace.path)).ok()
+        })
+        .unwrap_or_default()
+        .into_iter()
+        .map(|member| member.fingerprint)
+        .collect();
     let path = match organization {
         Some(organization) => format!(
             "/peer/v1/tasks?organization={}",
@@ -67,7 +79,9 @@ pub(super) fn peer_views(
         .map(|peer: Peer| {
             let identity = identity.clone();
             let path = path.clone();
+            let listed_keys = listed_keys.clone();
             std::thread::spawn(move || {
+                let listed = listed_keys.contains(&peer.fingerprint);
                 let Some(identity) = identity else {
                     return PeerView {
                         id: peer.id,
@@ -75,15 +89,27 @@ pub(super) fn peer_views(
                         version: None,
                         error: Some("this machine has no node identity".to_owned()),
                         tasks: Vec::new(),
+                        relation: None,
+                        listed,
                     };
                 };
                 let ask = |path: &str| {
                     crate::peer::request_within(&identity, &peer, "GET", path, None, PEER_TIMEOUT)
                 };
-                let version = match ask("/peer/v1/health") {
-                    Ok((200, body)) => serde_json::from_str::<Value>(&body)
-                        .ok()
-                        .and_then(|value| value["version"].as_str().map(str::to_owned)),
+                let (version, relation) = match ask("/peer/v1/health") {
+                    Ok((200, body)) => {
+                        let health = serde_json::from_str::<Value>(&body).unwrap_or_default();
+                        let relation = igris::domain::peer::relation(
+                            identity.workspace.as_deref(),
+                            &listed_keys,
+                            &peer.fingerprint,
+                            health["workspace"].as_str(),
+                        );
+                        (
+                            health["version"].as_str().map(str::to_owned),
+                            Some(relation.as_str()),
+                        )
+                    }
                     Ok((status, _)) => {
                         return PeerView {
                             id: peer.id,
@@ -91,6 +117,8 @@ pub(super) fn peer_views(
                             version: None,
                             error: Some(format!("it answered {status}")),
                             tasks: Vec::new(),
+                            relation: None,
+                            listed,
                         };
                     }
                     Err(problem) => {
@@ -100,6 +128,8 @@ pub(super) fn peer_views(
                             version: None,
                             error: Some(problem),
                             tasks: Vec::new(),
+                            relation: None,
+                            listed,
                         };
                     }
                 };
@@ -120,6 +150,8 @@ pub(super) fn peer_views(
                     version,
                     error,
                     tasks,
+                    relation,
+                    listed,
                 }
             })
         })
@@ -231,6 +263,8 @@ async fn fleet(
                 "reachable": view.reachable,
                 "version": view.version,
                 "compatible": compatible,
+                "relation": view.relation,
+                "listed": view.listed,
                 "error": view.error,
                 "tasks": tasks,
                 "omitted": omitted,
@@ -346,8 +380,7 @@ pub(super) async fn spawn_auto(
             let Some(peer) = registry.peer(id).cloned() else {
                 continue;
             };
-            let identity = crate::peer::Identity::dir(&state.config.registry_path)
-                .and_then(|dir| crate::peer::Identity::load(&dir))
+            let identity = crate::peer::Identity::of_registry(&state.config.registry_path)
                 .map_err(|message| error(StatusCode::CONFLICT, &message))?;
             let body = serde_json::to_string(&attempt).map_err(|problem| {
                 error(StatusCode::INTERNAL_SERVER_ERROR, &problem.to_string())
@@ -507,6 +540,13 @@ mod tests {
         assert_eq!(node("m")["tasks"].as_array().map(Vec::len), Some(0));
         assert_eq!(node("cloud")["reachable"], true);
         assert_eq!(node("cloud")["compatible"], true);
+        assert_eq!(
+            node("cloud")["relation"],
+            "foreign",
+            "no workspace on either side"
+        );
+        assert_eq!(node("cloud")["listed"], false);
+        assert!(node("gone")["relation"].is_null(), "unreachable: unknown");
         assert!(
             node("gone")["compatible"].is_null(),
             "unknown when unreachable"

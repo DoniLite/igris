@@ -41,10 +41,7 @@ pub(super) fn shared_sessions(state: &AppState, id: &str) -> (Vec<PeerSession>, 
         .flatten()
         .map(|registry| registry.peers)
         .unwrap_or_default();
-    let Some(identity) = Identity::dir(&state.config.registry_path)
-        .and_then(|dir| Identity::load(&dir))
-        .ok()
-    else {
+    let Some(identity) = Identity::of_registry(&state.config.registry_path).ok() else {
         return (Vec::new(), Vec::new());
     };
     let (sender, receiver) = std::sync::mpsc::channel();
@@ -139,8 +136,7 @@ fn peer_and_identity(state: &AppState, node: &str) -> Result<(Identity, Peer), R
         .peer(node)
         .cloned()
         .ok_or_else(|| error(StatusCode::NOT_FOUND, &format!("no peer `{node}`")))?;
-    let identity = Identity::dir(&state.config.registry_path)
-        .and_then(|dir| Identity::load(&dir))
+    let identity = Identity::of_registry(&state.config.registry_path)
         .map_err(|message| error(StatusCode::CONFLICT, &message))?;
     Ok((identity, peer))
 }
@@ -217,9 +213,7 @@ async fn list(
         let registry = registry::load_if_exists(&state.config.registry_path)
             .map_err(|message| error(StatusCode::INTERNAL_SERVER_ERROR, &message))?;
         let peers = registry.map(|registry| registry.peers).unwrap_or_default();
-        let identity = Identity::dir(&state.config.registry_path)
-            .and_then(|dir| Identity::load(&dir))
-            .ok();
+        let identity = Identity::of_registry(&state.config.registry_path).ok();
         let checks: Vec<_> = peers
             .into_iter()
             .map(|peer| {
@@ -237,12 +231,18 @@ async fn list(
             let Ok((peer, health)) = check.join() else {
                 continue;
             };
-            let given: Value = match &health {
-                Some(Ok((200, body))) => serde_json::from_str::<Value>(body)
-                    .map(|value| value["grants"].clone())
-                    .unwrap_or(json!([])),
-                _ => json!([]),
+            let answer: Value = match &health {
+                Some(Ok((200, body))) => serde_json::from_str::<Value>(body).unwrap_or_default(),
+                _ => Value::Null,
             };
+            let given = if answer["grants"].is_array() {
+                answer["grants"].clone()
+            } else {
+                json!([])
+            };
+            // How the peer sees this node (spec 0022): one of its owner's
+            // machines, or another person's node.
+            let relation = answer["relation"].as_str().map(str::to_owned);
             let given: Vec<Value> = given
                 .as_array()
                 .cloned()
@@ -258,6 +258,7 @@ async fn list(
                 "id": peer.id,
                 "reachable": matches!(health, Some(Ok((200, _)))),
                 "grants_given": given,
+                "relation": relation,
             }));
         }
         Ok::<_, Response>(Json(json!({ "peers": listed })).into_response())

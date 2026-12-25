@@ -111,7 +111,7 @@ async fn relay(
             .ok_or_else(|| error(StatusCode::NOT_FOUND, &format!("no peer `{node}`")))?;
         let identity_dir = Identity::dir(&state.config.registry_path)
             .map_err(|message| error(StatusCode::CONFLICT, &message))?;
-        let identity = Identity::load(&identity_dir)
+        let identity = Identity::of_registry(&state.config.registry_path)
             .map_err(|message| error(StatusCode::CONFLICT, &message))?;
         let result = peer::request(&identity, &target, method, &path, body.as_deref());
         let summary = body

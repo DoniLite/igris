@@ -68,6 +68,21 @@ pub(crate) struct PeerState {
     pub rate: Arc<Mutex<HashMap<String, (Instant, u32)>>>,
     /// Where this node's secret values are kept, as for the loopback API.
     pub keystore: Arc<dyn igris::application::secrets::Keystore + Send + Sync>,
+    /// The workspace identity and the listed keys, read again after
+    /// [`OWNERSHIP_TTL`] so a sync that adopts or disowns a node applies.
+    pub ownership: Arc<Mutex<Option<(Instant, Ownership)>>>,
+}
+
+/// How long the workspace's identity and node list are kept in memory.
+const OWNERSHIP_TTL: Duration = Duration::from_secs(30);
+
+/// What makes a peer one of the owner's machines (spec 0022).
+#[derive(Clone, Default)]
+pub(crate) struct Ownership {
+    /// The identity of the workspace this node follows.
+    pub identity: Option<String>,
+    /// The keys listed in its `nodes/`.
+    pub listed: Vec<String>,
 }
 
 impl PeerState {
@@ -96,8 +111,41 @@ impl PeerState {
             keystore: Arc::new(igris::adapters::keystore::Os::for_registry(&registry_path)),
             executors: Arc::new(executors),
             rate: Arc::default(),
+            ownership: Arc::default(),
             registry_path,
         }
+    }
+
+    /// This node's workspace identity and listed keys, read at most every
+    /// [`OWNERSHIP_TTL`].
+    pub(crate) fn ownership(&self) -> Ownership {
+        let mut cached = self
+            .ownership
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some((read, ownership)) = cached.as_ref()
+            && read.elapsed() < OWNERSHIP_TTL
+        {
+            return ownership.clone();
+        }
+        let workspace = registry::load_if_exists(&self.registry_path)
+            .ok()
+            .flatten()
+            .and_then(|registry| registry.workspace)
+            .map(|workspace| PathBuf::from(workspace.path));
+        let ownership = match workspace {
+            Some(root) => Ownership {
+                identity: igris::application::nodes::identity(&root).ok(),
+                listed: igris::application::nodes::members(&root)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|member| member.fingerprint)
+                    .collect(),
+            },
+            None => Ownership::default(),
+        };
+        *cached = Some((Instant::now(), ownership.clone()));
+        ownership
     }
 
     /// Counts one request from `peer`; false past the rate limit.
@@ -144,6 +192,13 @@ async fn admit(State(state): State<PeerState>, request: Request, next: Next) -> 
         response
             .headers_mut()
             .insert(igris::domain::peer_version::HEADER, value);
+    }
+    if let Some(identity) = state.ownership().identity
+        && let Ok(value) = axum::http::HeaderValue::from_str(&identity)
+    {
+        response
+            .headers_mut()
+            .insert(igris::domain::peer::WORKSPACE_HEADER, value);
     }
     response
 }
@@ -227,6 +282,39 @@ async fn admit_versioned(state: PeerState, mut request: Request, next: Next) -> 
         },
     };
     let peer = peer.for_session(session.as_deref());
+    // One of the owner's machines holds every capability, computed for
+    // this request from the workspace and never stored (spec 0022).
+    let ownership = state.ownership();
+    let said = request
+        .headers()
+        .get(igris::domain::peer::WORKSPACE_HEADER)
+        .and_then(|value| value.to_str().ok());
+    let relation = igris::domain::peer::relation(
+        ownership.identity.as_deref(),
+        &ownership.listed,
+        &peer.fingerprint,
+        said,
+    );
+    let peer = if relation == igris::domain::peer::Relation::Mine {
+        let mut organizations: Vec<String> = registry::load_if_exists(&state.registry_path)
+            .ok()
+            .flatten()
+            .map(|registry| {
+                registry
+                    .projects
+                    .iter()
+                    .map(|project| project.organization.clone())
+                    .collect()
+            })
+            .unwrap_or_default();
+        organizations.sort();
+        organizations.dedup();
+        let names: Vec<&str> = organizations.iter().map(String::as_str).collect();
+        peer.as_mine(&names)
+    } else {
+        peer
+    };
+    request.extensions_mut().insert(relation);
     let id = peer.id.clone();
     if let Some(refused) = version_refusal(&state, &id, &request) {
         audit(&state.audit, &id, &target, 409);
@@ -346,8 +434,7 @@ pub(crate) fn announce_end(registry_path: PathBuf, session: String) {
         if registry.peers.is_empty() {
             return;
         }
-        let Ok(identity) = Identity::dir(&registry_path).and_then(|dir| Identity::load(&dir))
-        else {
+        let Ok(identity) = Identity::of_registry(&registry_path) else {
             return;
         };
         let body = json!({ "session": session }).to_string();
@@ -360,6 +447,7 @@ pub(crate) fn announce_end(registry_path: PathBuf, session: String) {
 async fn health(
     State(state): State<PeerState>,
     axum::Extension(peer): axum::Extension<Peer>,
+    relation: Option<axum::Extension<igris::domain::peer::Relation>>,
 ) -> Json<Value> {
     let now = clock::now();
     let grants: Vec<Value> = peer
@@ -381,6 +469,8 @@ async fn health(
         "api": PEER_API,
         "peer": peer.id,
         "grants": grants,
+        "relation": relation.map_or("foreign", |axum::Extension(relation)| relation.as_str()),
+        "workspace": state.ownership().identity,
     }))
 }
 
@@ -1104,6 +1194,123 @@ mod tests {
     fn one_minor_older() -> String {
         let own = igris::domain::peer_version::parse(env!("CARGO_PKG_VERSION")).expect("own");
         format!("{}.{}.0", own.major, own.minor.saturating_sub(1))
+    }
+
+    /// A committed workspace in `dir/space` listing `keys`, attached to
+    /// the registry in `dir` with one project of organization Gurren.
+    fn own_workspace(dir: &Path, keys: &[(&str, String)]) -> String {
+        let root = dir.join("space");
+        igris::application::space::init(
+            &root,
+            igris::domain::space::WorkspaceKind::Personal,
+            "Doni",
+        )
+        .expect("init");
+        igris::application::space_sync::init_repo(&root).expect("repo");
+        for args in [
+            &["add", "-A"][..],
+            &[
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "commit",
+                "-q",
+                "-m",
+                "s",
+            ],
+        ] {
+            assert!(
+                std::process::Command::new("git")
+                    .arg("-C")
+                    .arg(&root)
+                    .args(args)
+                    .status()
+                    .expect("git")
+                    .success()
+            );
+        }
+        for (id, key) in keys {
+            igris::application::nodes::adopt(&root, id, key, None, "m").expect("adopt");
+        }
+        let registry = dir.join("registry.toml");
+        let text = fs::read_to_string(&registry).expect("registry");
+        fs::write(
+            &registry,
+            format!(
+                "{text}[workspace]\npath = \"{}\"\n[[projects]]\nid = \"app\"\norganization = \"Gurren\"\nremote = \"r\"\nrevision = \"main\"\npath = \"{}\"\n",
+                root.display().to_string().replace('\\', "/"),
+                dir.join("app").display().to_string().replace('\\', "/"),
+            ),
+        )
+        .expect("registry");
+        igris::application::nodes::identity(&root).expect("identity")
+    }
+
+    #[test]
+    fn a_listed_peer_on_the_same_workspace_is_mine_and_holds_every_capability() {
+        let server = Node::new("own");
+        let mut client = Node::new("own-client");
+        let stranger = Node::new("own-stranger");
+        server.write_registry(&[
+            client.as_peer("laptop", "127.0.0.1:1", Vec::new()),
+            stranger.as_peer("vps", "127.0.0.1:2", Vec::new()),
+        ]);
+        let identity = own_workspace(
+            &server.dir,
+            &[
+                ("laptop", client.identity.fingerprint()),
+                ("vps", stranger.identity.fingerprint()),
+            ],
+        );
+        let (address, shutdown, handle) = serve_node(&server);
+        let target = server.as_peer("server", &address, Vec::new());
+        let health = |node: &Identity| {
+            let (status, body) =
+                request(node, &target, "GET", "/peer/v1/health", None).expect("health");
+            assert_eq!(status, 200, "{body}");
+            serde_json::from_str::<Value>(&body).expect("json")
+        };
+        let plain = health(&client.identity);
+        assert_eq!(plain["relation"], "foreign", "no workspace said: {plain}");
+        assert_eq!(plain["grants"], json!([]));
+        assert_eq!(plain["workspace"], identity.as_str());
+        client.identity.workspace = Some(identity.clone());
+        let mine = health(&client.identity);
+        assert_eq!(mine["relation"], "mine", "{mine}");
+        let organizations: Vec<&str> = mine["grants"]
+            .as_array()
+            .expect("grants")
+            .iter()
+            .filter_map(|grant| grant["organization"].as_str())
+            .collect();
+        assert!(
+            organizations.contains(&"Gurren") && organizations.contains(&"all"),
+            "{mine}"
+        );
+        let mut other = stranger.identity.clone();
+        other.workspace = Some("0".repeat(40));
+        assert_eq!(health(&other)["relation"], "foreign", "another workspace");
+        let (_, _, said) = tls::exchange_raw(
+            &client.identity,
+            &target,
+            "GET",
+            "/peer/v1/health",
+            None,
+            None,
+        )
+        .expect("exchange");
+        assert!(said.is_some());
+        assert!(
+            fs::read_to_string(server.dir.join("registry.toml"))
+                .expect("registry")
+                .matches("[[peers.grants]]")
+                .next()
+                .is_none(),
+            "nothing stored"
+        );
+        shutdown.notify_one();
+        handle.join().expect("join");
     }
 
     #[test]
