@@ -22,10 +22,19 @@ pub struct Header {
 }
 
 /// Whether `name` is a valid skill name: lowercase ASCII letters, digits,
-/// and `-`, 1 to 64 characters.
+/// and `-`, 1 to 64 characters, not starting or ending with `-`, and not a
+/// name Windows reserves for a device (it becomes the skill's folder).
 pub fn valid_name(name: &str) -> bool {
+    const DEVICES: [&str; 4] = ["con", "prn", "aux", "nul"];
+    let device = DEVICES.contains(&name)
+        || ((name.starts_with("com") || name.starts_with("lpt"))
+            && name.len() == 4
+            && name.as_bytes()[3].is_ascii_digit());
     !name.is_empty()
         && name.len() <= MAX_NAME
+        && !name.starts_with('-')
+        && !name.ends_with('-')
+        && !device
         && name
             .bytes()
             .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
@@ -276,7 +285,24 @@ mod tests {
     fn names_are_lowercase_digits_and_dashes_up_to_64() {
         assert!(valid_name("web-quality-2"));
         let long = "a".repeat(MAX_NAME + 1);
-        for bad in ["", "Web", "a_b", "a b", "a/b", ".x", long.as_str()] {
+        for bad in [
+            "",
+            "Web",
+            "a_b",
+            "a b",
+            "a/b",
+            ".x",
+            long.as_str(),
+            "-x",
+            "--apply",
+            "x-",
+            "con",
+            "nul",
+            "com1",
+            "lpt9",
+            "aux",
+            "prn",
+        ] {
             assert!(!valid_name(bad), "{bad}");
         }
     }

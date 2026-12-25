@@ -94,7 +94,8 @@ pub(crate) fn add_with_source(
         if let Some(source) = source {
             table.insert("source".to_owned(), toml::Value::Table(source));
         }
-        let current = toml::to_string(&table).unwrap_or_default();
+        let current = toml::to_string(&table)
+            .map_err(|error| format!("cannot write {SKILL_SETTINGS}: {error}"))?;
         let text = settings(scope.as_ref().unwrap_or(&Scope::All), Some(&current));
         let written = fs::write(destination.join(SKILL_SETTINGS), text);
         if let Err(error) = written {
@@ -735,6 +736,17 @@ mod tests {
             "{error}"
         );
         assert!(!s.root.join("skills/pdf").exists());
+    }
+
+    #[test]
+    fn a_secret_behind_a_non_utf8_byte_is_still_refused() {
+        let s = setup("binary-secret");
+        let from = source(&s, "pdf", PDF);
+        let mut bytes = vec![0xffu8];
+        bytes.extend_from_slice(b"-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAAA\n");
+        fs::write(from.join("data.bin"), bytes).expect("binary");
+        let error = add(&s.root, &from, None, "m").expect_err("refused");
+        assert!(error.contains("data.bin"), "{error}");
     }
 
     #[test]

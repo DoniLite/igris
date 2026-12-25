@@ -163,12 +163,16 @@ fn hermes_snippet(config_dir: &Path, exe: &str, servers: &[Server]) -> String {
         "Add your workspace's MCP servers to {} under mcp_servers:",
         config_dir.join("config.yaml").display()
     );
+    // Single-quoted YAML scalars: backslashes in Windows paths stay literal.
+    let quoted = |value: &str| format!("'{}'", value.replace('\'', "''"));
     for server in servers {
         match &server.url {
-            Some(url) => text.push_str(&format!("\n  {}:\n    url: \"{url}\"", server.id)),
+            Some(url) => text.push_str(&format!("\n  {}:\n    url: {}", server.id, quoted(url))),
             None => text.push_str(&format!(
-                "\n  {}:\n    command: \"{exe}\"\n    args: [\"mcp\", \"run\", \"{}\"]",
-                server.id, server.id
+                "\n  {}:\n    command: {}\n    args: [\"mcp\", \"run\", \"{}\"]",
+                server.id,
+                quoted(exe),
+                server.id
             )),
         }
     }
@@ -240,13 +244,25 @@ pub fn project_entries(
 /// Where the setup state of one checkout's files lives: apart from the
 /// user files', one folder per checkout.
 fn checkout_state(state_dir: &Path, checkout: &Path) -> PathBuf {
-    // FNV-1a: stable across builds, unlike the standard hasher.
+    let hash = fnv(checkout.to_string_lossy().replace('\\', "/").as_bytes());
+    state_dir.join("projects").join(format!("{hash:016x}"))
+}
+
+/// FNV-1a: stable across builds, unlike the standard hasher.
+fn fnv(bytes: &[u8]) -> u64 {
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    for byte in checkout.to_string_lossy().replace('\\', "/").bytes() {
-        hash ^= u64::from(byte);
+    for byte in bytes {
+        hash ^= u64::from(*byte);
         hash = hash.wrapping_mul(0x0100_0000_01b3);
     }
-    state_dir.join("projects").join(format!("{hash:016x}"))
+    hash
+}
+
+/// The digest of a file's bytes, `None` when it cannot be read.
+fn file_digest(path: &Path) -> Option<String> {
+    fs::read(path)
+        .ok()
+        .map(|bytes| format!("{:016x}", fnv(&bytes)))
 }
 
 fn file_format(path: &Path) -> Format {
@@ -348,9 +364,18 @@ pub fn apply_projects(planned: &[PlannedFile], state_dir: &Path) -> Result<(), S
             .position(|known| known.path == item.path);
         match (&item.step, &item.prepared) {
             (FileStep::Write, Some(prepared)) => {
+                // Still Igris's file only while it holds what Igris last wrote.
+                let before = file_digest(&item.path);
+                let still_igris_s = recorded.is_some_and(|at| {
+                    let known = &state.project_files[at];
+                    known.created
+                        && known
+                            .written
+                            .as_ref()
+                            .is_none_or(|written| before.as_ref() == Some(written))
+                });
                 setup::write(prepared)?;
-                let created = recorded.is_some_and(|at| state.project_files[at].created)
-                    || (item.created && item.path.exists());
+                let created = still_igris_s || (item.created && item.path.exists());
                 if prepared.plan.owned.keys.is_empty() {
                     if let Some(at) = recorded {
                         state.project_files.remove(at);
@@ -369,6 +394,7 @@ pub fn apply_projects(planned: &[PlannedFile], state_dir: &Path) -> Result<(), S
                         path: item.path.clone(),
                         harness: item.harness.clone(),
                         created,
+                        written: file_digest(&item.path),
                     };
                     match recorded {
                         Some(at) => state.project_files[at] = entry,
