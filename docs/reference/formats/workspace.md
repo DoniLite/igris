@@ -97,6 +97,24 @@ name = "Work laptop"           # optional
 - A node id and a key are listed once each.
 - Only someone who can push to the workspace can list a machine. With the workspace identity (its root commit), this is how two nodes know they belong to the same person.
 
+## Model profiles
+
+A `model` file names a profile for launched tasks and maps each harness to the model string that harness takes. Requests name the profile, never the model string, so each node runs only the models its owner listed.
+
+```toml
+type = "model"
+schema = 1
+id = "kimi"
+description = "Kimi K2 for long refactors"   # optional
+[harnesses]
+opencode = "moonshotai/kimi-k2"
+hermes = "kimi-k2"
+```
+
+- A model string has 1 to 200 characters, starts with neither `-` nor a space, and holds no control character. `igris space check` reports any other.
+- A node offers a profile for a harness when the profile names that harness and the harness is installed there. `igris models list` shows both.
+- These profiles are separate from the registry's `[model_profiles]`, which `igris models show` reads and launched tasks do not use.
+
 ## Rules and documents in the context package
 
 The context package of a project carries, after the project's own instruction files:

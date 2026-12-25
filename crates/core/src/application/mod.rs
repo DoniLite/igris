@@ -25,5 +25,6 @@ pub mod skills;
 pub mod space;
 pub mod space_sync;
 pub mod start;
+pub mod task_models;
 pub mod trust;
 pub mod workspace;

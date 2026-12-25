@@ -13,3 +13,4 @@ pub mod session;
 pub mod skill;
 pub mod space;
 pub mod task;
+pub mod task_model;

@@ -88,6 +88,12 @@ pub(crate) const COMMANDS: &[Command] = &[
         summary: "Show the model profiles a harness may use.",
     },
     Command {
+        form: "models list [--json] [--dir DIR]",
+        topic: Topic::Tasks,
+        common: false,
+        summary: "List model profiles for tasks and which this node offers.",
+    },
+    Command {
         form: "context resolve [--cwd PATH] [--json] [--path PATH] [--policies DIR]",
         topic: Topic::Advanced,
         common: false,

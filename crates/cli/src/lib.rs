@@ -274,6 +274,7 @@ fn dispatch(args: &[String]) -> Result<(), String> {
             registry::validate(rest)
         }
         [group, command, rest @ ..] if group == "models" && command == "show" => models::show(rest),
+        [group, command, rest @ ..] if group == "models" && command == "list" => models::list(rest),
         [command, rest @ ..] if command == "doctor" => doctor::run(rest),
         [command, rest @ ..] if command == "setup" => setup::run(rest),
         [group, command, rest @ ..] if group == "daemon" => daemon::run(command, rest),

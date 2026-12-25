@@ -89,6 +89,16 @@ Shows the model profile a harness uses on this machine.
 igris models show --harness ID [--path PATH]
 ```
 
+These are the machine's provider profiles (spec 0002). They are not used for launched tasks.
+
+### igris models list
+
+Lists the workspace's model profiles for launched tasks (`models/<id>.toml`). For each harness a profile names, it gives the model string and whether this node offers it (the harness is installed here).
+
+```sh
+igris models list [--json] [--dir DIR]
+```
+
 ## Context and memory
 
 ### igris context resolve
