@@ -208,6 +208,21 @@ Decide about an organization node a checkout names, when no terminal asked at fi
 igris project node accept|refuse [DIR]
 ```
 
+## Skills
+
+Skills in the open Agent Skills format (a folder with a `SKILL.md`), kept in the workspace with a scope. See [the skills guide](../guides/skills.md).
+
+### igris skill add / igris skill scope / igris skill list / igris skill remove
+
+```sh
+igris skill add PATH [--scope SCOPE]   # copy a skill folder to skills/<name>/ and commit it
+igris skill scope NAME SCOPE           # all, context:ID, organization:ID, or project:ID
+igris skill list [--json]
+igris skill remove NAME
+```
+
+`skill add` copies nothing when a file in the folder cannot enter a workspace (a link, a secret-like name or content, over 1 MB, a transcript or log) and names each one.
+
 ## Kits
 
 ### igris kit new / igris kit list / igris kit show
