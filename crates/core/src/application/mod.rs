@@ -18,6 +18,7 @@ pub mod rebuild;
 pub mod registry;
 pub mod secrets;
 pub mod session;
+pub mod skill_sources;
 pub mod skills;
 pub mod space;
 pub mod space_sync;

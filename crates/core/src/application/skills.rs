@@ -34,6 +34,18 @@ pub fn add(
     scope: Option<&str>,
     machine: &str,
 ) -> Result<Skill, String> {
+    add_with_source(root, folder, scope, None, machine)
+}
+
+/// [`add`], recording where the skill came from as the `[source]` table of
+/// its `skill.toml`; the folder's own `skill.toml`, if any, is left out.
+pub(crate) fn add_with_source(
+    root: &Path,
+    folder: &Path,
+    scope: Option<&str>,
+    source: Option<toml::Table>,
+    machine: &str,
+) -> Result<Skill, String> {
     if !fs::symlink_metadata(folder).is_ok_and(|metadata| metadata.is_dir()) {
         return Err(format!("{} is not a folder", folder.display()));
     }
@@ -72,9 +84,19 @@ pub fn add(
     }
     let relative = format!("{FOLDER}/{}", header.name);
     let destination = root.join(&relative);
-    copy_folder(folder, &destination)?;
-    if let Some(scope) = &scope {
-        let written = fs::write(destination.join(SKILL_SETTINGS), settings(scope, None));
+    if source.is_some() {
+        copy_folder_except(folder, &destination, &[SKILL_SETTINGS])?;
+    } else {
+        copy_folder(folder, &destination)?;
+    }
+    if scope.is_some() || source.is_some() {
+        let mut table = toml::Table::new();
+        if let Some(source) = source {
+            table.insert("source".to_owned(), toml::Value::Table(source));
+        }
+        let current = toml::to_string(&table).unwrap_or_default();
+        let text = settings(scope.as_ref().unwrap_or(&Scope::All), Some(&current));
+        let written = fs::write(destination.join(SKILL_SETTINGS), text);
         if let Err(error) = written {
             let _ = fs::remove_dir_all(&destination);
             return Err(format!("cannot write {SKILL_SETTINGS}: {error}"));
