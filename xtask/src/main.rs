@@ -1,9 +1,11 @@
 //! Repository tasks: `cargo xtask release` and `changes check` (see
 //! `release.rs`), and the documentation. `cargo xtask docs` writes the generated documentation
-//! (`docs/reference/mcp.md`, `llms.txt`, `llms-full.txt`); `--check` fails
+//! (`docs/reference/mcp.md`, `llms.txt`, `llms-full.txt`) and the brand
+//! assets (`assets/brand/*.svg`); `--check` fails
 //! when it is stale, when a page has no front matter, when a page is
 //! missing from `docs/SUMMARY.md`, or when the summary links a missing page.
 
+mod brand;
 mod changes;
 mod release;
 
@@ -448,6 +450,9 @@ fn run(check: bool, root: &Path) -> Result<Vec<String>, String> {
             }
         }
     }
+    for (path, text) in brand::files() {
+        generated.push((root.join(path), text));
+    }
     generated.push((root.join("llms.txt"), llms_index(&index)));
     generated.push((root.join("llms-full.txt"), llms_full(&full)));
 
@@ -598,6 +603,20 @@ mod tests {
         let llms = fs::read_to_string(root.0.join("llms.txt")).expect("llms");
         fs::write(root.0.join("llms.txt"), llms.replace('\n', "\r\n")).expect("crlf");
         assert_eq!(run(true, &root.0).expect("check"), Vec::<String>::new());
+    }
+
+    #[test]
+    fn brand_files_are_generated_with_the_docs() {
+        let root = summary_root("brand");
+        let problems = run(true, &root.0).expect("check");
+        assert!(
+            problems
+                .iter()
+                .any(|p| p == "assets/brand/igris-wordmark.svg is stale"),
+            "{problems:?}"
+        );
+        run(false, &root.0).expect("write");
+        assert!(root.0.join("assets/brand/igris-icon.svg").is_file());
     }
 
     #[test]

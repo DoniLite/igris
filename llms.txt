@@ -25,6 +25,7 @@ The whole documentation in one file: llms-full.txt.
 - [Releases and compatibility](https://github.com/DoniLite/igris/blob/main/docs/releases.md): What a release contains, what never breaks between versions, and how a change reaches a release.
 - [Security](https://github.com/DoniLite/igris/blob/main/docs/security.md): What Igris guarantees, what it does not, and where the real barriers are.
 - [Architecture](https://github.com/DoniLite/igris/blob/main/docs/architecture.md): The pieces of Igris and how they talk: the CLI, the MCP server, hooks, the daemon, and peers.
+- [Brand](https://github.com/DoniLite/igris/blob/main/docs/brand.md): Igris's palette, wordmark, icon, and terminal look, and how to use them.
 - [CLI reference](https://github.com/DoniLite/igris/blob/main/docs/reference/cli.md): Every igris command and flag, with what it does and an example.
 - [MCP tools reference](https://github.com/DoniLite/igris/blob/main/docs/reference/mcp.md): Every tool the Igris MCP server offers to a harness, with its parameters.
 - [HTTP API](https://github.com/DoniLite/igris/blob/main/docs/reference/api.md): The daemon's loopback HTTP API: authentication, scoping, and every endpoint.

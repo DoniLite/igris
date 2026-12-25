@@ -20,6 +20,7 @@
 - [Releases and compatibility](releases.md)
 - [Security](security.md)
 - [Architecture](architecture.md)
+- [Brand](brand.md)
 - Reference
   - [CLI reference](reference/cli.md)
   - [MCP tools reference](reference/mcp.md)
