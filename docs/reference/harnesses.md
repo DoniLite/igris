@@ -35,6 +35,20 @@ Harness directories follow `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, and `HERMES_HOME`,
 
 A project folder several harnesses share is written once. In a checkout, Igris writes only where the repository tracks nothing, never follows a link, and skips a checkout that is not a Git repository.
 
+### MCP servers of the workspace
+
+`igris setup` registers the workspace's MCP servers (see [the MCP servers guide](../guides/mcp.md)) as entries Igris owns. A stdio server's entry runs `igris mcp run <id>` (plus `--project <id>` in a project file); no secret is ever written to these files.
+
+| Harness | `all` servers | Scoped servers (in a checkout) | Remote entry |
+|---|---|---|---|
+| Claude Code | `claude mcp add-json --scope user <id>` | `.mcp.json`, `mcpServers` | `{"type": "http", "url": ...}` |
+| Codex | `config.toml`, `[mcp_servers.<id>]` | `.codex/config.toml` | `url = ...` |
+| OpenCode | `opencode.json`, `mcp.servers` | `opencode.json` | `{"type": "remote", "url": ...}` |
+| Hermes | a `config.yaml` snippet to paste | none: scoped servers do not reach it | `url: ...` |
+| Antigravity CLI | `config/mcp_config.json`, `mcpServers` | `.agents/mcp_config.json` | `{"serverUrl": ...}` |
+
+Igris records each checkout file it writes under `state/setup/skills.json` and its entries under `state/projects/`. It never writes a file the repository tracks, removes a file it created once its last entry is gone, and honors `igris skill sync --hide`.
+
 The MVP exposes Igris through a local MCP stdio process. Configure the executable path for each machine. The process resolves the registered project that contains the harness's active directory, or `--root` when supplied, and keeps that session's record in Igris memory. Each harness session starts its own server process.
 
 ## Codex

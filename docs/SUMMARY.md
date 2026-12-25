@@ -7,6 +7,7 @@
   - [Context and memory](guides/context-and-memory.md)
   - [Workspace](guides/workspace.md)
   - [Skills](guides/skills.md)
+  - [MCP servers](guides/mcp.md)
   - [Kits](guides/kits.md)
   - [Secrets](guides/secrets.md)
   - [Tasks and fleet](guides/tasks-and-fleet.md)
