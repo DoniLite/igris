@@ -96,6 +96,15 @@ fn skill_sync_installs_per_scope() {
             .all(|item| item.step == harness::skills::Step::Keep),
         "{planned:?}"
     );
+    let mut one = args.clone();
+    one.extend(strings(&["--harness", "claude-code"]));
+    let planned = plan_for(&one).expect("plan for one harness");
+    assert!(
+        planned
+            .iter()
+            .all(|item| item.step == harness::skills::Step::Keep),
+        "naming one harness never removes the others' copies: {planned:?}"
+    );
     let found = findings(&args).expect("findings");
     assert!(
         found.iter().any(|item| item

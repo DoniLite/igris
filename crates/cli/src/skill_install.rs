@@ -26,7 +26,7 @@ pub(super) fn sync(args: &[String]) -> Result<(), String> {
             let verb = if hidden { "hidden" } else { "shown" };
             println!(
                 "Igris's skill folders in {} are {verb} from Git{}",
-                checkout.display(),
+                shown(&checkout),
                 if lines.is_empty() {
                     String::new()
                 } else {
@@ -114,20 +114,24 @@ fn wanted(args: &[String]) -> Result<Found, String> {
             None => return Ok((Vec::new(), Vec::new(), None)),
         },
     };
-    let home = option_value(args, "--home").map(PathBuf::from);
+    // Recorded copies must name the same folder from any directory.
+    let home = option_value(args, "--home")
+        .map(|home| {
+            std::path::absolute(&home).map_err(|error| format!("cannot resolve {home}: {error}"))
+        })
+        .transpose()?;
     let chosen = super::setup::chosen_harnesses(args)?;
     let mut user_dirs = Vec::new();
     let mut project_folders: Vec<&str> = Vec::new();
     let mut without_projects = Vec::new();
+    // Every harness set up on this machine, plus those named: naming one
+    // never drops another's copies.
     for known in harnesses::ALL.iter() {
-        if !chosen.is_empty() && !chosen.iter().any(|name| name == known.name) {
-            continue;
-        }
         let Some(folders) = known.skills else {
             continue;
         };
         let config = known.config_dir(home.as_deref(), &|name| env::var(name).ok())?;
-        if chosen.is_empty() && !config.exists() {
+        if !config.exists() && !chosen.iter().any(|name| name == known.name) {
             continue;
         }
         user_dirs.extend(known.user_skills_dir(&config));
@@ -217,7 +221,7 @@ pub(super) fn findings(args: &[String]) -> Result<Vec<Finding>, String> {
                 Severity::Notice,
                 format!(
                     "{}: edited here; move the change into the workspace, or igris skill sync --apply --force",
-                    item.dir.display()
+                    shown(&item.dir)
                 ),
             ));
         }
@@ -268,7 +272,7 @@ fn plan_text(planned: &[Planned]) -> String {
     let mut text = String::from("== skills\n");
     let mut current = 0;
     for item in planned {
-        let dir = item.dir.display();
+        let dir = shown(&item.dir);
         let line = match &item.step {
             Step::Install => format!("+ {dir}"),
             Step::Update => format!("~ {dir}"),
@@ -296,13 +300,18 @@ fn plan_text(planned: &[Planned]) -> String {
     text
 }
 
+/// A path as Igris prints paths: with `/`.
+fn shown(path: &Path) -> String {
+    path.display().to_string().replace('\\', "/")
+}
+
 /// What to tell the person about Igris's new folders in a checkout.
 pub(super) fn announcement(checkout: &Path, added: &[String]) -> String {
     format!(
         "   added in {}, not tracked by Git: {}\n     commit them, add them to .gitignore, or run igris skill sync --hide {}",
-        checkout.display(),
+        shown(checkout),
         added.join(", "),
-        checkout.display()
+        shown(checkout)
     )
 }
 
