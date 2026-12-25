@@ -1,4 +1,9 @@
-# Igris
+<h1>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/brand/igris-wordmark.svg">
+    <img alt="igris" src="assets/brand/igris-wordmark-light.svg" width="240" height="120">
+  </picture>
+</h1>
 
 [![Rust CI](https://github.com/DoniLite/igris/actions/workflows/ci.yml/badge.svg)](https://github.com/DoniLite/igris/actions/workflows/ci.yml)
 [![Latest tag](https://img.shields.io/github/v/tag/DoniLite/igris?sort=semver&label=tag)](https://github.com/DoniLite/igris/tags)
