@@ -10,6 +10,9 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
+mod landing;
+use landing::render_landing;
+
 pub(crate) const SITE_URL: &str = "https://igris.donilite.me";
 const SITE_HOST: &str = "igris.donilite.me";
 const REPO_URL: &str = "https://github.com/DoniLite/igris";
@@ -170,8 +173,12 @@ fn build(root: &Path, out: &Path) -> Result<Vec<String>, String> {
 
     validate_links(&all_links, &headings_by_path, &mut problems);
 
-    write_file(&out.join("style.css"), STYLESHEET)?;
+    write_file(
+        &out.join("style.css"),
+        &format!("{STYLESHEET}{LANDING_STYLESHEET}"),
+    )?;
     write_file(&out.join("site.js"), SCRIPT)?;
+    write_file(&out.join("scene.js"), SCENE_SCRIPT)?;
     write_file(&out.join("sitemap.xml"), &render_sitemap(&sitemap_urls))?;
     write_file(&out.join("robots.txt"), &render_robots())?;
     write_file(&out.join("CNAME"), &format!("{SITE_HOST}\n"))?;
@@ -738,7 +745,12 @@ impl<'a> HtmlRenderer<'a> {
                     i += 1;
                 }
                 Event::Code(code) => {
-                    self.out.push_str("<code>");
+                    // Short spans (a flag, a command) stay on one line; long paths may wrap.
+                    self.out.push_str(if code.chars().count() <= 24 {
+                        "<code class=\"nowrap\">"
+                    } else {
+                        "<code>"
+                    });
                     self.out.push_str(&escape_html(code));
                     self.out.push_str("</code>");
                     i += 1;
@@ -852,186 +864,6 @@ fn split_sections(markdown: &str) -> Vec<(String, String)> {
         sections.push((title, lines.join("\n").trim().to_owned()));
     }
     sections
-}
-
-fn render_landing(
-    markdown: &str,
-    front_title: &str,
-    description: &str,
-    version: &str,
-) -> RenderedMarkdown {
-    let sections = split_sections(markdown);
-    let mut headings = Vec::new();
-    let mut links = Vec::new();
-    let mut hero_html = String::new();
-    let mut body_sections = String::new();
-
-    for (heading, content) in sections {
-        if heading.eq_ignore_ascii_case("Hero") {
-            let (tagline, copy, sh_cmd, ps_cmd) = parse_hero(&content);
-            let mut installs = String::new();
-            installs.push_str(&render_install_block("PowerShell", "powershell", &ps_cmd));
-            installs.push_str(&render_install_block("Shell", "sh", &sh_cmd));
-            hero_html = format!(
-                "<section class=\"hero\" aria-labelledby=\"hero-title\">\n\
-                 <img src=\"/assets/brand/igris-wordmark.svg\" alt=\"igris\" width=\"360\" height=\"180\" class=\"hero-wordmark\">\n\
-                 <h1 id=\"hero-title\">{}</h1>\n\
-                 <p class=\"hero-lead\">{}</p>\n\
-                 <div class=\"install-grid\">\n{installs}</div>\n\
-                 <div class=\"hero-actions\">\n\
-                   <a class=\"btn btn-primary\" href=\"/docs/getting-started/\">Get started</a>\n\
-                   <a class=\"btn btn-secondary\" href=\"/docs/\">Read the docs</a>\n\
-                 </div>\n\
-                 </section>\n",
-                escape_html(&tagline),
-                escape_html(&copy)
-            );
-            continue;
-        }
-        let slug = slugify(&heading);
-        headings.push(slug.clone());
-        let rendered = render_markdown(&content, "docs/landing.md", None);
-        headings.extend(rendered.headings);
-        links.extend(rendered.links);
-        let class = match heading.to_ascii_lowercase().as_str() {
-            "what it adds" => "landing-section card-grid-section",
-            "how it works" => "landing-section steps-section",
-            "works with" => "landing-section harness-section",
-            "safe by design" => "landing-section safety-section",
-            "get started" => "landing-section cta-section",
-            _ => "landing-section",
-        };
-        body_sections.push_str(&format!(
-            "<section class=\"{class}\" aria-labelledby=\"{slug}\">\n\
-             <h2 id=\"{slug}\">{} <a class=\"heading-anchor\" href=\"#{slug}\" aria-label=\"Link to {}\">#</a></h2>\n\
-             {}\
-             </section>\n",
-            escape_html(&heading),
-            escape_html(&heading),
-            rendered.html
-        ));
-    }
-
-    let page_title = if front_title.eq_ignore_ascii_case("Igris") {
-        "Igris: your coding agents, coordinated".to_owned()
-    } else {
-        format!("{front_title} · Igris")
-    };
-    let canonical = format!("{SITE_URL}/");
-    let json_ld = json!({
-        "@context": "https://schema.org",
-        "@graph": [
-            {
-                "@type": "SoftwareApplication",
-                "name": "Igris",
-                "applicationCategory": "DeveloperApplication",
-                "operatingSystem": "Windows, macOS, Linux",
-                "offers": {
-                    "@type": "Offer",
-                    "price": "0",
-                    "priceCurrency": "USD"
-                },
-                "url": canonical,
-                "downloadUrl": RELEASES_LATEST_URL,
-                "softwareVersion": version,
-                "license": "MIT",
-                "description": description
-            },
-            {
-                "@type": "WebSite",
-                "name": "Igris",
-                "url": canonical,
-                "description": description
-            }
-        ]
-    });
-    let head = render_head(&Head {
-        page_title: &page_title,
-        og_title: &page_title,
-        description,
-        canonical: &canonical,
-        og_type: "website",
-        json_ld: Some(&json_ld),
-        noindex: false,
-    });
-    let html = format!(
-        "<!DOCTYPE html>\n<html lang=\"en\">\n{head}<body>\n\
-         <a class=\"skip-link\" href=\"#main\">Skip to content</a>\n\
-         {}\
-         <main id=\"main\" class=\"landing\">\n{hero_html}{body_sections}</main>\n\
-         {}\
-         <script src=\"/site.js\" defer></script>\n</body>\n</html>\n",
-        render_header(false),
-        render_footer(version)
-    );
-    RenderedMarkdown {
-        html,
-        headings,
-        links,
-    }
-}
-
-fn parse_hero(content: &str) -> (String, String, String, String) {
-    let mut tagline = String::new();
-    let mut copy_parts = Vec::new();
-    let mut sh_cmd = SHELL_INSTALL.to_owned();
-    let mut ps_cmd = POWERSHELL_INSTALL.to_owned();
-    let mut in_fence: Option<String> = None;
-    let mut fence_buf = Vec::new();
-
-    for line in content.lines() {
-        if let Some(info) = line.strip_prefix("```") {
-            if let Some(lang) = in_fence.take() {
-                let cmd = fence_buf.join("\n").trim().to_owned();
-                fence_buf.clear();
-                if !cmd.is_empty() {
-                    if lang.eq_ignore_ascii_case("powershell") || lang.eq_ignore_ascii_case("ps1") {
-                        ps_cmd = cmd;
-                    } else if lang.eq_ignore_ascii_case("sh") || lang.eq_ignore_ascii_case("bash") {
-                        sh_cmd = cmd;
-                    }
-                }
-            } else {
-                in_fence = Some(info.trim().to_owned());
-            }
-            continue;
-        }
-        if in_fence.is_some() {
-            fence_buf.push(line);
-            continue;
-        }
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        if tagline.is_empty()
-            && let Some(inner) = trimmed
-                .strip_prefix("**")
-                .and_then(|s| s.strip_suffix("**"))
-        {
-            tagline = inner.to_owned();
-            continue;
-        }
-        copy_parts.push(trimmed);
-    }
-
-    if tagline.is_empty() {
-        tagline = "Your coding agents, coordinated.".to_owned();
-    }
-    (tagline, copy_parts.join(" "), sh_cmd, ps_cmd)
-}
-
-fn render_install_block(label: &str, lang: &str, cmd: &str) -> String {
-    format!(
-        "<div class=\"install-block\">\n\
-         <div class=\"install-label\">{}</div>\n\
-         <div class=\"code-block\" data-lang=\"{}\"><pre><code class=\"language-{}\">{}</code></pre></div>\n\
-         </div>\n",
-        escape_html(label),
-        escape_html(lang),
-        escape_html(lang),
-        escape_html(cmd)
-    )
 }
 
 fn render_doc_page(
@@ -1308,6 +1140,9 @@ fn render_head(head: &Head<'_>) -> String {
 }
 
 fn render_header(docs_active: bool) -> String {
+    let book = landing::pixel_icon("book", "pixel-icon");
+    let tag = landing::pixel_icon("tag", "pixel-icon");
+    let git = landing::pixel_icon("git", "pixel-icon");
     let docs_current = if docs_active {
         " aria-current=\"page\""
     } else {
@@ -1320,9 +1155,9 @@ fn render_header(docs_active: bool) -> String {
              <img src=\"/assets/brand/igris-wordmark.svg\" alt=\"igris\" width=\"96\" height=\"48\">\n\
            </a>\n\
            <nav class=\"header-nav\" aria-label=\"Primary\">\n\
-             <a href=\"/docs/\"{docs_current}>Docs</a>\n\
-             <a href=\"{RELEASES_LATEST_URL}\">Releases</a>\n\
-             <a href=\"{REPO_URL}\">GitHub</a>\n\
+             <a href=\"/docs/\"{docs_current}>{book}Docs</a>\n\
+             <a href=\"{RELEASES_LATEST_URL}\">{tag}Releases</a>\n\
+             <a href=\"{REPO_URL}\">{git}GitHub</a>\n\
            </nav>\n\
          </div>\n\
          </header>\n"
@@ -1562,8 +1397,19 @@ a:hover {
 }
 
 .header-nav a {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  padding: 0.3rem 0.55rem;
+  border: 2px solid transparent;
   color: var(--text);
   text-decoration: none;
+}
+
+.header-nav a:hover,
+.header-nav a:focus-visible {
+  border-color: var(--line);
+  background: var(--surface);
 }
 
 .header-nav a:hover,
@@ -1574,180 +1420,6 @@ a:hover {
 main {
   flex: 1;
   width: 100%;
-}
-
-.landing {
-  max-width: 68rem;
-  margin: 0 auto;
-  padding: 2rem 1rem 4rem;
-}
-
-.hero {
-  padding: 1.5rem 0 2.5rem;
-  border-bottom: 2px solid var(--line);
-}
-
-.hero-wordmark {
-  display: block;
-  width: min(360px, 100%);
-  height: auto;
-  margin-bottom: 1.5rem;
-}
-
-.hero h1 {
-  margin: 0 0 1rem;
-  font-size: clamp(1.75rem, 5vw, 2.75rem);
-  line-height: 1.15;
-  letter-spacing: -0.02em;
-  color: var(--text);
-}
-
-.hero-lead {
-  max-width: 44rem;
-  margin: 0 0 1.75rem;
-  font-size: 1.05rem;
-  color: var(--muted);
-}
-
-.install-grid {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: 1rem;
-  margin-bottom: 1.75rem;
-}
-
-.install-label {
-  font-family: var(--font-mono);
-  font-size: 0.8rem;
-  text-transform: uppercase;
-  letter-spacing: 0.06em;
-  color: var(--muted);
-  margin-bottom: 0.35rem;
-}
-
-.hero-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.75rem;
-}
-
-.btn {
-  display: inline-block;
-  padding: 0.65rem 1.2rem;
-  font-family: var(--font-mono);
-  font-size: 0.9rem;
-  font-weight: 700;
-  text-decoration: none;
-  border: 2px solid var(--line);
-  box-shadow: 4px 4px 0 var(--shadow);
-  transition: transform 0.08s ease;
-}
-
-.btn-primary {
-  background: var(--amber);
-  color: var(--bg);
-  border-color: var(--amber);
-}
-
-.btn-primary:hover {
-  background: var(--hot);
-  border-color: var(--hot);
-  color: var(--bg);
-}
-
-.btn-secondary {
-  background: var(--surface);
-  color: var(--text);
-}
-
-.btn-secondary:hover {
-  border-color: var(--amber);
-  color: var(--amber);
-}
-
-.landing-section {
-  padding: 2.5rem 0;
-  border-bottom: 2px solid var(--line);
-}
-
-.landing-section:last-child {
-  border-bottom: none;
-}
-
-.landing-section h2 {
-  margin: 0 0 1.25rem;
-  font-size: 1.5rem;
-  color: var(--amber);
-}
-
-.card-grid-section ul,
-.safety-section ul {
-  list-style: none;
-  padding: 0;
-  margin: 0;
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: 1rem;
-}
-
-.card-grid-section li,
-.safety-section li {
-  background: var(--surface);
-  border: 2px solid var(--line);
-  box-shadow: 4px 4px 0 var(--shadow);
-  padding: 1rem 1.15rem;
-}
-
-.steps-section ol {
-  list-style: none;
-  padding: 0;
-  margin: 0;
-  counter-reset: step;
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: 1rem;
-}
-
-.steps-section li {
-  counter-increment: step;
-  background: var(--surface);
-  border: 2px solid var(--line);
-  box-shadow: 4px 4px 0 var(--shadow);
-  padding: 1rem 1.15rem;
-}
-
-.steps-section li::before {
-  content: "0" counter(step);
-  display: block;
-  font-family: var(--font-mono);
-  font-weight: 700;
-  color: var(--amber);
-  margin-bottom: 0.35rem;
-}
-
-.harness-section ul {
-  list-style: none;
-  padding: 0;
-  margin: 0;
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.65rem;
-}
-
-.harness-section li {
-  background: var(--surface);
-  border: 2px solid var(--line);
-  padding: 0.45rem 0.85rem;
-  font-family: var(--font-mono);
-  font-size: 0.9rem;
-}
-
-.cta-section p {
-  background: var(--surface);
-  border: 2px solid var(--amber);
-  box-shadow: 4px 4px 0 var(--shadow);
-  padding: 1.1rem 1.25rem;
-  margin: 0;
 }
 
 .docs-layout {
@@ -1893,13 +1565,26 @@ article hr {
   text-decoration: none;
   font-family: var(--font-mono);
   font-weight: 400;
-  opacity: 0.65;
+  opacity: 0;
+  transition: opacity 0.12s ease;
 }
 
+h2:hover > .heading-anchor,
+h3:hover > .heading-anchor,
 .heading-anchor:hover,
 .heading-anchor:focus-visible {
   color: var(--amber);
   opacity: 1;
+}
+
+code.nowrap {
+  white-space: nowrap;
+}
+
+.pixel-icon {
+  width: 14px;
+  height: 14px;
+  flex: none;
 }
 
 code {
@@ -1911,7 +1596,8 @@ code {
 }
 
 .code-block {
-  position: relative;
+  display: flex;
+  align-items: flex-start;
   margin: 0 0 1.15rem;
   background: var(--surface);
   border: 2px solid var(--line);
@@ -1919,8 +1605,10 @@ code {
 }
 
 .code-block pre {
+  flex: 1;
+  min-width: 0;
   margin: 0;
-  padding: 0.95rem 4.75rem 0.95rem 1rem;
+  padding: 0.95rem 1rem;
   overflow-x: auto;
   font-family: var(--font-mono);
   font-size: 0.87rem;
@@ -1935,9 +1623,8 @@ code {
 }
 
 .copy-btn {
-  position: absolute;
-  top: 0.45rem;
-  right: 0.45rem;
+  flex: none;
+  margin: 0.45rem 0.45rem 0 0;
   background: var(--bg);
   color: var(--amber);
   border: 2px solid var(--line);
@@ -2066,18 +1753,6 @@ tr:last-child td {
 }
 
 @media (min-width: 48rem) {
-  .card-grid-section ul {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-
-  .steps-section ol {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-  }
-
-  .safety-section ul {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-
   .pager {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
@@ -2117,6 +1792,10 @@ tr:last-child td {
 }
 "#;
 
+/// The landing page's styles: its backdrop, the scene, and the rows.
+const LANDING_STYLESHEET: &str = include_str!("site/landing.css");
+/// Draws and plays the landing page's scene into the SVG the page leaves for it.
+const SCENE_SCRIPT: &str = include_str!("site/scene.js");
 const SCRIPT: &str = r#"(function () {
   var blocks = document.querySelectorAll('.code-block');
   for (var i = 0; i < blocks.length; i++) {
@@ -2288,6 +1967,30 @@ mod tests {
         assert!(html.contains("\"BreadcrumbList\""));
         assert!(html.contains("\\u003cscript\\u003e"));
         assert!(!html.contains("<script>."));
+    }
+
+    #[test]
+    fn the_build_writes_the_scene_script_and_header_icons() {
+        let root = TestRoot::new("scene");
+        root.seed_minimal();
+        let problems = run(false, &root.0).expect("build");
+        assert!(problems.is_empty(), "{problems:?}");
+        let scene = fs::read_to_string(root.0.join("target/site/scene.js")).expect("scene.js");
+        assert!(scene.contains("scene-svg"));
+        let docs = fs::read_to_string(root.0.join("target/site/docs/index.html")).expect("docs");
+        assert!(docs.contains("<nav class=\"header-nav\" aria-label=\"Primary\">\n<a href=\"/docs/\" aria-current=\"page\"><svg class=\"pixel-icon\""));
+    }
+
+    #[test]
+    fn short_inline_code_does_not_break_across_lines_and_long_code_may() {
+        let html = render_markdown(
+            "Run `igris setup --apply` or `%LOCALAPPDATA%\\Programs\\Igris\\bin\\igris.exe`.",
+            "docs/x.md",
+            None,
+        )
+        .html;
+        assert!(html.contains("<code class=\"nowrap\">igris setup --apply</code>"));
+        assert!(html.contains("<code>%LOCALAPPDATA%"));
     }
 
     #[test]
