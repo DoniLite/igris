@@ -135,6 +135,7 @@ pub fn check_pull_request(changed: &[Change], body: &str, head_ref: &str) -> Res
                 && change.path.starts_with("changes/")
                 && change.path.ends_with(".md")
                 && change.path != "changes/README.md"
+                && change.path != "changes/release.md"
         })
         || body.lines().any(|line| line.trim() == NO_CHANGE)
     {
@@ -169,8 +170,68 @@ fn is_release(changed: &[Change], head_ref: &str) -> bool {
         })
 }
 
+/// The release note, `changes/release.md`: an optional `bump: minor` in
+/// front matter, then the summary and highlights that open the version's
+/// changelog section and its release page.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Release {
+    pub minor: bool,
+    pub intro: String,
+}
+
+/// Reads the release note's text.
+pub fn parse_release(text: &str) -> Result<Release, String> {
+    let text = text.replace("\r\n", "\n");
+    let (header, body) = match text.strip_prefix("---\n") {
+        Some(rest) => rest
+            .split_once("\n---\n")
+            .ok_or("changes/release.md: close the front matter with `---`")?,
+        None => ("", text.as_str()),
+    };
+    let mut minor = false;
+    for line in header.lines().filter(|line| !line.trim().is_empty()) {
+        match line
+            .split_once(':')
+            .map(|(key, value)| (key.trim(), value.trim()))
+        {
+            Some(("bump", "minor")) => minor = true,
+            Some(("bump", other)) => {
+                return Err(format!(
+                    "changes/release.md: `bump` can only be `minor`, not `{other}`"
+                ));
+            }
+            _ => {
+                return Err(format!(
+                    "changes/release.md: unknown front matter line `{line}`"
+                ));
+            }
+        }
+    }
+    let intro = body.trim().to_owned();
+    if intro.is_empty() {
+        return Err("changes/release.md: write the release's summary".to_owned());
+    }
+    if intro.lines().any(|line| line.starts_with('#')) {
+        return Err(
+            "changes/release.md: no heading; the changelog types follow the summary".to_owned(),
+        );
+    }
+    Ok(Release { minor, intro })
+}
+
 /// The version after `current` for fragments of these types.
+#[cfg(test)]
 pub fn next_version(current: &str, kinds: &[&str]) -> Result<String, String> {
+    next_version_with(current, kinds, false)
+}
+
+/// The version after `current` for fragments of these types, a minor one
+/// when `force_minor` (the release note asks for it).
+pub fn next_version_with(
+    current: &str,
+    kinds: &[&str],
+    force_minor: bool,
+) -> Result<String, String> {
     if kinds.is_empty() {
         return Err("no changelog fragment in changes/: nothing to release".to_owned());
     }
@@ -187,9 +248,10 @@ pub fn next_version(current: &str, kinds: &[&str]) -> Result<String, String> {
             "version {current}: the release policy sets bump rules for 0.x only"
         ));
     }
-    if kinds
-        .iter()
-        .any(|kind| matches!(*kind, "breaking" | "removed"))
+    if force_minor
+        || kinds
+            .iter()
+            .any(|kind| matches!(*kind, "breaking" | "removed"))
     {
         Ok(format!("0.{}.0", minor + 1))
     } else {
@@ -198,8 +260,22 @@ pub fn next_version(current: &str, kinds: &[&str]) -> Result<String, String> {
 }
 
 /// The changelog section for a version released on `date`.
+#[cfg(test)]
 pub fn section(version: &str, date: &str, fragments: &[Fragment]) -> String {
+    section_with(version, date, None, fragments)
+}
+
+/// The changelog section, opened by the release note's `intro`.
+pub fn section_with(
+    version: &str,
+    date: &str,
+    intro: Option<&str>,
+    fragments: &[Fragment],
+) -> String {
     let mut out = format!("## {version} ({date})\n");
+    if let Some(intro) = intro {
+        out.push_str(&format!("\n{intro}\n"));
+    }
     for (kind, heading) in KINDS {
         let items: Vec<&Fragment> = fragments.iter().filter(|f| f.kind == *kind).collect();
         if items.is_empty() {
@@ -387,6 +463,86 @@ mod tests {
         let release = touched(&["CHANGELOG.md", "Cargo.toml"]);
         assert!(check_pull_request(&release, "", "release/main").is_err());
         assert!(check_pull_request(&release, "", "release/v0.1.1-x").is_err());
+    }
+
+    #[test]
+    fn the_release_note_gives_an_intro_and_may_ask_for_a_minor() {
+        let note =
+            parse_release("---\nbump: minor\n---\n\nThe interactive CLI.\n\n- Welcome screen.\n")
+                .unwrap();
+        assert_eq!(
+            note,
+            Release {
+                minor: true,
+                intro: "The interactive CLI.\n\n- Welcome screen.".to_owned()
+            }
+        );
+        let plain = parse_release("A summary.\r\n").unwrap();
+        assert_eq!(
+            plain,
+            Release {
+                minor: false,
+                intro: "A summary.".to_owned()
+            }
+        );
+        assert!(
+            parse_release("---\nbump: major\n---\nX.\n")
+                .unwrap_err()
+                .contains("minor")
+        );
+        assert!(parse_release("---\ntype: added\n---\nX.\n").is_err());
+        assert!(
+            parse_release("---\nbump: minor\n---\n\n")
+                .unwrap_err()
+                .contains("summary")
+        );
+        assert!(
+            parse_release("### Added\n\n- X.\n")
+                .unwrap_err()
+                .contains("heading")
+        );
+    }
+
+    #[test]
+    fn a_minor_can_be_asked_for_without_a_breaking_change() {
+        assert_eq!(
+            next_version_with("0.1.2", &["added"], true).unwrap(),
+            "0.2.0"
+        );
+        assert_eq!(
+            next_version_with("0.1.2", &["breaking"], true).unwrap(),
+            "0.2.0"
+        );
+        assert!(
+            next_version_with("0.1.2", &[], true).is_err(),
+            "still needs fragments"
+        );
+    }
+
+    #[test]
+    fn the_intro_comes_first_in_the_section() {
+        let text = section_with(
+            "0.2.0",
+            "2027-01-05",
+            Some("The CLI.\n\n- Welcome."),
+            &[fragment("added", "New.")],
+        );
+        assert_eq!(
+            text,
+            "## 0.2.0 (2027-01-05)\n\nThe CLI.\n\n- Welcome.\n\n### Added\n\n- New.\n"
+        );
+    }
+
+    #[test]
+    fn the_release_note_is_not_a_fragment() {
+        assert!(
+            check_pull_request(
+                &touched(&["crates/core/src/lib.rs", "changes/release.md"]),
+                "",
+                "x"
+            )
+            .is_err()
+        );
     }
 
     #[test]

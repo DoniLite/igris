@@ -9,7 +9,7 @@ kind = "none"
 
 [[functions]]
 name = "preview"
-description = "The next version and the changelog section the fragments in changes/ make, without changing anything."
+description = "The next version, the changelog section the fragments and the release note in changes/ make, and the release page, without changing anything."
 run = ["cargo", "xtask", "release", "preview"]
 input = "args"
 time_limit = 900

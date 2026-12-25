@@ -14,4 +14,20 @@ type: fixed
 - The text is one to three sentences for the people using Igris: what changes for them, not how the code changed.
 - A pull request with no user-visible change adds no fragment and says `No user-visible change.` on a line of its description. Changes to `docs/`, tests, and Markdown files need none.
 
-`cargo xtask changes check` validates the fragments. The release kit gathers them into the next `CHANGELOG.md` section and removes them.
+## The release note
+
+`changes/release.md` is optional and is not a fragment. It holds the summary that opens the next release's changelog section and its release page. It may add a few highlights as a list, but no headings. It may ask for a minor version:
+
+```markdown
+---
+bump: minor
+---
+
+The interactive CLI: a welcome screen, questions for missing values, and readable output.
+
+- `igris` alone shows where things stand and what to do next.
+```
+
+Without `bump: minor`, the version follows the fragments.
+
+`cargo xtask changes check` validates the fragments and the release note. The release kit gathers them into the next `CHANGELOG.md` section and removes them.
