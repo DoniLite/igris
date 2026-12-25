@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 #[derive(Debug, Clone, PartialEq)]
 pub struct Registration {
     /// Names the entry in output and in the state file name.
-    pub name: &'static str,
+    pub name: String,
     pub program: &'static str,
     /// Succeeds when an entry with this name exists, whoever added it.
     pub check: Vec<String>,
@@ -20,6 +20,8 @@ pub struct Registration {
     pub remove: Vec<String>,
     /// What Igris registers, recorded to recognize its own entry.
     pub value: Value,
+    /// No longer wanted: taken out if Igris registered it, as on remove.
+    pub retired: bool,
 }
 
 /// Runs `program` with arguments; `Ok(true)` on success, `Ok(false)` on a
@@ -74,7 +76,7 @@ pub fn prepare_registrations(
             let present = run(registration.program, &registration.check)
                 .map_err(|error| format!("cannot run `{}`: {error}", registration.program))?;
             let ours = recorded.is_some();
-            let action = match (remove, ours, present) {
+            let action = match (remove || registration.retired, ours, present) {
                 (false, true, true) if recorded.as_ref() == Some(&registration.value) => {
                     RegistrationAction::UpToDate
                 }
@@ -144,7 +146,7 @@ mod tests {
         let mut setup = setup(dir);
         setup.files.clear();
         setup.registrations.push(Registration {
-            name: "mcp-server",
+            name: "mcp-server".to_owned(),
             program: "claude",
             check: words(&["mcp", "get", "igris"]),
             add: words(&[
@@ -157,6 +159,7 @@ mod tests {
             ]),
             remove: words(&["mcp", "remove", "--scope", "user", "igris"]),
             value,
+            retired: false,
         });
         setup
     }

@@ -30,6 +30,12 @@ pub const HARNESS: Harness = Harness {
         legacy_user: Some("antigravity/skills"),
         project: Some(".agents/skills"),
     }),
+    mcp: Some(harness::mcp::McpFormat {
+        style: harness::mcp::McpStyle::Antigravity,
+        user_file: Some("config/mcp_config.json"),
+        project_file: Some(".agents/mcp_config.json"),
+        key: &["mcpServers"],
+    }),
 };
 
 /// User-level setup in `~/.gemini/config/`: the `igris` named hook
@@ -51,7 +57,7 @@ pub fn setup(exe: &str, home: &Path) -> Setup {
                 format: Format::Json,
                 lists: Vec::new(),
                 keys: vec![ManagedKey {
-                    path: vec!["igris"],
+                    path: harness::key_path(&["igris"]),
                     value: json!({
                         "SessionStart": [handler(&["hook", "session-start", "--harness", "antigravity"])],
                         // Every tool, so a stop signal holds at the next call
@@ -66,7 +72,7 @@ pub fn setup(exe: &str, home: &Path) -> Setup {
                 format: Format::Json,
                 lists: Vec::new(),
                 keys: vec![ManagedKey {
-                    path: vec!["mcpServers", "igris"],
+                    path: harness::key_path(&["mcpServers", "igris"]),
                     value: json!({"command": exe, "args": ["mcp", "serve"]}),
                 }],
             },

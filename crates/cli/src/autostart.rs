@@ -46,7 +46,7 @@ pub(super) fn setup(os: &str, exe: &str, registry: &str, home: &Path) -> Setup {
                 args
             };
             setup.registrations.push(Registration {
-                name: "logon",
+                name: "logon".to_owned(),
                 program: "reg",
                 check: value(&["query"]),
                 add: {
@@ -57,6 +57,7 @@ pub(super) fn setup(os: &str, exe: &str, registry: &str, home: &Path) -> Setup {
                 },
                 remove: value(&["delete", "/f"]),
                 value: json!(command),
+                retired: false,
             });
         }
         "macos" => setup.files.push(SetupFile {
@@ -81,12 +82,13 @@ pub(super) fn setup(os: &str, exe: &str, registry: &str, home: &Path) -> Setup {
                 args
             };
             setup.registrations.push(Registration {
-                name: "systemd",
+                name: "systemd".to_owned(),
                 program: "systemctl",
                 check: systemctl("is-enabled"),
                 add: systemctl("enable"),
                 remove: systemctl("disable"),
                 value: json!(UNIT),
+                retired: false,
             });
         }
     }

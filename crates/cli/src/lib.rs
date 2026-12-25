@@ -13,6 +13,7 @@ mod hook;
 mod idea;
 mod kit;
 mod mcp;
+mod mcp_install;
 mod mcp_servers;
 mod memory;
 mod models;

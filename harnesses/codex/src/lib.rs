@@ -31,6 +31,12 @@ pub const HARNESS: Harness = Harness {
         legacy_user: None,
         project: Some(".agents/skills"),
     }),
+    mcp: Some(harness::mcp::McpFormat {
+        style: harness::mcp::McpStyle::Codex,
+        user_file: Some("config.toml"),
+        project_file: Some(".codex/config.toml"),
+        key: &["mcp_servers"],
+    }),
 };
 
 pub const ADAPTER: Adapter = Adapter {
@@ -207,7 +213,7 @@ pub fn setup(exe: &str, home: &Path) -> Setup {
                 format: Format::Toml,
                 lists: Vec::new(),
                 keys: vec![ManagedKey {
-                    path: vec!["mcp_servers", "igris"],
+                    path: harness::key_path(&["mcp_servers", "igris"]),
                     value: json!({"command": exe, "args": ["mcp", "serve"]}),
                 }],
             },

@@ -920,6 +920,7 @@ mod tests {
                 "id = \"x\"\ncommand = [\"a\"]\nsecrets = [\"../t\"]\n",
                 "secret",
             ),
+            ("id = \"igris\"\ncommand = [\"a\"]\n", "Igris's own"),
         ] {
             let found = problem("m.toml", &format!("type = \"mcp\"\nschema = 1\n{text}"));
             assert!(found.message.contains(expected), "{text}: {found:?}");

@@ -26,6 +26,9 @@ pub struct McpFile {
 pub fn validate(text: &str) -> Result<McpFile, String> {
     let file: McpFile =
         toml::from_str(text).map_err(|error| format!("mcp: {}", error.message()))?;
+    if file.id == "igris" {
+        return Err("`igris` names Igris's own server: choose another id".to_owned());
+    }
     match (&file.command, &file.url) {
         (Some(_), Some(_)) => {
             return Err("an mcp server has a `command` or a `url`, not both".to_owned());
