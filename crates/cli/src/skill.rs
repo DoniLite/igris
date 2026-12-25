@@ -1,5 +1,5 @@
-//! `igris skill add|scope|list|remove`: skills kept in the workspace
-//! (spec 0018 S1).
+//! `igris skill add|scope|list|remove|sync`: skills kept in the workspace
+//! (spec 0018 S1) and installed into harnesses (S2).
 
 use igris::application::skills::{self, Skill};
 use std::path::Path;
@@ -7,6 +7,9 @@ use std::path::Path;
 use super::{option_value, parse_path};
 
 pub(crate) fn run(command: &str, args: &[String]) -> Result<(), String> {
+    if command == "sync" {
+        return super::skill_install::sync(args);
+    }
     let registry_path = parse_path(args)?;
     let root = super::space::root(&registry_path, args)?;
     let machine = super::space::machine(&registry_path);
@@ -70,7 +73,7 @@ pub(crate) fn run(command: &str, args: &[String]) -> Result<(), String> {
             Ok(())
         }
         other => Err(format!(
-            "unknown command `skill {other}`: use skill add, scope, list, or remove"
+            "unknown command `skill {other}`: use skill add, scope, list, remove, or sync"
         )),
     }
 }

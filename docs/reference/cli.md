@@ -223,6 +223,18 @@ igris skill remove NAME
 
 `skill add` copies nothing when a file in the folder cannot enter a workspace (a link, a secret-like name or content, over 1 MB, a transcript or log) and names each one.
 
+### igris skill sync
+
+Installs the workspace's skills into each harness, by scope. Preview by default; `--apply` writes. `igris setup` runs the same step, and the daemon runs it after the workspace changes.
+
+```sh
+igris skill sync [--apply] [--force] [--harness NAME]... [--home DIR]
+igris skill sync --hide CHECKOUT     # keep Igris's skill folders in CHECKOUT out of Git
+igris skill sync --unhide CHECKOUT   # take those lines out again
+```
+
+A skill scoped `all` goes to each set-up harness's user skills folder. A narrower scope goes to the project skills folders (`.claude/skills/`, `.agents/skills/`) of the checkouts it covers, never to the user folders. A copy is replaced or removed only while it still holds what Igris wrote: an edited copy waits for `--force`, a folder Igris did not write and a folder the repository tracks are left alone, and a copy you commit becomes yours. New folders in a checkout are announced; commit them, add them to `.gitignore`, or hide them with `--hide`, which writes `.git/info/exclude`, never `.gitignore`.
+
 ## Kits
 
 ### igris kit new / igris kit list / igris kit show

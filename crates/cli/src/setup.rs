@@ -1,5 +1,5 @@
 //! `igris setup`: adds the Igris MCP server and hooks to each harness's
-//! user configuration. Preview by default; `--apply` writes; `--remove`
+//! user configuration, and installs the workspace's skills. Preview by default; `--apply` writes; `--remove`
 //! takes out what Igris added.
 
 use harness::setup::{self, RegistrationAction, Setup};
@@ -85,6 +85,10 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
             println!("   error: {error}");
             failed = true;
         }
+    }
+    if let Err(error) = super::skill_install::report(args, apply, remove) {
+        println!("   error: {error}");
+        failed = true;
     }
     if !apply {
         println!("\nPreview only. Run again with --apply to write these changes.");
@@ -301,7 +305,7 @@ fn validate_peer_listener(listen: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn chosen_harnesses(args: &[String]) -> Result<Vec<String>, String> {
+pub(super) fn chosen_harnesses(args: &[String]) -> Result<Vec<String>, String> {
     let mut chosen = Vec::new();
     for pair in args.windows(2) {
         if pair[0] == "--harness" {
