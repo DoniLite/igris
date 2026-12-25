@@ -234,7 +234,7 @@ pub(super) fn render_landing(
                 rows.push_str(&format!(
                     "<article class=\"feature-row\">\n\
                      <div class=\"feature-text\">\n<h3 id=\"{row_slug}\">{}{}</h3>\n{}</div>\n\
-                     <div class=\"feature-art\" aria-hidden=\"true\">{}</div>\n\
+                     <div class=\"feature-art\" data-art=\"{icon}\" aria-hidden=\"true\">{}</div>\n\
                      </article>\n",
                     pixel_icon(icon, "pixel-icon"),
                     escape_html(&title),
@@ -444,6 +444,10 @@ mod tests {
                 .contains("<h3 id=\"pick-up-where-another-agent-stopped\">")
         );
         assert!(rendered.html.contains("class=\"pixel-icon\""));
+        assert!(
+            rendered.html.contains("data-art=\"rec\"")
+                && rendered.html.contains("data-art=\"task\"")
+        );
         assert!(
             rendered
                 .links

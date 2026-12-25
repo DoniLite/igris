@@ -374,14 +374,19 @@
 .feature-art {
   display: grid;
   place-items: center;
-  height: 150px;
+  min-height: 170px;
   background: radial-gradient(closest-side, rgba(240, 166, 64, 0.1), transparent);
 }
 
 .feature-icon {
-  width: 84px;
-  height: 84px;
-  filter: drop-shadow(6px 6px 0 #0B0806);
+  width: 56px;
+  height: 56px;
+}
+
+.feature-art svg:not(.feature-icon) {
+  width: 100%;
+  max-width: 360px;
+  height: auto;
 }
 
 .steps-section ol {

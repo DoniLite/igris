@@ -13,7 +13,7 @@
   var NS = "http://www.w3.org/2000/svg";
   var MONO = "ui-monospace, 'Cascadia Code', Consolas, monospace";
   var DIM = "#3A2E24";
-  var C = { ctx: "#F0A640", rec: "#EFE3CF", task: "#7FC8A9", deny: "#E5604D" };
+  var C = { ctx: "#F0A640", rec: "#EFE3CF", task: "#7FC8A9", deny: "#E5604D", kit: "#C9A0DC", key: "#E8C86A" };
 
   function el(name, attrs, parent) {
     var node = document.createElementNS(NS, name);
@@ -32,7 +32,9 @@
     ctx: ["#####..", "#...##.", "#.+..#.", "#.+++#.", "#.....#", "#.+++.#", "#######"],
     rec: [".#####.", "#.....#", "#.+++.#", "#.....#", "#.++..#", "#.....#", ".#####."],
     task: ["...#...", "..###..", ".#####.", "#######", "#..+..#", "#.+++.#", "#######"],
-    deny: [".#####.", "#.....#", "#.+.+.#", "#..+..#", "#.+.+.#", ".#...#.", "..###.."]
+    deny: [".#####.", "#.....#", "#.+.+.#", "#..+..#", "#.+.+.#", ".#...#.", "..###.."],
+    kit: ["..###..", "###.###", "#######", "#..+..#", "#.+++.#", "#..+..#", "#######"],
+    key: [".###...", "#...#..", "#.+.#..", "#...#..", ".####..", "...####", "...#.##"]
   };
   function icon(name, parent, x, y, size) {
     var g = el("g", {}, parent);
@@ -116,17 +118,18 @@
   function agent(k) {
     var a = nodes[k], s = L.px, w = 10 * s;
     var g = el("g", { "class": "scene-agent", tabindex: 0, role: "button", "aria-label": NAMES[k] });
-    el("rect", { "class": "scene-halo", x: a.x - w / 2 - 10, y: a.y - 6, width: w + 20, height: 10 * s + 40, fill: "rgba(240,166,64,.08)", stroke: ACCENT[k], "stroke-width": 2, "stroke-dasharray": "3 3" }, g);
-    el("rect", { x: a.x - w / 2 - 10, y: a.y - 6, width: w + 20, height: 10 * s + 40, fill: "transparent" }, g);
+    a.halo = el("rect", { "class": "scene-halo", fill: "rgba(240,166,64,.08)", stroke: ACCENT[k], "stroke-width": 2, "stroke-dasharray": "3 3" }, g);
+    a.hit = el("rect", { fill: "transparent" }, g);
+    a.body = el("g", {}, g);
     HATS[k].concat(BODY).forEach(function (row, j) {
       for (var i = 0; i < row.length; i++) {
         var c = row[i];
         if (c === ".") continue;
-        el("rect", { x: a.x - w / 2 + i * s, y: a.y + j * s, width: s, height: s, fill: c === "#" ? "#EFE3CF" : c === "o" ? ACCENT[k] : "#15110E" }, g);
+        el("rect", { x: a.x - w / 2 + i * s, y: a.y + j * s, width: s, height: s, fill: c === "#" ? "#EFE3CF" : c === "o" ? ACCENT[k] : "#15110E" }, a.body);
       }
     });
-    text(g, a.x, a.y + 10 * s + 16, NAMES[k], 14, "#EFE3CF");
-    a.bubble = text(g, a.x, a.y + 10 * s + 32, "", 12, "#A8957D");
+    text(a.body, a.x, a.y + 10 * s + 16, NAMES[k], 14, "#EFE3CF");
+    a.bubble = text(a.body, a.x, a.y + 10 * s + 32, "", 12, "#A8957D");
     a.group = g;
     function on() { focus(k); tipAt(g, '<div class="scene-tip-head">' + NAMES[k] + "</div>" + status[k] + '<div class="scene-tip-muted">connected through MCP and hooks</div>'); }
     function off() { focus(null); hideTip(); }
@@ -146,6 +149,12 @@
     m.bubble = text(g, m.x + 60, m.y + 68, "", 12, "#A8957D");
   }
 
+  // The frame around an agent follows its name and its status, whatever their length.
+  function fit(a) {
+    var b = a.body.getBBox(), box = { x: b.x - 10, y: b.y - 8, width: b.width + 20, height: b.height + 14 };
+    for (var key in box) { a.halo.setAttribute(key, box[key]); a.hit.setAttribute(key, box[key]); }
+  }
+
   function focus(k) {
     svg.classList.toggle("dim", !!k);
     Object.keys(nodes).forEach(function (n) {
@@ -162,6 +171,7 @@
     var n = nodes[k];
     if (!n) return;
     n.bubble.textContent = value;
+    if (n.body) fit(n);
     if (n.leds) n.leds.forEach(function (led, i) {
       led.setAttribute("fill", value.indexOf("running") >= 0 ? (i === 0 ? C.task : C.ctx) : value.indexOf("done") >= 0 ? C.task : DIM);
     });
@@ -177,19 +187,20 @@
   }
   function hideTip() { tip.classList.remove("show"); paused = false; }
 
-  var paused = false, run = 0;
+  // Paused while a packet is hovered, and while the scene is off screen.
+  var paused = false, offscreen = false, run = 0;
   function frame(fn) { window.requestAnimationFrame(fn); }
   function sleep(ms) {
     return new Promise(function (resolve) {
       var left = ms, last = performance.now();
-      (function tick(now) { if (!paused) left -= now - last; last = now; left <= 0 ? resolve() : frame(tick); })(last);
+      (function tick(now) { if (!paused && !offscreen) left -= now - last; last = now; left <= 0 ? resolve() : frame(tick); })(last);
     });
   }
   function move(p, from, to, ms) {
     return new Promise(function (resolve) {
       var t = 0, last = performance.now();
       (function step(now) {
-        if (!paused) t += (now - last) / ms;
+        if (!paused && !offscreen) t += (now - last) / ms;
         last = now;
         var k = Math.min(t, 1), e = k < 0.5 ? 2 * k * k : 1 - Math.pow(-2 * k + 2, 2) / 2;
         p.setAttribute("transform", "translate(" + (from.x + (to.x - from.x) * e - 11) + "," + (from.y + (to.y - from.y) * e - 11) + ")");
@@ -318,6 +329,127 @@
   tabs.forEach(function (tab, i) {
     tab.addEventListener("click", function (e) { e.stopPropagation(); auto = false; start(i); });
   });
+
+  // The rows under "What it does": a small looping scene each, played while on screen.
+  var ART = {
+    rec: { agents: [["claude", 60, 28], ["codex", 300, 28]], hub: [180, 92], legs: [["claude", "hub", "rec"], ["hub", "codex", "rec"]], caption: "Codex picks up Claude's record" },
+    task: { agents: [["claude", 44, 46]], hub: [150, 92], boxes: [["worktree", 262, 16], ["mini PC", 262, 66], ["server", 262, 116]],
+      legs: [["claude", "hub", "task"], ["hub", "worktree", "task", 0], ["hub", "mini PC", "task", 150], ["hub", "server", "task", 300]], caption: "one task each, in parallel" },
+    ctx: { agents: [["antigravity", 280, 40]], hub: [100, 92], legs: [["hub", "antigravity", "ctx"]], caption: "a new session gets the project" },
+    deny: { agents: [["opencode", 70, 40]], hub: [250, 92], legs: [["opencode", "hub", "deny"], ["stamp"], ["hub", "opencode", "deny"]], caption: "read .env: denied" },
+    kit: { hub: [90, 92], boxes: [["mini PC", 256, 30], ["server", 256, 104]], legs: [["hub", "mini PC", "kit", 0], ["hub", "server", "kit", 200]], caption: "the same kit on every machine" },
+    key: { boxes: [["model", 262, 52]], legs: [["keyloop"]], caption: "the key never leaves the machine" }
+  };
+
+  function drawArt(holder, kind) {
+    var spec = ART[kind];
+    if (!spec) return;
+    var s = document.createElementNS(NS, "svg");
+    s.setAttribute("viewBox", "0 0 360 170");
+    s.setAttribute("aria-hidden", "true");
+    holder.innerHTML = "";
+    holder.appendChild(s);
+    var at = {}, px = 4;
+    if (spec.hub) {
+      var hx = spec.hub[0], hy = spec.hub[1];
+      el("rect", { x: hx - 40 + 4, y: hy - 22 + 4, width: 80, height: 44, fill: "#0B0806" }, s);
+      el("rect", { x: hx - 40, y: hy - 22, width: 80, height: 44, fill: "#2A201A", stroke: "#F0A640", "stroke-width": 2 }, s);
+      text(s, hx, hy + 6, "igris", 17, "#EFE3CF", 700);
+      if (kind === "kit") icon("kit", s, hx - 7, hy - 40, 2);
+      at.hub = { x: hx, y: hy };
+    }
+    (spec.agents || []).forEach(function (a) {
+      var k = a[0], x = a[1], y = a[2], w = 10 * px;
+      HATS[k].concat(BODY).forEach(function (row, j) {
+        for (var i = 0; i < row.length; i++) {
+          var c = row[i];
+          if (c === ".") continue;
+          el("rect", { x: x - w / 2 + i * px, y: y + j * px, width: px, height: px, fill: c === "#" ? "#EFE3CF" : c === "o" ? ACCENT[k] : "#15110E" }, s);
+        }
+      });
+      text(s, x, y + 10 * px + 14, NAMES[k], 11, "#EFE3CF");
+      at[k] = { x: x, y: y + 22 };
+    });
+    (spec.boxes || []).forEach(function (b) {
+      var w = b[3] || 84;
+      el("rect", { x: b[1] + 3, y: b[2] + 3, width: w, height: 30, fill: "#0B0806" }, s);
+      el("rect", { x: b[1], y: b[2], width: w, height: 30, fill: "#2A201A", stroke: DIM, "stroke-width": 2 }, s);
+      text(s, b[1] + w / 2, b[2] + 19, b[0], 11, "#EFE3CF");
+      at[b[0]] = { x: b[1] + w / 2, y: b[2] + 15 };
+    });
+    if (kind === "key") {
+      el("rect", { x: 23, y: 33, width: 180, height: 78, fill: "#0B0806" }, s);
+      el("rect", { x: 20, y: 30, width: 180, height: 78, fill: "#2A201A", stroke: DIM, "stroke-width": 2 }, s);
+      text(s, 110, 48, "this machine", 11, "#EFE3CF");
+      el("rect", { x: 118, y: 62, width: 68, height: 22, fill: "#15110E", stroke: DIM, "stroke-width": 1 }, s);
+      text(s, 152, 77, "kit run", 10, "#A8957D");
+      el("line", { x1: 204, y1: 67, x2: 258, y2: 67, stroke: DIM, "stroke-width": 2, "stroke-dasharray": "4 5" }, s);
+      el("path", { d: "M224 59 l14 16 M238 59 l-14 16", stroke: C.deny, "stroke-width": 3 }, s);
+    }
+    var stampG = null;
+    if (kind === "deny") {
+      stampG = el("g", { opacity: 0 }, s);
+      el("rect", { x: at.hub.x - 34, y: at.hub.y - 52, width: 68, height: 22, fill: "#15110E", stroke: C.deny, "stroke-width": 2 }, stampG);
+      text(stampG, at.hub.x, at.hub.y - 36, "DENY", 13, C.deny, 700);
+    }
+    text(s, 180, 164, spec.caption, 11, "#A8957D");
+
+    spec.legs.forEach(function (leg) {
+      var a = at[leg[0]], b = at[leg[1]];
+      if (!a || !b) return;
+      var line = el("line", { x1: a.x, y1: a.y, x2: b.x, y2: b.y, stroke: DIM, "stroke-width": 2, "stroke-dasharray": "4 5" }, s);
+      s.insertBefore(line, s.firstChild);
+    });
+    function pkt(k) { var g = el("g", { opacity: 0 }, s); el("rect", { x: -2, y: -2, width: 18, height: 18, fill: "#15110E", stroke: C[k], "stroke-width": 2 }, g); icon(k, g, 0.5, 0.5, 2); return g; }
+    function place(g, p) { g.setAttribute("transform", "translate(" + (p.x - 7) + "," + (p.y - 7) + ")"); }
+    var packets = spec.legs.map(function (leg) { return leg.length > 2 ? pkt(leg[2]) : null; });
+    var keyPkt = kind === "key" ? pkt("key") : null;
+    var LEG = 900, CYCLE = spec.legs.length * LEG + 1200;
+
+    function draw(now) {
+      var t = now % CYCLE;
+      spec.legs.forEach(function (leg, i) {
+        var g = packets[i];
+        if (leg[0] === "stamp") { stampG.setAttribute("opacity", t > i * LEG && t < (i + 1) * LEG ? 1 : 0); return; }
+        if (leg[0] === "keyloop") {
+          var k = (t % 1800) / 1800, from = { x: 48, y: 73 }, to = { x: 104, y: 73 };
+          var e = k < 0.5 ? k * 2 : 2 - k * 2;
+          place(keyPkt, { x: from.x + (to.x - from.x) * e, y: 73 });
+          keyPkt.setAttribute("opacity", 1);
+          return;
+        }
+        var start = (leg[3] !== undefined ? LEG : i * LEG) + (leg[3] || 0), local = (t - start) / LEG;
+        if (local < 0 || local > 1) { g.setAttribute("opacity", 0); return; }
+        var a = at[leg[0]], b = at[leg[1]], e2 = local < 0.5 ? 2 * local * local : 1 - Math.pow(-2 * local + 2, 2) / 2;
+        place(g, { x: a.x + (b.x - a.x) * e2, y: a.y + (b.y - a.y) * e2 });
+        g.setAttribute("opacity", 1);
+      });
+    }
+    if (reduced) {
+      spec.legs.forEach(function (leg, i) {
+        if (leg[0] === "stamp") { stampG.setAttribute("opacity", 1); return; }
+        if (leg[0] === "keyloop") { place(keyPkt, { x: 76, y: 73 }); keyPkt.setAttribute("opacity", 1); return; }
+        if (i > 0 && packets[i - 1] && leg[0] !== "hub") return;
+        var a = at[leg[0]], b = at[leg[1]];
+        place(packets[i], { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 });
+        packets[i].setAttribute("opacity", 1);
+      });
+      return;
+    }
+    arts.push({ holder: holder, draw: draw });
+  }
+  var arts = [];
+  Array.prototype.slice.call(document.querySelectorAll(".feature-art[data-art]")).forEach(function (holder) { drawArt(holder, holder.getAttribute("data-art")); });
+  // One loop for all rows; only the ones on screen are drawn.
+  (function loop(now) {
+    var sr = stage.getBoundingClientRect();
+    offscreen = sr.bottom < 0 || sr.top > window.innerHeight;
+    arts.forEach(function (art) {
+      var r = art.holder.getBoundingClientRect();
+      if (r.bottom > 0 && r.top < window.innerHeight) art.draw(now);
+    });
+    frame(loop);
+  })(performance.now());
 
   build();
   start(0);
