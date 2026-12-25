@@ -11,6 +11,7 @@ pub mod model_profile;
 pub mod node;
 pub mod nodes;
 pub mod org;
+pub mod peer_secrets;
 pub mod pending_grants;
 pub mod policy;
 pub mod project_clone;

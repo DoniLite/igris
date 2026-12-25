@@ -13,7 +13,7 @@ use axum::routing::get;
 use axum::{Extension, Json, Router};
 use igris::adapters::clock;
 use igris::application::registry;
-use igris::domain::peer::{Capability, Peer};
+use igris::domain::peer::{Capability, Peer, Relation};
 use igris::domain::task::is_task_id;
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -40,6 +40,7 @@ fn service(state: &PeerState) -> Result<&crate::tasks::Tasks, Response> {
 async fn spawn(
     State(state): State<PeerState>,
     Extension(peer): Extension<Peer>,
+    relation: Option<Extension<Relation>>,
     body: axum::body::Bytes,
 ) -> Response {
     let mut request: Request = match serde_json::from_slice(&body) {
@@ -80,6 +81,25 @@ async fn spawn(
             return Err(not_found(&format!("project `{}`", request.project)));
         }
         request.organization = Some(organization);
+        // A project is named by id and, from 0.2, by remote: an id that is
+        // another repository here is refused, without telling which.
+        if let Some(said) = request.remote.as_deref() {
+            let here = registry
+                .projects
+                .iter()
+                .find(|project| project.id == request.project)
+                .map(|project| project.remote.as_str())
+                .unwrap_or_default();
+            let key = igris::application::start::remote_key;
+            if key(said) != key(here) {
+                return Err(error(
+                    StatusCode::CONFLICT,
+                    &format!("project `{}` here is another repository", request.project),
+                ));
+            }
+        }
+        let relation = relation_of(&relation);
+        let project = request.project.clone();
         request.created_by = Some(match &request.created_by {
             Some(by) => format!("peer:{}/{}", peer.id, clip(by)),
             None => format!("peer:{}", peer.id),
@@ -100,13 +120,21 @@ async fn spawn(
             Refusal::NotFound(message) => error(StatusCode::NOT_FOUND, &message),
             Refusal::Failed(message) => error(StatusCode::INTERNAL_SERVER_ERROR, &message),
         })?;
-        // This node's own secrets, for its own task: never the requester's.
-        crate::tasks::give_secrets(
-            &mut launch,
-            &registry,
-            &state.state_dir,
-            state.keystore.as_ref(),
-        );
+        // This node's own secrets, for its own task: never the requester's,
+        // and for another person's node only where the owner allowed it.
+        if secrets_allowed(&state.state_dir, &peer.id, relation, &project) {
+            crate::tasks::give_secrets(
+                &mut launch,
+                &registry,
+                &state.state_dir,
+                state.keystore.as_ref(),
+            );
+        } else {
+            launch.secrets_note = Some(format!(
+                "no secrets: requested by foreign node `{}`",
+                peer.id
+            ));
+        }
         let entry = tasks
             .start(launch)
             .map_err(|message| error(StatusCode::INTERNAL_SERVER_ERROR, &message))?;
@@ -125,6 +153,7 @@ async fn spawn(
 async fn list(
     State(state): State<PeerState>,
     Extension(peer): Extension<Peer>,
+    relation: Option<Extension<Relation>>,
     Query(params): Query<HashMap<String, String>>,
 ) -> Response {
     let tasks = match service(&state) {
@@ -143,16 +172,48 @@ async fn list(
                 Capability::Tasks,
                 &clock::now(),
             ) && scope.is_none_or(|scope| scope == &task.organization)
+                && sees(&peer, relation_of(&relation), &task.created_by)
         })
         .map(|entry| entry.describe(false))
         .collect();
     Json(json!({ "tasks": visible })).into_response()
 }
 
+/// How the admission saw the peer; foreign when it was not recorded.
+fn relation_of(relation: &Option<Extension<Relation>>) -> Relation {
+    relation
+        .as_ref()
+        .map_or(Relation::Foreign, |Extension(relation)| *relation)
+}
+
+/// Whether the peer sees a task its grants cover: one of the owner's
+/// machines sees every task, another person's node only those it asked for
+/// (spec 0022).
+fn sees(peer: &Peer, relation: Relation, created_by: &str) -> bool {
+    relation == Relation::Mine
+        || created_by
+            .strip_prefix("peer:")
+            .and_then(|rest| rest.split('/').next())
+            .is_some_and(|node| node == peer.id)
+}
+
+/// Whether tasks `peer` asks for on `project` receive this node's secrets:
+/// always for one of the owner's machines, for another person's node only
+/// where the owner allowed it (`igris node grant PEER --secrets`).
+pub(crate) fn secrets_allowed(
+    state_dir: &std::path::Path,
+    peer: &str,
+    relation: Relation,
+    project: &str,
+) -> bool {
+    relation == Relation::Mine || igris::application::peer_secrets::allows(state_dir, peer, project)
+}
+
 /// The task, when the peer may see it.
 fn visible(
     state: &PeerState,
     peer: &Peer,
+    relation: Relation,
     id: &str,
     scope: Option<&String>,
 ) -> Result<std::sync::Arc<crate::tasks::Entry>, Response> {
@@ -169,6 +230,7 @@ fn visible(
                 Capability::Tasks,
                 &clock::now(),
             ) && scope.is_none_or(|scope| scope == &task.organization)
+                && sees(peer, relation, &task.created_by)
         })
         .ok_or_else(|| not_found(&format!("task `{id}`")))?;
     Ok(entry)
@@ -177,10 +239,17 @@ fn visible(
 async fn read(
     State(state): State<PeerState>,
     Extension(peer): Extension<Peer>,
+    relation: Option<Extension<Relation>>,
     Path(id): Path<String>,
     Query(params): Query<HashMap<String, String>>,
 ) -> Response {
-    match visible(&state, &peer, &id, params.get("organization")) {
+    match visible(
+        &state,
+        &peer,
+        relation_of(&relation),
+        &id,
+        params.get("organization"),
+    ) {
         Ok(entry) => Json(entry.describe(true)).into_response(),
         Err(response) => response,
     }
@@ -189,10 +258,17 @@ async fn read(
 async fn cancel(
     State(state): State<PeerState>,
     Extension(peer): Extension<Peer>,
+    relation: Option<Extension<Relation>>,
     Path(id): Path<String>,
     Query(params): Query<HashMap<String, String>>,
 ) -> Response {
-    let entry = match visible(&state, &peer, &id, params.get("organization")) {
+    let entry = match visible(
+        &state,
+        &peer,
+        relation_of(&relation),
+        &id,
+        params.get("organization"),
+    ) {
         Ok(entry) => entry,
         Err(response) => return response,
     };
@@ -232,11 +308,18 @@ async fn cancel(
 async fn message(
     State(state): State<PeerState>,
     Extension(peer): Extension<Peer>,
+    relation: Option<Extension<Relation>>,
     Path(id): Path<String>,
     Query(params): Query<HashMap<String, String>>,
     body: axum::body::Bytes,
 ) -> Response {
-    let entry = match visible(&state, &peer, &id, params.get("organization")) {
+    let entry = match visible(
+        &state,
+        &peer,
+        relation_of(&relation),
+        &id,
+        params.get("organization"),
+    ) {
         Ok(entry) => entry,
         Err(response) => return response,
     };

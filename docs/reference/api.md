@@ -25,15 +25,15 @@ Errors are JSON objects `{"error": "<message>"}` with a 4xx or 5xx status: `401`
 
 ## Peer API
 
-When `[node] listen` is set, the daemon also serves `/peer/v1` on that address to paired nodes only: TLS 1.3, mutual authentication, certificates pinned by fingerprint. Each request is checked against the grants of the calling peer and recorded in `node/audit.log`.
+When `[node] listen` is set, the daemon also serves `/peer/v1` on that address to paired nodes only: TLS 1.3, mutual authentication, certificates pinned by fingerprint. Each request is checked against the grants of the calling peer and recorded in `node/audit.log`, with the caller's `relation` (`mine` or `foreign`).
 
 Every request and answer carries an `Igris-Version` header with the sender's version; a request or answer without it comes from 0.1.2 or earlier. Two nodes work together when they share the major version and, before 1.0, their minor versions are at most one apart. Otherwise the serving node answers `409` with `{"error", "version", "update": {"node", "to"}}`, naming the node to update and the lowest version that works, and the calling node reports the same; only `/peer/v1/health` answers whatever the gap. A `404` for an endpoint an older node does not have yet says to update that node.
 
 A node that follows a workspace also sends `Igris-Workspace` with its workspace identity (the root commit of the workspace repository) on every request and answer. A peer is one of the owner's machines when its key is listed in the serving node's workspace (`nodes/<id>.toml`) and it sends the same identity. Such a peer holds every capability on the node's organizations, computed for each request and never stored. Any other peer is foreign and holds only its grants.
 
 - `GET /peer/v1/health`: `{"status", "node", "version", "api", "peer", "grants", "relation", "workspace"}`, where `peer` is the caller as this node knows it and `grants` what it may do here: its grants that have not expired, each with `expires` (a UTC time, or `null`). `relation` is `mine` or `foreign`, how this node sees the caller, and `workspace` this node's workspace identity, or `null`.
-- `POST /peer/v1/tasks`: launches a task here, like `POST /v1/tasks`. Needs the `tasks` grant for the project's organization; `created_by` becomes `peer:<id>`.
-- `GET /peer/v1/tasks?organization=`, `GET /peer/v1/tasks/{id}?organization=`: tasks of the organizations the caller holds `tasks` for.
+- `POST /peer/v1/tasks`: launches a task here, like `POST /v1/tasks`. Needs the `tasks` grant for the project's organization; `created_by` becomes `peer:<id>`. The body may carry `remote`, the project's remote as the caller knows it; a project id that is another repository here is refused (`409`). The task gets this node's secrets when the caller is one of the owner's machines; for a foreign caller only on the projects `igris node grant PEER --secrets --project IDS` allows, and otherwise its log says it started without them.
+- `GET /peer/v1/tasks?organization=`, `GET /peer/v1/tasks/{id}?organization=`: tasks of the organizations the caller holds `tasks` for. A foreign caller sees, cancels, and messages only the tasks it launched; one of the owner's machines sees them all.
 - `DELETE /peer/v1/tasks/{id}?organization=&by=`: needs `control` as well (`403` without it). A protected task stays pending; no peer can confirm.
 - `POST /peer/v1/tasks/{id}/messages?organization=&by=` with `{"text": "..."}`: needs `tasks` and `control`; the sender is recorded as `peer:<node>/<by>`.
 - Admin (spec 0014 M3), for a peer holding `admin` (a node grant; `404` for any other peer):

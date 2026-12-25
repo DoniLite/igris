@@ -761,6 +761,8 @@ Your workspace lists the machines that are yours, one `nodes/<id>.toml` each, wi
 
 A peer is one of your machines when its key is listed in your workspace and it follows the same workspace; nodes check both on every request. One of your machines holds every capability on your node without any grant, and `igris fleet` marks it `yours`. Every other peer is `foreign` and holds only the grants you give it. `igris node pair` says which one a new peer is: one of your machines, a node that follows your workspace but is not listed yet (`igris node adopt` lists it), or another person's node. `igris fleet` flags a node listed in your workspace that follows another one.
 
+Another person's node works here under tighter rules. It sees only the tasks it launched. A task it asks for gets none of this node's secrets unless you allow them for the project with `igris node grant PEER --secrets --project app`; `igris node revoke PEER --secrets` takes that back. It names a project by id and remote, and an id that is another repository here is refused. The audit log records whether each request came from one of your machines or a foreign node.
+
 ## Headless node
 
 On a server without a desktop, `igris setup --headless` plans a registry, node identity, peer listener, and daemon service without touching harness configuration or credentials. It keeps the node's peer listener if it has one, else uses `127.0.0.1:7843`, which other machines reach only through a tunnel (`ssh -L 7843:127.0.0.1:7843 server`, then `--address 127.0.0.1:7843` when pairing there); pass `--listen HOST:PORT` to listen at an address they can reach, such as a VPN's. The daemon's local HTTP API remains loopback-only. Pass `--workspace URL` to make the server follow your workspace and list itself in it, so it counts as one of your machines; without it, the server has no owner. Add `--apply` to create the registry and identity, install the service (systemd user unit, LaunchAgent, or Windows Run value), and print the pairing code. Give that code to the other machine over a trusted channel and run `igris node pair <code>` there; it prints its own code, which you pair on the server with `igris node pair <that code>`, then compare the verification codes. Pairing grants no capabilities. On Linux, run `loginctl enable-linger $USER` yourself if the user service must keep running after logout; Igris never runs it. Doctor reports harness command presence only, never login state, and lists workspace projects without local checkouts.
@@ -1608,10 +1610,13 @@ igris node grant PEER --organization ORG|all --capability NAMES|all|admin [--pro
 igris node revoke PEER [--organization ORG] [--capability NAMES]
 igris node revoke PEER --session ID
 igris node grant|revoke PEER --organization ORG [--capability NAMES] --on NODE
+igris node grant PEER --secrets --project IDS
+igris node revoke PEER --secrets
 ```
 
 - Capabilities: `context`, `workspace`, `tasks`, `control`, `shares`, `all`, and `admin` (never part of `all`, never with `--project` or `--session`).
 - `--project IDS` narrows to projects; `--session ID` limits a grant to one harness session; `--expires` ends it.
+- `--secrets` decides whether tasks another person's node asks for here receive this node's secrets, per project (`--project` is required). Your own machines always get them. Without it, such a task starts with no secrets and its log says why.
 
 ### igris node secrets
 
@@ -2148,15 +2153,15 @@ Errors are JSON objects `{"error": "<message>"}` with a 4xx or 5xx status: `401`
 
 ## Peer API
 
-When `[node] listen` is set, the daemon also serves `/peer/v1` on that address to paired nodes only: TLS 1.3, mutual authentication, certificates pinned by fingerprint. Each request is checked against the grants of the calling peer and recorded in `node/audit.log`.
+When `[node] listen` is set, the daemon also serves `/peer/v1` on that address to paired nodes only: TLS 1.3, mutual authentication, certificates pinned by fingerprint. Each request is checked against the grants of the calling peer and recorded in `node/audit.log`, with the caller's `relation` (`mine` or `foreign`).
 
 Every request and answer carries an `Igris-Version` header with the sender's version; a request or answer without it comes from 0.1.2 or earlier. Two nodes work together when they share the major version and, before 1.0, their minor versions are at most one apart. Otherwise the serving node answers `409` with `{"error", "version", "update": {"node", "to"}}`, naming the node to update and the lowest version that works, and the calling node reports the same; only `/peer/v1/health` answers whatever the gap. A `404` for an endpoint an older node does not have yet says to update that node.
 
 A node that follows a workspace also sends `Igris-Workspace` with its workspace identity (the root commit of the workspace repository) on every request and answer. A peer is one of the owner's machines when its key is listed in the serving node's workspace (`nodes/<id>.toml`) and it sends the same identity. Such a peer holds every capability on the node's organizations, computed for each request and never stored. Any other peer is foreign and holds only its grants.
 
 - `GET /peer/v1/health`: `{"status", "node", "version", "api", "peer", "grants", "relation", "workspace"}`, where `peer` is the caller as this node knows it and `grants` what it may do here: its grants that have not expired, each with `expires` (a UTC time, or `null`). `relation` is `mine` or `foreign`, how this node sees the caller, and `workspace` this node's workspace identity, or `null`.
-- `POST /peer/v1/tasks`: launches a task here, like `POST /v1/tasks`. Needs the `tasks` grant for the project's organization; `created_by` becomes `peer:<id>`.
-- `GET /peer/v1/tasks?organization=`, `GET /peer/v1/tasks/{id}?organization=`: tasks of the organizations the caller holds `tasks` for.
+- `POST /peer/v1/tasks`: launches a task here, like `POST /v1/tasks`. Needs the `tasks` grant for the project's organization; `created_by` becomes `peer:<id>`. The body may carry `remote`, the project's remote as the caller knows it; a project id that is another repository here is refused (`409`). The task gets this node's secrets when the caller is one of the owner's machines; for a foreign caller only on the projects `igris node grant PEER --secrets --project IDS` allows, and otherwise its log says it started without them.
+- `GET /peer/v1/tasks?organization=`, `GET /peer/v1/tasks/{id}?organization=`: tasks of the organizations the caller holds `tasks` for. A foreign caller sees, cancels, and messages only the tasks it launched; one of the owner's machines sees them all.
 - `DELETE /peer/v1/tasks/{id}?organization=&by=`: needs `control` as well (`403` without it). A protected task stays pending; no peer can confirm.
 - `POST /peer/v1/tasks/{id}/messages?organization=&by=` with `{"text": "..."}`: needs `tasks` and `control`; the sender is recorded as `peer:<node>/<by>`.
 - Admin (spec 0014 M3), for a peer holding `admin` (a node grant; `404` for any other peer):

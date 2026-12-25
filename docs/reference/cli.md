@@ -363,10 +363,13 @@ igris node grant PEER --organization ORG|all --capability NAMES|all|admin [--pro
 igris node revoke PEER [--organization ORG] [--capability NAMES]
 igris node revoke PEER --session ID
 igris node grant|revoke PEER --organization ORG [--capability NAMES] --on NODE
+igris node grant PEER --secrets --project IDS
+igris node revoke PEER --secrets
 ```
 
 - Capabilities: `context`, `workspace`, `tasks`, `control`, `shares`, `all`, and `admin` (never part of `all`, never with `--project` or `--session`).
 - `--project IDS` narrows to projects; `--session ID` limits a grant to one harness session; `--expires` ends it.
+- `--secrets` decides whether tasks another person's node asks for here receive this node's secrets, per project (`--project` is required). Your own machines always get them. Without it, such a task starts with no secrets and its log says why.
 
 ### igris node secrets
 

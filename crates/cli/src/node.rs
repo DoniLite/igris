@@ -15,7 +15,7 @@ const CODE_PREFIX: &str = "igris-pair:";
 /// How long a session grant lasts when the peer never reports the session's end.
 const SESSION_GRANT: &str = "12h";
 /// Options that take no value.
-const FLAGS: [&str; 3] = ["--replace", "--yes", "--refuse"];
+const FLAGS: [&str; 4] = ["--replace", "--yes", "--refuse", "--secrets"];
 /// Audit lines `igris node audit` prints by default.
 const AUDIT_LINES: usize = 50;
 
@@ -111,6 +111,12 @@ pub(crate) fn run(command: &str, args: &[String]) -> Result<(), String> {
                     );
                 }
             }
+            Ok(())
+        }
+        "grant" | "revoke" if args.iter().any(|arg| arg == "--secrets") => {
+            let state = super::locations(args)?.state;
+            super::secret::check_state(&state, &registry_path)?;
+            println!("{}", peer_secrets_change(command, args, &state)?);
             Ok(())
         }
         "grant" => {
@@ -925,6 +931,39 @@ fn names(capabilities: &[Capability]) -> String {
 }
 
 /// The first argument that is neither an option nor an option's value.
+/// `node grant PEER --secrets --project ID[,ID]` and `node revoke PEER
+/// --secrets`: whether tasks another person's node asks for here receive
+/// this node's secrets (spec 0022). One of your machines always does.
+fn peer_secrets_change(
+    command: &str,
+    args: &[String],
+    state: &std::path::Path,
+) -> Result<String, String> {
+    let peer = positional(args).ok_or(
+        "usage: igris node grant PEER --secrets --project ID[,ID] | igris node revoke PEER --secrets",
+    )?;
+    if command == "revoke" {
+        return Ok(if igris::application::peer_secrets::revoke(state, &peer)? {
+            format!("tasks {peer} asks for here no longer receive this node's secrets")
+        } else {
+            format!("{peer} had no secrets allowed here")
+        });
+    }
+    let projects: Vec<String> = option_value(args, "--project")
+        .map(|list| {
+            list.split(',')
+                .map(|name| name.trim().to_owned())
+                .filter(|name| !name.is_empty())
+                .collect()
+        })
+        .unwrap_or_default();
+    igris::application::peer_secrets::allow(state, &peer, &projects)?;
+    Ok(format!(
+        "tasks {peer} asks for here on {} now receive this node's secrets for them (it still needs the tasks grant)",
+        projects.join(", ")
+    ))
+}
+
 fn positional(args: &[String]) -> Option<String> {
     let mut skip = false;
     for arg in args {
@@ -1048,6 +1087,38 @@ mod tests {
             .map(str::to_owned)
             .to_vec();
         assert_eq!(positional(&args).as_deref(), Some("igris-pair:x"));
+    }
+
+    #[test]
+    fn secrets_for_a_foreign_node_are_allowed_per_project_and_revoked_whole() {
+        let state = scratch_node("peer-secrets").join("state");
+        let words = |list: &[&str]| {
+            list.iter()
+                .map(|word| (*word).to_owned())
+                .collect::<Vec<_>>()
+        };
+        let refused = peer_secrets_change("grant", &words(&["--secrets", "vps"]), &state)
+            .expect_err("projects required");
+        assert!(refused.contains("--project"), "{refused}");
+        let said = peer_secrets_change(
+            "grant",
+            &words(&["--secrets", "vps", "--project", "app, web"]),
+            &state,
+        )
+        .expect("allowed");
+        assert!(said.contains("vps") && said.contains("app, web"), "{said}");
+        assert!(igris::application::peer_secrets::allows(
+            &state, "vps", "web"
+        ));
+        let said =
+            peer_secrets_change("revoke", &words(&["vps", "--secrets"]), &state).expect("revoked");
+        assert!(said.contains("no longer"), "{said}");
+        assert!(!igris::application::peer_secrets::allows(
+            &state, "vps", "app"
+        ));
+        let said =
+            peer_secrets_change("revoke", &words(&["vps", "--secrets"]), &state).expect("nothing");
+        assert!(said.contains("had no"), "{said}");
     }
 
     #[test]

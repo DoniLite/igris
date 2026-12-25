@@ -154,6 +154,8 @@ async fn create_task(
             .ok()
             .and_then(|request| request.group);
         let registry_path = state.config.registry_path.clone();
+        let known = registry::load_if_exists(&registry_path).ok().flatten();
+        let body = with_remote(known.as_ref(), &body);
         let response = super::peers::forward(
             state,
             node.clone(),
@@ -518,5 +520,59 @@ mod tests {
                 .0,
             400
         );
+    }
+}
+
+/// The task request with the project's remote as this node knows it, so the
+/// peer can refuse a project id that is another repository there.
+pub(super) fn with_remote(
+    registry: Option<&igris::domain::registry::Registry>,
+    body: &str,
+) -> String {
+    let Ok(Value::Object(mut request)) = serde_json::from_str::<Value>(body) else {
+        return body.to_owned();
+    };
+    let remote = registry.and_then(|registry| {
+        let project = request.get("project")?.as_str()?;
+        registry
+            .projects
+            .iter()
+            .find(|known| known.id == project)
+            .map(|known| known.remote.clone())
+    });
+    match remote {
+        Some(remote) if !remote.is_empty() && !request.contains_key("remote") => {
+            request.insert("remote".to_owned(), Value::String(remote));
+            Value::Object(request).to_string()
+        }
+        _ => body.to_owned(),
+    }
+}
+
+#[cfg(test)]
+mod remote_tests {
+    use super::*;
+
+    #[test]
+    fn a_forwarded_task_names_the_project_remote_known_here() {
+        let dir = std::env::temp_dir().join(format!("igris-with-remote-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let path = dir.join("registry.toml");
+        std::fs::write(
+            &path,
+            "schema_version = 1\n[machine]\nid = \"m\"\nos = \"test\"\n[control_plane]\nremote = \"r\"\nrevision = \"main\"\n[[projects]]\nid = \"app\"\norganization = \"acme\"\nremote = \"https://example.com/acme/app.git\"\nrevision = \"main\"\npath = 'x'\n",
+        )
+        .expect("write");
+        let registry = registry::load(&path).expect("registry");
+        let _ = std::fs::remove_dir_all(&dir);
+        let body = r#"{"harness":"fake","project":"app","title":"T","instruction":"go"}"#;
+        let sent: Value = serde_json::from_str(&with_remote(Some(&registry), body)).expect("json");
+        assert_eq!(sent["remote"], "https://example.com/acme/app.git");
+        assert_eq!(sent["instruction"], "go");
+        let unknown = r#"{"project":"other"}"#;
+        assert_eq!(with_remote(Some(&registry), unknown), unknown);
+        assert_eq!(with_remote(None, body), body);
+        let broken = "not json";
+        assert_eq!(with_remote(Some(&registry), broken), broken);
     }
 }
