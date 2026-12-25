@@ -55,6 +55,11 @@ pub(crate) fn run(command: &str, args: &[String]) -> Result<(), String> {
                 skill.path,
                 String::from(skill.scope)
             );
+            let style = super::style::current();
+            println!(
+                "next: {} installs it in your harnesses (the daemon also does after each workspace change)",
+                style.act("`igris skill sync --apply`")
+            );
             Ok(())
         }
         "update" => {

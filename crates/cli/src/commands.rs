@@ -94,7 +94,7 @@ pub(crate) const COMMANDS: &[Command] = &[
         summary: "Print the context package an agent gets for a folder.",
     },
     Command {
-        form: "setup [--harness claude-code|codex|opencode|hermes|antigravity|daemon]... [--apply] [--remove] [--home DIR] [--exe PATH] [--path PATH] [--state DIR]",
+        form: "setup [--harness claude-code|codex|opencode|hermes|antigravity|daemon]... [--apply] [--remove] [--verbose] [--home DIR] [--exe PATH] [--path PATH] [--state DIR]",
         topic: Topic::Start,
         common: true,
         summary: "Connect Igris to your harnesses: preview, then --apply.",

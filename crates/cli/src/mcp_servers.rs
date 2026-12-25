@@ -50,7 +50,10 @@ pub(super) fn run(command: &str, args: &[String]) -> Result<(), String> {
             };
             let path = mcp::add(&root, &server, &machine)?;
             println!("mcp server {id} added: {path}");
-            println!("register it in your harnesses with `igris setup --apply`");
+            println!(
+                "next: register it in your harnesses with {}",
+                super::style::current().act("`igris setup --apply`")
+            );
             Ok(())
         }
         "list" => {
