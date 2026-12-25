@@ -38,6 +38,7 @@ pub enum FileType {
     Secret,
     Skill,
     Mcp,
+    Node,
 }
 
 /// The statuses of an idea (decision 0001 §12): captured and waiting for
@@ -66,6 +67,7 @@ impl FileType {
             "secret" => FileType::Secret,
             "skill" => FileType::Skill,
             "mcp" => FileType::Mcp,
+            "node" => FileType::Node,
             _ => return None,
         })
     }
@@ -88,6 +90,7 @@ impl FileType {
             FileType::Secret => "secret",
             FileType::Skill => "skill",
             FileType::Mcp => "mcp",
+            FileType::Node => "node",
         }
     }
 
@@ -106,6 +109,7 @@ impl FileType {
                 | FileType::Secret
                 | FileType::Skill
                 | FileType::Mcp
+                | FileType::Node
         )
     }
 
@@ -239,6 +243,12 @@ pub const SCHEMAS: &[Schema] = &[
         "TOML",
         "id, command (a list) or url (https://)",
         "secrets (ids of declared secrets), env (plain values), scope (default all); never a secret value",
+    ),
+    schema(
+        FileType::Node,
+        "TOML, one machine of the workspace's owner (nodes/<id>.toml)",
+        "id (the node id), fingerprint (sha256: and 64 lowercase hex digits)",
+        "name",
     ),
 ];
 
@@ -651,6 +661,21 @@ fn check_fields(
             None => Err("an idea file needs `status`".to_owned()),
         },
         FileType::Mcp => crate::domain::mcp::validate(text).map(|_| ()),
+        FileType::Node => {
+            let id = text_of("id").unwrap_or_default();
+            if !crate::domain::peer::is_plain_name(id) {
+                return Err(format!(
+                    "node id `{id}`: use letters, digits, `-`, `_`, or `.`"
+                ));
+            }
+            match text_of("fingerprint") {
+                Some(fingerprint) if crate::domain::peer::is_fingerprint(fingerprint) => Ok(()),
+                _ => Err(
+                    "a node file needs `fingerprint`: sha256: and 64 lowercase hex digits"
+                        .to_owned(),
+                ),
+            }
+        }
         FileType::Secret => {
             let env = text_of("env")
                 .filter(|value| !value.trim().is_empty())
@@ -931,6 +956,33 @@ mod tests {
         );
         assert!(leaked.message.contains("secret"), "{leaked:?}");
         assert!(!leaked.message.contains("ghp_"), "{leaked:?}");
+    }
+
+    #[test]
+    fn a_node_file_lists_one_machine_by_its_key() {
+        let fingerprint = format!("sha256:{}", "0f".repeat(32));
+        let node = typed(
+            "nodes/laptop.toml",
+            &format!(
+                "type = \"node\"\nschema = 1\nid = \"laptop\"\nfingerprint = \"{fingerprint}\"\nname = \"Work laptop\"\n"
+            ),
+        );
+        assert_eq!(node.file_type, FileType::Node);
+        assert_eq!(node.id.as_deref(), Some("laptop"));
+        for (text, expected) in [
+            ("id = \"laptop\"\n".to_owned(), "fingerprint"),
+            (
+                "id = \"laptop\"\nfingerprint = \"sha256:abc\"\n".to_owned(),
+                "fingerprint",
+            ),
+            (
+                format!("id = \"../x\"\nfingerprint = \"{fingerprint}\"\n"),
+                "id",
+            ),
+        ] {
+            let found = problem("n.toml", &format!("type = \"node\"\nschema = 1\n{text}"));
+            assert!(found.message.contains(expected), "{text}: {found:?}");
+        }
     }
 
     #[test]

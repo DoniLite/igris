@@ -250,12 +250,108 @@ pub(crate) fn run(command: &str, args: &[String]) -> Result<(), String> {
             println!("unpaired {peer}");
             Ok(())
         }
+        "adopt" => {
+            let name = option_value(args, "--name");
+            let path = match positional(args) {
+                Some(peer) => {
+                    let registry = registry::load(&registry_path)?;
+                    let found = registry
+                        .peers
+                        .iter()
+                        .find(|known| known.id == peer)
+                        .ok_or_else(|| {
+                            format!("no peer `{peer}`: pair with it first (`igris node pair`)")
+                        })?;
+                    let root = super::space::root(&registry_path, &[])?;
+                    igris::application::nodes::adopt(
+                        &root,
+                        &found.id,
+                        &found.fingerprint,
+                        name.as_deref(),
+                        &registry.machine.id,
+                    )?
+                }
+                None => list_self(&registry_path, name.as_deref())?,
+            };
+            println!("listed in the workspace: {path}");
+            println!(
+                "next: {} shares it with your other machines",
+                super::style::current().act("`igris space sync`")
+            );
+            Ok(())
+        }
+        "disown" => {
+            let peer = positional(args).ok_or("usage: igris node disown PEER")?;
+            let registry = registry::load(&registry_path)?;
+            let root = super::space::root(&registry_path, &[])?;
+            let path = igris::application::nodes::disown(&root, &peer, &registry.machine.id)?;
+            println!("removed from the workspace: {path}");
+            Ok(())
+        }
         "rotate" => rotate(args, &registry_path, &identity_dir),
         "audit" => audit(args, &identity_dir),
         _ => Err(format!(
-            "unknown node command `{command}`; use init, show, pair, peers, grant, revoke, pending, confirm, unpair, rotate, or audit"
+            "unknown node command `{command}`; use init, show, pair, peers, grant, revoke, pending, confirm, unpair, adopt, disown, rotate, or audit"
         )),
     }
+}
+
+/// A node identity for the registry at `registry_path`, in tests.
+#[cfg(test)]
+pub(crate) fn create_identity_for_tests(registry_path: &std::path::Path) {
+    Identity::create(&Identity::dir(registry_path).expect("dir"), "m").expect("identity");
+}
+
+/// Whether this machine has a node identity and is listed in the
+/// workspace; `None` without an identity or a workspace.
+pub(crate) fn self_listed(
+    registry_path: &std::path::Path,
+) -> Result<Option<(String, bool)>, String> {
+    let identity_dir = Identity::dir(registry_path)?;
+    if !Identity::exists(&identity_dir) {
+        return Ok(None);
+    }
+    let Ok(root) = super::space::root(registry_path, &[]) else {
+        return Ok(None);
+    };
+    let registry = registry::load(registry_path)?;
+    let id = registry
+        .node
+        .as_ref()
+        .map(|node| node.id.clone())
+        .unwrap_or_else(|| plain(&registry.machine.id));
+    let fingerprint = Identity::load(&identity_dir)?.fingerprint();
+    let listed = igris::application::nodes::members(&root)?
+        .iter()
+        .any(|member| member.fingerprint == fingerprint);
+    Ok(Some((id, listed)))
+}
+
+/// Lists this node in the workspace's `nodes/` (spec 0022): its id from
+/// the registry (else the machine name) and its identity's fingerprint.
+pub(crate) fn list_self(
+    registry_path: &std::path::Path,
+    name: Option<&str>,
+) -> Result<String, String> {
+    let identity_dir = Identity::dir(registry_path)?;
+    if !Identity::exists(&identity_dir) {
+        return Err("this machine has no node identity yet: run `igris node init`".to_owned());
+    }
+    let identity = Identity::load(&identity_dir)?;
+    let registry = registry::load(registry_path)?;
+    let id = registry
+        .node
+        .as_ref()
+        .map(|node| node.id.clone())
+        .unwrap_or_else(|| plain(&registry.machine.id));
+    let root = super::space::root(registry_path, &[])?;
+    igris::application::nodes::adopt(
+        &root,
+        &id,
+        &identity.fingerprint(),
+        name,
+        &registry.machine.id,
+    )
 }
 
 /// Creates the node identity if absent and records its peer listener. The
@@ -873,6 +969,88 @@ mod tests {
             .to_string(),
         )
         .expect("pending grant");
+    }
+
+    fn with_workspace(dir: &std::path::Path) -> std::path::PathBuf {
+        let root = dir.join("space");
+        igris::application::space::init(
+            &root,
+            igris::domain::space::WorkspaceKind::Personal,
+            "Doni",
+        )
+        .expect("init");
+        igris::application::space_sync::init_repo(&root).expect("repo");
+        let git = |args: &[&str]| {
+            let status = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&root)
+                .args(args)
+                .status()
+                .expect("git");
+            assert!(status.success(), "{args:?}");
+        };
+        git(&["add", "-A"]);
+        git(&[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "commit",
+            "-q",
+            "-m",
+            "start",
+        ]);
+        let registry = dir.join("registry.toml");
+        let text = std::fs::read_to_string(&registry).expect("registry");
+        std::fs::write(
+            &registry,
+            format!(
+                "{text}\n[workspace]\npath = \"{}\"\n",
+                root.display().to_string().replace('\\', "/")
+            ),
+        )
+        .expect("registry");
+        root
+    }
+
+    #[test]
+    fn adopt_lists_a_paired_peer_or_this_node_and_disown_takes_it_out() {
+        let dir = scratch_node("adopt");
+        let root = with_workspace(&dir);
+        let path = |more: &[&str]| {
+            let mut args: Vec<String> = more.iter().map(|arg| arg.to_string()).collect();
+            args.extend([
+                "--path".to_owned(),
+                dir.join("registry.toml").display().to_string(),
+            ]);
+            args
+        };
+        run("adopt", &path(&["cloud-1", "--name", "Cloud"])).expect("adopt peer");
+        let listed = std::fs::read_to_string(root.join("nodes/cloud-1.toml")).expect("listed");
+        assert!(
+            listed.contains(&"ab".repeat(32)) && listed.contains("Cloud"),
+            "{listed}"
+        );
+        assert!(
+            run("adopt", &path(&["nobody"]))
+                .unwrap_err()
+                .contains("pair")
+        );
+        assert!(
+            run("adopt", &path(&[])).unwrap_err().contains("node init"),
+            "no identity yet"
+        );
+        let identity = Identity::create(
+            &Identity::dir(&dir.join("registry.toml")).expect("dir"),
+            "m",
+        )
+        .expect("identity");
+        run("adopt", &path(&[])).expect("adopt this node");
+        let own = std::fs::read_to_string(root.join("nodes/m.toml")).expect("own entry");
+        assert!(own.contains(&identity.fingerprint()), "{own}");
+        run("disown", &path(&["cloud-1"])).expect("disown");
+        assert!(!root.join("nodes/cloud-1.toml").exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

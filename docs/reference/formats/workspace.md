@@ -49,6 +49,7 @@ Files without a type are ignored: READMEs, notes, and assets can sit next to typ
 | `secret` | TOML | `id`, `env` (a variable name) | `scope` (default `all`), `description`; never a value |
 | `skill` | a folder: `SKILL.md` and its files | `SKILL.md` with `name` and `description` | `skill.toml` beside it: `scope` (default `all`), `imported_from`, `[source]` |
 | `mcp` | TOML | `id`, `command` (a list) or `url` | `secrets` (ids of declared secrets), `env` (plain values), `scope` (default `all`); never a secret value |
+| `node` | TOML | `id` (the node id), `fingerprint` (`sha256:` and 64 lowercase hex digits) | `name` |
 
 - Ids are plain names: letters, digits, `-`, `_`, `.`, at most 64 characters, not starting with a dot. An id is defined once per type.
 - A scope is `all`, `context:<id>`, `organization:<id>`, or `project:<id>`, and must name a file that exists.
@@ -80,6 +81,21 @@ scope = "context:acme"        # default all
 - `command` (a stdio server) or `url` (a remote one), never both. The id `igris` is Igris's own.
 - `secrets` names secrets declared with `igris secret set`; their values stay in each machine's store. A remote server takes no secrets: a static token header is not supported yet.
 - An `env` value or a `command` word that looks like a secret makes the file invalid, as does a variable Igris or the system relies on (`PATH`, `IGRIS_*`, `LD_*`, ...).
+
+## Your machines
+
+A `node` file lists one of the workspace owner's machines by its node id and key. `igris node adopt` writes it to `nodes/<id>.toml`, and `igris setup --apply` writes the machine's own file.
+
+```toml
+type = "node"
+schema = 1
+id = "laptop"
+fingerprint = "sha256:0f0f…"   # the node's key, as `igris node show` prints it
+name = "Work laptop"           # optional
+```
+
+- A node id and a key are listed once each.
+- Only someone who can push to the workspace can list a machine. With the workspace identity (its root commit), this is how two nodes know they belong to the same person.
 
 ## Rules and documents in the context package
 

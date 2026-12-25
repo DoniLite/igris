@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use super::{autostart, harnesses, locations, option_value};
+use igris::application::registry;
 
 /// Everything `igris setup` sets up: the harnesses, then the daemon's
 /// start at logon.
@@ -100,6 +101,13 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
         println!("   error: {error}");
         failed = true;
     }
+    match node_report(args, apply, remove) {
+        Ok(text) => print!("{text}"),
+        Err(error) => {
+            println!("== node\n   error: {error}");
+            failed = true;
+        }
+    }
     if !apply {
         let style = super::style::current();
         let again = if remove {
@@ -164,6 +172,20 @@ fn run_headless(args: &[String]) -> Result<(), String> {
         super::registry::init(&init_args)?;
     }
     super::node::initialize_for_headless(&places.registry, &listen)?;
+    let attached = registry::load(&places.registry)?.workspace.is_some();
+    if let (false, Some(url)) = (attached, option_value(args, "--workspace")) {
+        let dir = places
+            .registry
+            .parent()
+            .ok_or("the registry path has no folder")?
+            .join("workspace");
+        igris::application::space_sync::clone(&url, &dir)?;
+        registry::attach_workspace(&places.registry, &dir, Some(&url))?;
+        println!("== workspace\n   joined {url}: {}", dir.display());
+    }
+    if registry::load(&places.registry)?.workspace.is_some() {
+        print!("{}", node_report(args, true, false)?);
+    }
 
     println!("== daemon (headless service)");
     let registrations = if home.is_some() {
@@ -249,6 +271,20 @@ fn plan_headless_with_listen(args: &[String], listen: &str, os: &str) -> Result<
         ));
     }
     plan.push_str(&format!("  peer listener: {listen}\n"));
+    let attached = registry::load_if_exists(&places.registry)?
+        .and_then(|registry| registry.workspace)
+        .map(|workspace| workspace.path);
+    match (attached, option_value(args, "--workspace")) {
+        (Some(path), _) => plan.push_str(&format!(
+            "  workspace: keep {path}, and list this node in its nodes/ so the owner's machines know it\n"
+        )),
+        (None, Some(url)) => plan.push_str(&format!(
+            "  workspace: join {url}, and list this node in its nodes/ so the owner's machines know it\n"
+        )),
+        (None, None) => plan.push_str(
+            "  workspace: none; this node has no owner and every peer is foreign to it (pass --workspace URL to follow the owner's workspace)\n",
+        ),
+    }
     plan.push_str("  daemon API: loopback only\n");
     plan.push_str("  daemon service:\n");
     for file in &daemon.files {
@@ -452,6 +488,37 @@ fn report(
 /// What a list of raw setup entries does, in words a person reads
 /// (spec 0021 U3): hooks by role, Igris's MCP server, the tools that ask
 /// first, and a count of anything else.
+/// The setup step that lists this node in the workspace's `nodes/`, so
+/// the owner's other machines know it is theirs (spec 0022). Silent
+/// without a node identity or a workspace, and for `--remove`.
+fn node_report(args: &[String], apply: bool, remove: bool) -> Result<String, String> {
+    let registry_path = super::parse_path(args)?;
+    if remove || !registry_path.is_file() {
+        return Ok(String::new());
+    }
+    let Some((id, listed)) = super::node::self_listed(&registry_path)? else {
+        return Ok(String::new());
+    };
+    let style = super::style::current();
+    Ok(if listed {
+        format!(
+            "== node\n   {} {id} is listed in the workspace\n",
+            style.good(style.done())
+        )
+    } else if apply {
+        let path = super::node::list_self(&registry_path, None)?;
+        format!(
+            "== node\n   {} {id} listed in the workspace: {path}\n",
+            style.good(style.done())
+        )
+    } else {
+        format!(
+            "== node\n   {} lists this node in the workspace (nodes/{id}.toml), so your other machines know it is yours\n",
+            style.act(style.arrow())
+        )
+    })
+}
+
 fn describe(entries: &[serde_json::Value]) -> String {
     let texts: Vec<String> = entries.iter().map(ToString::to_string).collect();
     describe_text(&texts)
@@ -649,6 +716,81 @@ fn existing(places: &super::Locations) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn setup_lists_this_node_in_the_workspace_once() {
+        let dir = std::env::temp_dir().join(format!("igris-setup-node-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("dir");
+        let registry = dir.join("registry.toml");
+        let root = dir.join("space");
+        igris::application::space::init(
+            &root,
+            igris::domain::space::WorkspaceKind::Personal,
+            "Doni",
+        )
+        .expect("init");
+        igris::application::space_sync::init_repo(&root).expect("repo");
+        for args in [
+            &["add", "-A"][..],
+            &[
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "commit",
+                "-q",
+                "-m",
+                "s",
+            ],
+        ] {
+            assert!(
+                std::process::Command::new("git")
+                    .arg("-C")
+                    .arg(&root)
+                    .args(args)
+                    .status()
+                    .expect("git")
+                    .success()
+            );
+        }
+        std::fs::write(
+            &registry,
+            format!(
+                "schema_version = 1\n[machine]\nid = \"m\"\nos = \"windows\"\n[control_plane]\nremote = \"r\"\nrevision = \"main\"\n[workspace]\npath = \"{}\"\n",
+                root.display().to_string().replace('\\', "/")
+            ),
+        )
+        .expect("registry");
+        let args = vec!["--path".to_owned(), registry.display().to_string()];
+        assert_eq!(
+            super::node_report(&args, false, false).expect("no identity"),
+            "",
+            "nothing without a node"
+        );
+        super::super::node::list_self(&registry, None).unwrap_err();
+        crate::node::create_identity_for_tests(&registry);
+        let preview = super::node_report(&args, false, false).expect("preview");
+        assert!(
+            preview.contains("lists this node") && preview.contains("nodes/m.toml"),
+            "{preview}"
+        );
+        assert!(
+            !root.join("nodes/m.toml").exists(),
+            "a preview writes nothing"
+        );
+        let applied = super::node_report(&args, true, false).expect("apply");
+        assert!(applied.contains("listed"), "{applied}");
+        assert!(root.join("nodes/m.toml").exists());
+        let again = super::node_report(&args, false, false).expect("again");
+        assert!(again.contains("is listed"), "{again}");
+        assert_eq!(
+            super::node_report(&args, true, true).expect("remove"),
+            "",
+            "setup --remove leaves the list alone"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn setup_entries_are_described_by_role() {
         let entries: Vec<String> = [
             r#"{"matcher":"*","hooks":[{"type":"command","command":"igris","args":["hook","pre-tool-use","--harness","claude-code"]}]}"#,
@@ -777,6 +919,26 @@ mod tests {
         }
         assert!(!fixture.0.join("config/registry.toml").exists());
         assert!(!fixture.0.join("home").exists());
+    }
+
+    #[test]
+    fn headless_dry_run_says_whose_node_it_becomes() {
+        let fixture = HeadlessFixture::new("workspace");
+        let plan = plan_headless(
+            &fixture.args(&["--workspace", "https://example.com/me/space.git"]),
+            "linux",
+        )
+        .expect("plan");
+        assert!(
+            plan.contains("workspace: join https://example.com/me/space.git"),
+            "{plan}"
+        );
+        assert!(plan.contains("nodes/"), "{plan}");
+        let bare = plan_headless(&fixture.args(&[]), "linux").expect("plan");
+        assert!(
+            bare.contains("workspace: none") && bare.contains("--workspace URL"),
+            "{bare}"
+        );
     }
 
     #[test]

@@ -100,7 +100,7 @@ pub(crate) const COMMANDS: &[Command] = &[
         summary: "Connect Igris to your harnesses: preview, then --apply.",
     },
     Command {
-        form: "setup --headless [--listen HOST:PORT] [--apply] [--path REGISTRY] [--home DIR] [--exe PATH]",
+        form: "setup --headless [--listen HOST:PORT] [--workspace URL] [--apply] [--path REGISTRY] [--home DIR] [--exe PATH]",
         topic: Topic::Start,
         common: false,
         summary: "Set up a server node without a desktop.",
@@ -200,6 +200,18 @@ pub(crate) const COMMANDS: &[Command] = &[
         topic: Topic::Tasks,
         common: false,
         summary: "Forget a paired peer.",
+    },
+    Command {
+        form: "node adopt [PEER] [--name NAME]",
+        topic: Topic::Tasks,
+        common: false,
+        summary: "List a paired peer, or this node, as one of your machines.",
+    },
+    Command {
+        form: "node disown PEER",
+        topic: Topic::Tasks,
+        common: false,
+        summary: "Take a node out of your machines in the workspace.",
     },
     Command {
         form: "trust SESSION --ceiling ORG:CAPS [--ceiling ...] [--until 4h]",
