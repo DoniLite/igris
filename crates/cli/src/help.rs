@@ -216,7 +216,7 @@ pub(crate) fn command(style: &Style, given: &[&str]) -> Option<String> {
 /// when it is near; None when the words start a known command.
 pub(crate) fn unknown_command(args: &[String]) -> Option<String> {
     let first = args.first()?.as_str();
-    if ["--version", "-V", "--help", "-h"].contains(&first) {
+    if ["help", "--version", "-V", "--help", "-h"].contains(&first) {
         return None;
     }
     let all: Vec<Vec<Vec<&str>>> = COMMANDS.iter().map(|c| words(c.form)).collect();

@@ -4,7 +4,7 @@
 use ::daemon::lifecycle;
 use ::daemon::runtime::Paths;
 use serde_json::{Value, json};
-use std::io::{BufRead, IsTerminal, Read, Write};
+use std::io::{IsTerminal, Read};
 
 use super::{option_value, parse_path};
 
@@ -254,15 +254,8 @@ fn confirm_in_person(id: &str) -> Result<(), String> {
             "confirming a cancellation needs an interactive terminal: run it yourself".to_owned(),
         );
     }
-    print!("Type the task id to confirm its cancellation: ");
-    std::io::stdout()
-        .flush()
-        .map_err(|error| error.to_string())?;
-    let mut typed = String::new();
-    std::io::stdin()
-        .lock()
-        .read_line(&mut typed)
-        .map_err(|error| error.to_string())?;
+    // Typing the id is the safeguard: it stays typed, not a yes/no.
+    let typed = super::prompt::text("Type the task id to confirm its cancellation:", None)?;
     if typed.trim() != id {
         return Err("the id did not match; nothing was cancelled".to_owned());
     }

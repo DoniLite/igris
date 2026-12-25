@@ -5,7 +5,7 @@
 use ::daemon::lifecycle::{self, Status};
 use ::daemon::runtime::Paths;
 use ::update::install::{self, Channel, pending};
-use std::io::{BufRead, IsTerminal, Write};
+use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -138,15 +138,8 @@ fn confirm_and_apply(
     println!(
         "  this install then follows the evolved channel: `igris update` no longer downloads over it"
     );
-    print!("type `activate` to confirm: ");
-    std::io::stdout()
-        .flush()
-        .map_err(|error| error.to_string())?;
-    let mut answer = String::new();
-    std::io::stdin()
-        .lock()
-        .read_line(&mut answer)
-        .map_err(|error| error.to_string())?;
+    // Typing the word is the safeguard: it stays typed, not a yes/no.
+    let answer = super::prompt::text("Type `activate` to confirm:", None).unwrap_or_default();
     if let Some((registry, id)) = request {
         pending::remove(registry, id);
     }

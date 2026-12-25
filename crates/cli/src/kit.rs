@@ -249,6 +249,16 @@ pub(crate) fn run(command: &str, args: &[String]) -> Result<(), String> {
 /// The workspace folder, if there is one, and the checkout of the
 /// registered project the current folder is in, if any: project kits are
 /// offered only inside their project.
+/// The kits `igris kit call` can reach from here, for the questions the
+/// CLI asks (spec 0021 U2).
+pub(crate) fn summaries(
+    args: &[String],
+) -> Result<Vec<igris::application::kits::KitSummary>, String> {
+    let registry_path = super::parse_path(args)?;
+    let (root, checkout) = places(&registry_path, args)?;
+    Ok(kits::list(root.as_deref(), checkout.as_deref()))
+}
+
 fn places(
     registry_path: &Path,
     args: &[String],
@@ -295,7 +305,7 @@ fn workspace_and_machine(
 /// A person accepts this version of a project kit, in a terminal, after
 /// seeing what it runs: an agent cannot accept for them.
 fn accept(registry_path: &Path, args: &[String], name: &str) -> Result<(), String> {
-    use std::io::{BufRead, IsTerminal, Write};
+    use std::io::IsTerminal;
     let (root, checkout) = places(registry_path, args)?;
     // A kit the project's organization shares, when no local kit has
     // that name: fetched and checked first, so the person sees what runs.
@@ -367,16 +377,10 @@ fn accept(registry_path: &Path, args: &[String], name: &str) -> Result<(), Strin
     if !manifest.uses.env.is_empty() {
         println!("  receives: {}", manifest.uses.env.join(", "));
     }
-    print!("run this version of `{name}` on this machine? [y/N] ");
-    std::io::stdout()
-        .flush()
-        .map_err(|error| error.to_string())?;
-    let mut line = String::new();
-    std::io::stdin()
-        .lock()
-        .read_line(&mut line)
-        .map_err(|error| error.to_string())?;
-    if !matches!(line.trim(), "y" | "yes") {
+    if !super::prompt::confirm(
+        &format!("Run this version of `{name}` on this machine?"),
+        false,
+    )? {
         return Err("not accepted".to_owned());
     }
     let checkout = match source {

@@ -423,7 +423,7 @@ fn positional(args: &[String]) -> Option<String> {
 }
 
 /// The workspace folder: `--dir`, or the one the registry names.
-pub(super) fn root(registry_path: &Path, args: &[String]) -> Result<PathBuf, String> {
+pub(crate) fn root(registry_path: &Path, args: &[String]) -> Result<PathBuf, String> {
     if let Some(dir) = option_value(args, "--dir") {
         return Ok(PathBuf::from(dir));
     }
