@@ -968,7 +968,7 @@ dependencies = [
 
 [[package]]
 name = "igris-antigravity"
-version = "0.1.2"
+version = "0.2.0"
 dependencies = [
  "igris-core",
  "igris-harness",
@@ -979,7 +979,7 @@ dependencies = [
 
 [[package]]
 name = "igris-claude"
-version = "0.1.2"
+version = "0.2.0"
 dependencies = [
  "igris-core",
  "igris-harness",
@@ -988,7 +988,7 @@ dependencies = [
 
 [[package]]
 name = "igris-cli"
-version = "0.1.2"
+version = "0.2.0"
 dependencies = [
  "base64 0.22.1",
  "igris-antigravity",
@@ -1012,7 +1012,7 @@ dependencies = [
 
 [[package]]
 name = "igris-codex"
-version = "0.1.2"
+version = "0.2.0"
 dependencies = [
  "igris-core",
  "igris-harness",
@@ -1021,7 +1021,7 @@ dependencies = [
 
 [[package]]
 name = "igris-core"
-version = "0.1.2"
+version = "0.2.0"
 dependencies = [
  "apple-native-keyring-store",
  "base64 0.22.1",
@@ -1042,7 +1042,7 @@ dependencies = [
 
 [[package]]
 name = "igris-daemon"
-version = "0.1.2"
+version = "0.2.0"
 dependencies = [
  "axum",
  "getrandom 0.3.4",
@@ -1063,7 +1063,7 @@ dependencies = [
 
 [[package]]
 name = "igris-evolution"
-version = "0.1.2"
+version = "0.2.0"
 dependencies = [
  "igris-core",
  "serde",
@@ -1074,7 +1074,7 @@ dependencies = [
 
 [[package]]
 name = "igris-harness"
-version = "0.1.2"
+version = "0.2.0"
 dependencies = [
  "igris-core",
  "serde",
@@ -1085,7 +1085,7 @@ dependencies = [
 
 [[package]]
 name = "igris-hermes"
-version = "0.1.2"
+version = "0.2.0"
 dependencies = [
  "igris-core",
  "igris-harness",
@@ -1093,7 +1093,7 @@ dependencies = [
 
 [[package]]
 name = "igris-hooks"
-version = "0.1.2"
+version = "0.2.0"
 dependencies = [
  "igris-core",
  "serde_json",
@@ -1101,7 +1101,7 @@ dependencies = [
 
 [[package]]
 name = "igris-mcp"
-version = "0.1.2"
+version = "0.2.0"
 dependencies = [
  "igris-core",
  "serde_json",
@@ -1109,7 +1109,7 @@ dependencies = [
 
 [[package]]
 name = "igris-opencode"
-version = "0.1.2"
+version = "0.2.0"
 dependencies = [
  "igris-core",
  "igris-harness",
@@ -1118,7 +1118,7 @@ dependencies = [
 
 [[package]]
 name = "igris-update"
-version = "0.1.2"
+version = "0.2.0"
 dependencies = [
  "igris-core",
  "serde",
@@ -2590,7 +2590,7 @@ dependencies = [
 
 [[package]]
 name = "xtask"
-version = "0.1.2"
+version = "0.2.0"
 dependencies = [
  "igris-mcp",
  "png",

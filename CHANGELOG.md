@@ -1,5 +1,46 @@
 # Changelog
 
+## 0.2.0 (2026-12-25)
+
+Igris 0.2.0 is easier to use and knows whose machines it works with. The CLI now guides you instead of printing usage, skills and MCP servers follow you through your workspace, your own machines work together without grants while other people's nodes stay contained, and each task can run with a model you choose.
+
+- `igris` alone shows where this machine stands. Commands ask for missing values in a terminal, and `igris help` sorts commands by topic.
+- Skills and MCP servers live in your workspace with a scope and are installed natively in each harness, including skills taken from a Git repository.
+- Your machines are listed in your workspace and hold every capability on each other. Another person's node sees only its own tasks and gets no secrets unless you allow it.
+- `--model PROFILE` runs a task with a model profile from your workspace, resolved by the machine that runs it. `--node auto` picks a machine that offers it.
+- Nodes more than one minor version apart refuse each other and say which one to update.
+- The documentation and a landing page are online at https://igris.donilite.me, and release pages credit their contributors.
+
+### Added
+
+- Igris has a logo: the word `igris` in pixel letters, the dot of each `i` an amber ember, with an icon and a favicon in `assets/brand/`. `docs/brand.md` gives the palette, the rules for using them, and the look the CLI follows.
+- `igris help` shows the usual commands by topic in one screen, `igris help <topic>` lists a topic's commands, and `igris <command> --help` shows a command's forms and flags. A mistyped command or flag gets the closest one instead of the whole usage, and in a terminal Igris uses the Braise colors and symbols (`--no-color` or `NO_COLOR` to turn color off) and shows its banner on `igris --version`.
+- `igris` alone in a terminal now shows where this machine stands and a menu of the usual actions. In a terminal, `task spawn`, `skill add`, `mcp add`, `secret set`, and `kit call` ask for a missing value with a selector or a question instead of failing, and confirmations use arrow-key prompts (Escape cancels with exit status 130).
+- MCP servers live in the workspace with a scope: `igris mcp add`, `list`, and `remove` declare them, and `igris setup` registers them natively, `all` servers in each harness's user configuration and scoped ones in the project MCP files of the checkouts they cover. Their entries run `igris mcp run`, which starts the server with its declared secrets from the machine's store and the standard streams inherited; no secret is written to a harness file.
+- `igris fleet`, `igris_node_list`, and the fleet API show the harnesses each node runs and the model profiles it offers. `--node auto` only picks a node that runs the harness and offers the requested profile, and says what each node offers when none does.
+- Model profiles for launched tasks: a `models/<id>.toml` workspace file maps each harness to the model string it takes, and `igris space check` refuses a string that could pass as a flag. `igris models list` shows the profiles and which ones this node offers.
+- Your machines are listed in your workspace, one `nodes/<id>.toml` each: `igris node adopt` lists a paired peer or this node, `igris node disown` takes one out, and `igris setup --apply` lists the machine it runs on. `igris setup --headless --workspace URL` makes a server follow your workspace and lists it.
+- A peer listed in your workspace that follows the same workspace is one of your machines and holds every capability on your node without grants; every other peer is foreign and holds only its grants. `igris node pair`, `igris node peers`, `igris fleet`, and the MCP node list say which one each peer is.
+- Nodes now tell each other their version on every request. Two nodes more than one minor version apart refuse to work together and say which one to update and to which version, and `igris fleet` marks peers on another version.
+- `igris skill add URL [--folder DIR] [--ref REF]` adds a skill from a Git repository (https, ssh, or `file://`), pinned to the commit it came from. `igris skill update NAME` fetches it again and lists the files that differ; `--apply` replaces the skill and commits, keeping its scope, and an edited copy waits for `--force`.
+- Skills in the open Agent Skills format (a folder with a `SKILL.md`) now live in the workspace with a scope: `igris skill add`, `scope`, `list`, and `remove` manage them, `igris space import` brings existing skill folders whole, and every machine receives each skill's whole folder.
+- Workspace skills are installed into each harness by scope: `all` into the harnesses' user skills folders, narrower scopes into the project skills folders of the checkouts they cover. `igris skill sync` previews and applies it, `igris setup` runs it, and the daemon runs it again when the workspace changes. Edited copies, folders Igris did not write, and tracked folders are left alone; new folders in a checkout are announced, and `igris skill sync --hide` keeps them out of Git through `.git/info/exclude`.
+- `igris task spawn --model PROFILE` (also `model` in `igris_task_spawn` and the task API) runs a task with a model profile from the workspace. The node that runs it passes the model string mapped to its harness with that harness's model flag, and refuses a profile it does not offer, listing the ones it does. Owner-defined executors take profiles with `model_flag` in `[executors.<name>]`, and task lists show each task's profile.
+- CI checks that a release install keeps its registry and workspace data when a newer Igris build uses them, and that old and new nodes can exchange peer requests.
+- The documentation and a landing page are published at https://igris.donilite.me on each release.
+
+### Changed
+
+- `igris setup` previews say in words what each harness file gains (`--verbose` shows the raw entries) and end with the command that writes them. In a terminal, `doctor`, task lists and `fleet` mark each state with a symbol, and `skill add` and `mcp add` name the next step.
+- The landing page at https://igris.donilite.me shows a live scene of your coding agents sharing context, session records and tasks through Igris, with four scenarios you can play and hover. Long code lines in the documentation no longer run under the Copy button, and short inline code stays on one line.
+- Release pages link to the documentation and the getting started guide on https://igris.donilite.me.
+- Release pages now show the Igris wordmark, the release summary, one copyable block each for install, update and verification, the contributors, and links to the docs and the changes since the previous release.
+
+### Security
+
+- Another person's node now sees only the tasks it launched on your node, and its tasks get none of your node's secrets unless you allow them per project with `igris node grant PEER --secrets --project IDS`. A task request names the project's remote, and a project id that is another repository on the receiving node is refused. The audit log records whether each request came from one of your machines or a foreign node.
+- `igris mcp add` refuses an id that is not a plain name, which could write outside the workspace, and `igris mcp run` refuses a server whose command holds a secret's value. `igris skill add` from a repository now refuses credentials written in the address and `file://` addresses of another machine, and fetches with transports, hooks, filters, and redirects locked down. `igris skill update` treats a copy without its recorded digest as edited and never deletes folders it did not create, a project MCP file the person replaced is no longer deleted, and the Hermes snippet keeps Windows paths intact.
+
 ## 0.1.2 (2026-12-24)
 
 ### Changed
