@@ -17,6 +17,14 @@ pub(crate) fn run(command: &str, args: &[String]) -> Result<(), String> {
                 "skill add needs the skill's folder: igris skill add PATH [--scope SCOPE]",
             )?;
             let scope = option_value(args, "--scope");
+            if args.iter().any(|arg| arg == "--scope")
+                && scope.as_deref().is_none_or(|value| value.starts_with("--"))
+            {
+                return Err(
+                    "--scope needs a value: all, context:ID, organization:ID, or project:ID"
+                        .to_owned(),
+                );
+            }
             let skill = skills::add(&root, Path::new(folder), scope.as_deref(), &machine)?;
             println!(
                 "skill {} added: {} (scope {})",
@@ -150,6 +158,8 @@ mod tests {
                 .contains("skill add needs")
         );
         assert!(run("nope", &strings(&["--dir", &at])).is_err());
+        let error = run("add", &strings(&[&path, "--dir", &at, "--scope"])).unwrap_err();
+        assert!(error.contains("--scope needs"), "{error}");
         let _ = fs::remove_dir_all(&dir);
     }
 

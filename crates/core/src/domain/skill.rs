@@ -125,33 +125,53 @@ fn value(first: &str, more: &[&str]) -> Result<String, String> {
         return Ok(text.trim().to_owned());
     }
     if let Some(inner) = first.strip_prefix('"') {
-        let inner = inner
-            .strip_suffix('"')
-            .ok_or("a double-quoted value must end on its line")?;
         let mut out = String::new();
         let mut chars = inner.chars();
-        while let Some(c) = chars.next() {
-            if c != '\\' {
-                out.push(c);
-                continue;
-            }
+        loop {
             match chars.next() {
-                Some('n') => out.push('\n'),
-                Some('t') => out.push('\t'),
-                Some(other) => out.push(other),
-                None => out.push('\\'),
+                None => return Err("a double-quoted value must end on its line".to_owned()),
+                Some('"') => break,
+                Some('\\') => match chars.next() {
+                    Some('n') => out.push('\n'),
+                    Some('t') => out.push('\t'),
+                    Some(other) => out.push(other),
+                    None => return Err("a double-quoted value must end on its line".to_owned()),
+                },
+                Some(c) => out.push(c),
             }
         }
+        after_quote(chars.as_str())?;
         return Ok(out.trim().to_owned());
     }
     if let Some(inner) = first.strip_prefix('\'') {
-        let inner = inner
-            .strip_suffix('\'')
-            .ok_or("a single-quoted value must end on its line")?;
-        return Ok(inner.replace("''", "'").trim().to_owned());
+        let mut out = String::new();
+        let mut chars = inner.chars().peekable();
+        loop {
+            match chars.next() {
+                None => return Err("a single-quoted value must end on its line".to_owned()),
+                Some('\'') if chars.peek() == Some(&'\'') => {
+                    chars.next();
+                    out.push('\'');
+                }
+                Some('\'') => break,
+                Some(c) => out.push(c),
+            }
+        }
+        after_quote(&chars.collect::<String>())?;
+        return Ok(out.trim().to_owned());
     }
     let lines = std::iter::once(first).chain(more.iter().map(|line| line.trim()));
     Ok(fold(lines).trim().to_owned())
+}
+
+/// What may follow a closing quote: nothing, or a `#` comment.
+fn after_quote(rest: &str) -> Result<(), String> {
+    let rest = rest.trim_start();
+    if rest.is_empty() || rest.starts_with('#') {
+        Ok(())
+    } else {
+        Err(format!("unexpected `{rest}` after a quoted value"))
+    }
 }
 
 /// Joins lines with spaces; a blank line becomes a line break.
@@ -198,6 +218,16 @@ mod tests {
         let plain =
             header("---\nname: x\ndescription: starts here\n  and continues\n---\n").unwrap();
         assert_eq!(plain.description, "starts here and continues");
+    }
+
+    #[test]
+    fn a_comment_may_follow_a_quoted_value() {
+        let h = header("---\nname: \"pdf\" # the id\ndescription: 'Fills forms' # short\n---\n")
+            .unwrap();
+        assert_eq!(
+            (h.name.as_str(), h.description.as_str()),
+            ("pdf", "Fills forms")
+        );
     }
 
     #[test]

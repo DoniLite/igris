@@ -65,6 +65,19 @@ pub fn scan(root: &Path) -> Result<Scan, String> {
         .build();
     for item in walker {
         let Ok(item) = item else { continue };
+        if item.path_is_symlink() && item.file_name() == skill::SKILL_FILE {
+            if let Ok(relative) = item.path().strip_prefix(root) {
+                scan.problems.push(Problem {
+                    path: relative.to_string_lossy().replace('\\', "/"),
+                    line: None,
+                    message: format!(
+                        "{} is a link: Igris never follows links; put the file itself here",
+                        skill::SKILL_FILE
+                    ),
+                });
+            }
+            continue;
+        }
         if !item.file_type().is_some_and(|kind| kind.is_file()) {
             continue;
         }
@@ -120,11 +133,28 @@ pub fn scan(root: &Path) -> Result<Scan, String> {
                 });
                 continue;
             }
-            let settings = folder.join(skill::SKILL_SETTINGS);
-            let settings = fs::symlink_metadata(&settings)
-                .is_ok_and(|metadata| metadata.is_file())
-                .then(|| read_prefix(&settings))
-                .flatten();
+            let settings_path = folder.join(skill::SKILL_SETTINGS);
+            let settings = match fs::symlink_metadata(&settings_path) {
+                Err(_) => None,
+                Ok(metadata) => match metadata
+                    .is_file()
+                    .then(|| read_prefix(&settings_path))
+                    .flatten()
+                {
+                    Some(text) => Some(text),
+                    None => {
+                        scan.problems.push(Problem {
+                            path: relative,
+                            line: None,
+                            message: format!(
+                                "{} beside it cannot be read (a folder, a link, or unreadable)",
+                                skill::SKILL_SETTINGS
+                            ),
+                        });
+                        continue;
+                    }
+                },
+            };
             match space::read_skill(&relative, &text, settings.as_deref()) {
                 Read::Untyped => {}
                 Read::Typed(entry) => scan.entries.push(entry),
@@ -727,6 +757,44 @@ mod tests {
             "{:?}",
             scan.problems
         );
+    }
+
+    #[test]
+    fn a_linked_skill_file_or_unreadable_settings_are_reported() {
+        let scratch = scratch("skill-file-link");
+        let root = scratch.0.join("space");
+        init(&root, WorkspaceKind::Personal, "Doni").expect("init");
+        skill(&root, "skills/pdf", "pdf", None);
+        fs::create_dir_all(root.join("skills/pdf/skill.toml")).expect("a folder named skill.toml");
+        let outside = scratch.0.join("SKILL.md");
+        fs::write(&outside, "---\nname: other\ndescription: d\n---\n").expect("outside");
+        fs::create_dir_all(root.join("skills/other")).expect("other");
+        #[cfg(unix)]
+        let linked =
+            std::os::unix::fs::symlink(&outside, root.join("skills/other/SKILL.md")).is_ok();
+        #[cfg(windows)]
+        let linked =
+            std::os::windows::fs::symlink_file(&outside, root.join("skills/other/SKILL.md"))
+                .is_ok();
+        let scan = check(&root).expect("check");
+        assert!(
+            scan.problems
+                .iter()
+                .any(|problem| problem.path == "skills/pdf/SKILL.md"
+                    && problem.message.contains("skill.toml")),
+            "{:?}",
+            scan.problems
+        );
+        if linked {
+            assert!(
+                scan.problems
+                    .iter()
+                    .any(|problem| problem.path == "skills/other/SKILL.md"
+                        && problem.message.contains("link")),
+                "{:?}",
+                scan.problems
+            );
+        }
     }
 
     #[test]

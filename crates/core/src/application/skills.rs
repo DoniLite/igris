@@ -12,6 +12,9 @@ use std::path::{Component, Path, PathBuf};
 /// Where `igris skill add` puts skills; the person may move them anywhere.
 const FOLDER: &str = "skills";
 
+/// The largest `SKILL.md` read, as for any file entering a workspace.
+const SKILL_FILE_LIMIT: u64 = 1024 * 1024;
+
 /// A skill of the workspace.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Skill {
@@ -41,8 +44,7 @@ pub fn add(
             folder.display()
         ));
     }
-    let text = fs::read_to_string(&file)
-        .map_err(|error| format!("cannot read {}: {error}", file.display()))?;
+    let text = read_skill_file(&file)?;
     let header = skill::header(&text).map_err(|(_, message)| format!("{SKILL_FILE}: {message}"))?;
     if !skill::valid_name(&header.name) {
         return Err(format!(
@@ -97,12 +99,30 @@ pub fn add(
         &[relative.clone(), CATALOG.to_owned()],
         &format!("igris: add skill {}", header.name),
     )?;
+    let stored = scan
+        .entries
+        .iter()
+        .find(|entry| {
+            entry.file_type == FileType::Skill && entry.id.as_deref() == Some(header.name.as_str())
+        })
+        .and_then(|entry| entry.scope.clone());
     Ok(Skill {
         name: header.name,
         description: header.description,
-        scope: scope.unwrap_or(Scope::All),
+        scope: stored.or(scope).unwrap_or(Scope::All),
         path: relative,
     })
+}
+
+/// A `SKILL.md`'s text, refused above 1 MB before anything is read.
+pub fn read_skill_file(file: &Path) -> Result<String, String> {
+    let size = fs::symlink_metadata(file)
+        .map(|metadata| metadata.len())
+        .map_err(|error| format!("cannot read {}: {error}", file.display()))?;
+    if size > SKILL_FILE_LIMIT {
+        return Err(format!("{SKILL_FILE} is larger than 1 MB"));
+    }
+    fs::read_to_string(file).map_err(|error| format!("cannot read {}: {error}", file.display()))
 }
 
 /// Copies the folder `source` to `destination`, which must not exist,
@@ -468,6 +488,33 @@ mod tests {
             "{error}"
         );
         assert!(!s.root.join("skills/pdf").exists());
+    }
+
+    #[test]
+    fn add_refuses_a_skill_file_over_one_megabyte() {
+        let s = setup("big-skill");
+        let from = source(&s, "pdf", PDF);
+        let mut text = format!("---\n{PDF}\n---\n");
+        text.push_str(&"a".repeat(1024 * 1024));
+        fs::write(from.join("SKILL.md"), text).expect("big");
+        let error = add(&s.root, &from, None, "m").expect_err("refused");
+        assert!(error.contains("1 MB"), "{error}");
+    }
+
+    #[test]
+    fn add_reports_the_scope_the_copied_settings_hold() {
+        let s = setup("source-settings");
+        let from = source(&s, "pdf", PDF);
+        fs::write(
+            from.join("skill.toml"),
+            "type = \"skill\"\nschema = 1\nscope = \"context:personal\"\n",
+        )
+        .expect("settings");
+        let skill = add(&s.root, &from, None, "m").expect("add");
+        assert_eq!(
+            skill.scope,
+            Scope::parse("context:personal").expect("scope")
+        );
     }
 
     #[test]
