@@ -9,4 +9,6 @@ publish = false
 
 [dependencies]
 igris-mcp = { path = "../crates/mcp" }
+png = "0.17"
+pulldown-cmark = { version = "0.13", default-features = false }
 serde_json = "1"

@@ -39,6 +39,8 @@ jobs:
         run: cargo test --locked --workspace
       - name: Check generated docs
         run: cargo xtask docs --check
+      - name: Check the website
+        run: cargo xtask site --check
       - name: Check the Igris project files
         run: cargo run --locked -q -p igris-cli -- project check .
 

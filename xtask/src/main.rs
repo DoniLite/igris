@@ -1,5 +1,5 @@
 //! Repository tasks: `cargo xtask release` and `changes check` (see
-//! `release.rs`), and the documentation. `cargo xtask docs` writes the generated documentation
+//! `release.rs`), `cargo xtask site` (see `site.rs`), and the documentation. `cargo xtask docs` writes the generated documentation
 //! (`docs/reference/mcp.md`, `llms.txt`, `llms-full.txt`) and the brand
 //! assets (`assets/brand/*.svg`); `--check` fails
 //! when it is stale, when a page has no front matter, when a page is
@@ -9,6 +9,7 @@ mod brand;
 mod changes;
 mod notes;
 mod release;
+mod site;
 
 use serde_json::Value;
 use std::path::Path;
@@ -19,8 +20,13 @@ const BASE_URL: &str = "https://github.com/DoniLite/igris/blob/main/";
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let words: Vec<&str> = args.iter().map(String::as_str).collect();
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .expect("repository root");
     let done = match words.as_slice() {
         ["docs", ..] => None,
+        ["site"] => Some(site_run(false, root)),
+        ["site", "--check"] => Some(site_run(true, root)),
         ["release", "preview"] => Some(release::preview()),
         ["release", "prepare"] => Some(release::prepare(false)),
         ["release", "prepare", "--local"] => Some(release::prepare(true)),
@@ -39,9 +45,6 @@ fn main() {
         return;
     }
     let check = args.iter().any(|arg| arg == "--check");
-    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .expect("repository root");
     match run(check, root) {
         Ok(problems) if problems.is_empty() => {}
         Ok(problems) => {
@@ -60,7 +63,15 @@ fn main() {
     }
 }
 
-const USAGE: &str = "usage: cargo xtask docs [--check] | release preview | release prepare [--local] | release notes VERSION [--repo OWNER/NAME] [--previous TAG] [--contributors LOGINS] | changes check [--base REF --head-ref NAME --body-file FILE]";
+const USAGE: &str = "usage: cargo xtask docs [--check] | site [--check] | release preview | release prepare [--local] | release notes VERSION [--repo OWNER/NAME] [--previous TAG] [--contributors LOGINS] | changes check [--base REF --head-ref NAME --body-file FILE]";
+
+fn site_run(check: bool, root: &Path) -> Result<(), String> {
+    let problems = site::run(check, root)?;
+    if problems.is_empty() {
+        return Ok(());
+    }
+    Err(problems.join("\n"))
+}
 
 /// `release notes` with its optional arguments.
 fn release_notes(version: &str, rest: &[&str]) -> Result<(), String> {
