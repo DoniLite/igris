@@ -51,6 +51,8 @@ impl std::fmt::Debug for Launch {
 /// Writes `server` to `mcp/<id>.toml` and commits it; returns its path.
 /// Its scope must name a defined target and its secrets declared ones.
 pub fn add(root: &Path, server: &McpFile, machine: &str) -> Result<String, String> {
+    let text = render(server);
+    mcp::validate(&text)?;
     let entries = space::scan(root)?.entries;
     if find(&entries, &server.id).is_some() {
         return Err(format!("an mcp server `{}` is already declared", server.id));
@@ -68,8 +70,6 @@ pub fn add(root: &Path, server: &McpFile, machine: &str) -> Result<String, Strin
             ));
         }
     }
-    let text = render(server);
-    mcp::validate(&text)?;
     let relative = format!("{FOLDER}/{}.toml", server.id);
     let file = root.join(&relative);
     if fs::symlink_metadata(&file).is_ok() {
