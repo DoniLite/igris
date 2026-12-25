@@ -39,6 +39,7 @@ pub enum FileType {
     Skill,
     Mcp,
     Node,
+    Model,
 }
 
 /// The statuses of an idea (decision 0001 §12): captured and waiting for
@@ -68,6 +69,7 @@ impl FileType {
             "skill" => FileType::Skill,
             "mcp" => FileType::Mcp,
             "node" => FileType::Node,
+            "model" => FileType::Model,
             _ => return None,
         })
     }
@@ -91,6 +93,7 @@ impl FileType {
             FileType::Skill => "skill",
             FileType::Mcp => "mcp",
             FileType::Node => "node",
+            FileType::Model => "model",
         }
     }
 
@@ -110,6 +113,7 @@ impl FileType {
                 | FileType::Skill
                 | FileType::Mcp
                 | FileType::Node
+                | FileType::Model
         )
     }
 
@@ -249,6 +253,12 @@ pub const SCHEMAS: &[Schema] = &[
         "TOML, one machine of the workspace's owner (nodes/<id>.toml)",
         "id (the node id), fingerprint (sha256: and 64 lowercase hex digits)",
         "name",
+    ),
+    schema(
+        FileType::Model,
+        "TOML, one model profile for launched tasks (models/<id>.toml)",
+        "id, [harnesses] harness = \"model string\" (1-200 characters, never starting with `-`)",
+        "description",
     ),
 ];
 
@@ -661,6 +671,7 @@ fn check_fields(
             None => Err("an idea file needs `status`".to_owned()),
         },
         FileType::Mcp => crate::domain::mcp::validate(text).map(|_| ()),
+        FileType::Model => crate::domain::task_model::parse(text).map(|_| ()),
         FileType::Node => {
             let id = text_of("id").unwrap_or_default();
             if !crate::domain::peer::is_plain_name(id) {
@@ -956,6 +967,21 @@ mod tests {
         );
         assert!(leaked.message.contains("secret"), "{leaked:?}");
         assert!(!leaked.message.contains("ghp_"), "{leaked:?}");
+    }
+
+    #[test]
+    fn a_model_file_is_a_typed_profile_whose_values_are_checked() {
+        let model = typed(
+            "models/kimi.toml",
+            "type = \"model\"\nschema = 1\nid = \"kimi\"\n[harnesses]\nopencode = \"moonshotai/kimi-k2\"\n",
+        );
+        assert_eq!(model.file_type, FileType::Model);
+        assert_eq!(model.id.as_deref(), Some("kimi"));
+        let found = problem(
+            "models/bad.toml",
+            "type = \"model\"\nschema = 1\nid = \"bad\"\n[harnesses]\ncodex = \"--yolo\"\n",
+        );
+        assert!(found.message.contains("codex"), "{found:?}");
     }
 
     #[test]
