@@ -29,6 +29,12 @@ pub fn validate(text: &str) -> Result<McpFile, String> {
     if file.id == "igris" {
         return Err("`igris` names Igris's own server: choose another id".to_owned());
     }
+    if !is_plain_name(&file.id) {
+        return Err(format!(
+            "id `{}` must be a plain id: letters, digits, `-`, `_`, `.`",
+            file.id
+        ));
+    }
     match (&file.command, &file.url) {
         (Some(_), Some(_)) => {
             return Err("an mcp server has a `command` or a `url`, not both".to_owned());
@@ -41,6 +47,16 @@ pub fn validate(text: &str) -> Result<McpFile, String> {
         }
         (None, Some(url)) if !(url.starts_with("https://") || url.starts_with("http://")) => {
             return Err("`url` must start with https:// or http://".to_owned());
+        }
+        (None, Some(url))
+            if url
+                .chars()
+                .any(|c| c.is_whitespace() || c.is_control() || "\"'`<>\\".contains(c)) =>
+        {
+            return Err(
+                "`url` holds a space, a quote, or a control character: give one plain address"
+                    .to_owned(),
+            );
         }
         _ => {}
     }

@@ -141,17 +141,22 @@ fn hermes_gets_a_snippet_to_add_by_hand() {
         &mut setup,
         &format,
         Path::new("C:/u/hermes"),
-        "igris",
+        r"C:\Users\it's me\igris.exe",
         &[stdio("gh"), remote("docs")],
         Path::new("C:/state"),
     );
     let snippet = setup.manual.join("\n");
+    // Single-quoted YAML: backslashes stay literal, a quote is doubled.
+    assert!(
+        snippet.contains(r"command: 'C:\Users\it''s me\igris.exe'"),
+        "{snippet}"
+    );
     assert!(
         snippet.contains("gh:") && snippet.contains("args: [\"mcp\", \"run\", \"gh\"]"),
         "{snippet}"
     );
     assert!(
-        snippet.contains("url: \"https://mcp.example.com/mcp\""),
+        snippet.contains("url: 'https://mcp.example.com/mcp'"),
         "{snippet}"
     );
 }
@@ -289,6 +294,22 @@ fn the_last_entry_takes_a_created_file_and_its_exclude_line_with_it() {
             .project_files
             .is_empty()
     );
+}
+
+#[test]
+fn a_file_the_person_made_in_place_of_igris_s_is_kept() {
+    let dir = temp("replaced");
+    let state = dir.0.join("state");
+    let app = checkout(&dir.0);
+    let file = app.join(".mcp.json");
+    run(&[wanted(&app, &[stdio("gh")])], &state, false);
+    assert!(file.is_file());
+    // The person deletes Igris's file and makes their own, empty for now.
+    fs::remove_file(&file).expect("deleted");
+    fs::write(&file, "{ }\n").expect("theirs");
+    run(&[], &state, false);
+    assert!(file.is_file(), "a file Igris did not write stays");
+    assert_eq!(fs::read_to_string(&file).expect("kept"), "{ }\n");
 }
 
 #[test]

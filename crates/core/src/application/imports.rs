@@ -449,8 +449,9 @@ pub(crate) fn refusal(path: &Path, name: &str) -> Option<String> {
     if size > AS_IS_LIMIT {
         return Some("larger than 1 MB: store it as a reference or a recipe".to_owned());
     }
-    if let Ok(text) = fs::read_to_string(path)
-        && looks_like_secret(&text)
+    // Bytes, not UTF-8 text: one invalid byte must not hide a key after it.
+    if let Ok(bytes) = fs::read(path)
+        && looks_like_secret(&String::from_utf8_lossy(&bytes))
     {
         return Some("it looks like it holds a secret: never stored".to_owned());
     }

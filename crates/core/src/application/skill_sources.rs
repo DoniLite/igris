@@ -17,7 +17,7 @@ pub fn is_url(text: &str) -> bool {
         .iter()
         .any(|scheme| text.starts_with(scheme))
         || scp_like(text)
-        || text.contains("::")
+        || remote_helper(text)
 }
 
 /// `user@host:path`, the short SSH form.
@@ -31,84 +31,142 @@ fn scp_like(text: &str) -> bool {
         && !user_host.starts_with('-')
 }
 
+/// Git's `<transport>::<address>` syntax, which runs a remote helper.
+fn remote_helper(text: &str) -> bool {
+    text.split_once("::").is_some_and(|(transport, _)| {
+        !transport.is_empty()
+            && transport
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || "+.-".contains(c))
+    })
+}
+
 /// Refuses transports that are not encrypted or that run commands
-/// (`ext::`, `fd::`), and anything Git could read as an option.
+/// (`ext::`, `fd::`), addresses Git could read as options, credentials
+/// written in the address, and `file://` addresses of another machine.
 pub fn check_url(url: &str) -> Result<(), String> {
-    if url.contains("::") {
+    if remote_helper(url) {
         return Err(format!(
             "`{url}`: Igris fetches only over https, ssh, or file, never a Git remote helper"
         ));
     }
-    if url.starts_with('-') || url.contains(" -") || url.contains("--") {
-        return Err(format!("`{url}` is not a repository address"));
+    let not_an_address = || format!("`{url}` is not a repository address");
+    if url.starts_with('-') || url.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return Err(not_an_address());
     }
-    let safe = url.starts_with("https://")
-        || url.starts_with("ssh://")
-        || url.starts_with("file://")
-        || scp_like(url);
-    if !safe {
+    let (authority, https) = if let Some(rest) = url.strip_prefix("https://") {
+        (rest.split('/').next().unwrap_or_default(), true)
+    } else if let Some(rest) = url.strip_prefix("ssh://") {
+        (rest.split('/').next().unwrap_or_default(), false)
+    } else if let Some(rest) = url.strip_prefix("file://") {
+        if !rest.starts_with('/') || rest.starts_with("//") {
+            return Err(format!(
+                "`{url}`: a file:// address names a folder on this machine (file:///path)"
+            ));
+        }
+        ("", false)
+    } else if scp_like(url) {
+        (
+            url.split_once(':')
+                .map(|(head, _)| head)
+                .unwrap_or_default(),
+            false,
+        )
+    } else {
         return Err(format!(
             "`{url}`: use https, ssh, or file; plain http and git:// are not encrypted"
+        ));
+    };
+    if authority
+        .split(['@', ':'])
+        .any(|part| part.starts_with('-'))
+    {
+        return Err(not_an_address());
+    }
+    if let Some((user, _)) = authority.rsplit_once('@')
+        && (https || user.contains(':'))
+    {
+        let shown = url.replacen(user, "…", 1);
+        return Err(format!(
+            "`{shown}`: the address holds credentials; Igris never stores them in the workspace. Use an address your Git credential helper or SSH key reaches"
         ));
     }
     Ok(())
 }
 
-/// A shallow clone in a scratch folder, removed when dropped.
+/// A shallow clone in a scratch folder this run created, removed when
+/// dropped.
 struct Clone {
+    scratch: PathBuf,
     dir: PathBuf,
     commit: String,
 }
 
 impl Drop for Clone {
     fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.dir);
+        let _ = fs::remove_dir_all(&self.scratch);
     }
 }
 
-/// Clones `url` at `git_ref` (the default branch when none), without
-/// hooks, submodules, or prompts.
+/// A new folder next to `near` (or in the temporary folder), named from
+/// `stem`; it did not exist before.
+fn fresh_folder(parent: &Path, stem: &str) -> Result<PathBuf, String> {
+    static COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| elapsed.subsec_nanos())
+        .unwrap_or_default();
+    for _ in 0..16 {
+        let count = COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let path = parent.join(format!("{stem}-{}-{nanos:x}-{count}", std::process::id()));
+        match fs::create_dir(&path) {
+            Ok(()) => return Ok(path),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(format!("cannot create {}: {error}", path.display())),
+        }
+    }
+    Err(format!(
+        "cannot find a free folder name in {}",
+        parent.display()
+    ))
+}
+
+/// Clones `url` at `git_ref` (the default branch when none): no hooks,
+/// submodules, filters, fsmonitor, prompts, or redirects to other
+/// transports, and the repository's bytes on every machine.
 fn fetch(url: &str, git_ref: Option<&str>) -> Result<Clone, String> {
     check_url(url)?;
     if let Some(name) = git_ref
-        && (name.starts_with('-') || name.contains(".."))
+        && (name.is_empty()
+            || name.starts_with('-')
+            || name.contains("..")
+            || name.chars().any(|c| c.is_whitespace() || c.is_control()))
     {
         return Err(format!("`{name}` is not a branch or tag name"));
     }
-    static COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-    let dir = std::env::temp_dir().join(format!(
-        "igris-skill-fetch-{}-{}",
-        std::process::id(),
-        COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-    ));
-    let _ = fs::remove_dir_all(&dir);
+    let scratch = fresh_folder(&std::env::temp_dir(), "igris-skill-fetch")?;
     let mut clone = Clone {
-        dir: dir.clone(),
+        dir: scratch.join("repo"),
+        scratch,
         commit: String::new(),
     };
-    let mut command = Command::new("git");
-    command
-        .args([
-            "-c",
-            "protocol.ext.allow=never",
-            "-c",
-            "protocol.fd.allow=never",
-            "-c",
-            "core.symlinks=false",
-            // The skill keeps the repository's bytes on every machine.
-            "-c",
-            "core.autocrlf=false",
-            "clone",
-            "--quiet",
-            "--depth",
-            "1",
-            "--no-tags",
-        ])
-        .env("GIT_TERMINAL_PROMPT", "0");
+    let hooks = clone.scratch.join("no-hooks");
+    fs::create_dir(&hooks).map_err(|error| format!("cannot prepare the fetch: {error}"))?;
+    let hooks_setting = format!("core.hooksPath={}", hooks.display());
+    let mut command = git_command();
+    command.args(["-c", &hooks_setting]).args([
+        "clone",
+        "--quiet",
+        "--depth",
+        "1",
+        "--no-tags",
+        "--no-recurse-submodules",
+        "--template=",
+    ]);
     if let Some(name) = git_ref {
         command.args(["--branch", name]);
     }
-    command.arg("--").arg(url).arg(&dir);
+    command.arg("--").arg(url).arg(&clone.dir);
     let out = command
         .output()
         .map_err(|error| format!("cannot run git: {error}"))?;
@@ -118,33 +176,83 @@ fn fetch(url: &str, git_ref: Option<&str>) -> Result<Clone, String> {
             String::from_utf8_lossy(&out.stderr).trim()
         ));
     }
-    let head = Command::new("git")
+    let head = git_command()
         .arg("-C")
-        .arg(&dir)
+        .arg(&clone.dir)
         .args(["rev-parse", "HEAD"])
         .output()
         .map_err(|error| format!("cannot run git: {error}"))?;
-    clone.commit = String::from_utf8_lossy(&head.stdout).trim().to_owned();
+    let commit = String::from_utf8_lossy(&head.stdout).trim().to_owned();
+    if !head.status.success()
+        || !matches!(commit.len(), 40 | 64)
+        || !commit.bytes().all(|byte| byte.is_ascii_hexdigit())
+    {
+        return Err(format!(
+            "cannot read the fetched commit of {url}: {}",
+            String::from_utf8_lossy(&head.stderr).trim()
+        ));
+    }
+    clone.commit = commit;
     Ok(clone)
 }
 
-/// The skill folder at `path` in `clone`; without a path, the repository
-/// itself when it is one skill, else the list of skills it holds.
-fn skill_in(clone: &Clone, path: Option<&str>) -> Result<PathBuf, String> {
+/// Git with the settings every fetch of an untrusted repository needs.
+fn git_command() -> Command {
+    let mut command = Command::new("git");
+    command
+        .args([
+            "-c",
+            "protocol.allow=never",
+            "-c",
+            "protocol.https.allow=always",
+            "-c",
+            "protocol.ssh.allow=always",
+            "-c",
+            "protocol.file.allow=user",
+            "-c",
+            "submodule.recurse=false",
+            "-c",
+            "core.symlinks=false",
+            "-c",
+            "core.fsmonitor=false",
+            "-c",
+            "filter.lfs.process=",
+            "-c",
+            "filter.lfs.smudge=",
+            "-c",
+            "filter.lfs.required=false",
+            // The skill keeps the repository's bytes on every machine.
+            "-c",
+            "core.autocrlf=false",
+            "-c",
+            "core.eol=lf",
+        ])
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GCM_INTERACTIVE", "never")
+        .env("GIT_LFS_SKIP_SMUDGE", "1");
+    command
+}
+
+/// The skill folder at `path` in `clone`, and the path to record; without
+/// a path, the repository itself when it is one skill, the only skill it
+/// holds, or else the list of skills to choose from.
+fn skill_in(clone: &Clone, path: Option<&str>) -> Result<(PathBuf, Option<String>), String> {
     if let Some(path) = path {
         let relative = Path::new(path);
-        if relative.is_absolute()
+        let outside = relative.is_absolute()
             || path.contains(':')
-            || relative
-                .components()
-                .any(|part| !matches!(part, std::path::Component::Normal(_)))
-        {
+            || relative.components().any(|part| match part {
+                std::path::Component::Normal(name) => name.eq_ignore_ascii_case(".git"),
+                std::path::Component::CurDir => false,
+                _ => true,
+            });
+        if outside {
             return Err(format!("--folder `{path}` must stay inside the repository"));
         }
-        return Ok(clone.dir.join(relative));
+        return Ok((clone.dir.join(relative), Some(path.to_owned())));
     }
     if clone.dir.join(SKILL_FILE).is_file() {
-        return Ok(clone.dir.clone());
+        return Ok((clone.dir.clone(), None));
     }
     let (files, _) = contents(&clone.dir)?;
     let mut found: Vec<String> = files
@@ -154,13 +262,14 @@ fn skill_in(clone: &Clone, path: Option<&str>) -> Result<PathBuf, String> {
         .map(|folder| folder.to_string_lossy().replace('\\', "/"))
         .collect();
     found.sort();
-    if found.is_empty() {
-        return Err("the repository holds no SKILL.md".to_owned());
+    match found.as_slice() {
+        [] => Err("the repository holds no SKILL.md".to_owned()),
+        [only] => Ok((clone.dir.join(only), Some(only.clone()))),
+        _ => Err(format!(
+            "the repository holds several skills; name one with --folder:\n{}",
+            found.join("\n")
+        )),
     }
-    Err(format!(
-        "the repository holds several skills; name one with --folder:\n{}",
-        found.join("\n")
-    ))
 }
 
 /// Adds the skill at `path` in the repository `url` (at `git_ref`, else
@@ -174,11 +283,11 @@ pub fn add(
     machine: &str,
 ) -> Result<Skill, String> {
     let clone = fetch(url, git_ref)?;
-    let folder = skill_in(&clone, path)?;
+    let (folder, recorded) = skill_in(&clone, path)?;
     let mut source = toml::Table::new();
     let text = |value: &str| toml::Value::String(value.to_owned());
     source.insert("url".to_owned(), text(url));
-    if let Some(path) = path {
+    if let Some(path) = &recorded {
         source.insert("path".to_owned(), text(path));
     }
     if let Some(name) = git_ref {
@@ -230,7 +339,7 @@ pub fn update(
     let url = field("url").ok_or_else(|| format!("skill `{name}`: its source has no url"))?;
     let from = field("commit").unwrap_or_default().to_owned();
     let clone = fetch(url, field("ref"))?;
-    let fresh = skill_in(&clone, field("path"))?;
+    let (fresh, _) = skill_in(&clone, field("path"))?;
     let (changed, files) = differences(&folder, &fresh)?;
     let update = Update {
         name: name.to_owned(),
@@ -241,7 +350,8 @@ pub fn update(
     if !apply || (update.from == update.to && update.changed.is_empty()) {
         return Ok(update);
     }
-    if !force && field("digest").is_some_and(|digest| digest != skill_digest(&folder)) {
+    // Without its digest, a copy cannot be shown unedited: it counts as edited.
+    if !force && field("digest").is_none_or(|digest| digest != skill_digest(&folder)) {
         return Err(format!(
             "skill `{name}` was edited in the workspace since it was fetched; move your change upstream, or pass --force to replace it"
         ));
@@ -265,39 +375,61 @@ pub fn update(
         toml::Value::String(skill_digest(&fresh)),
     );
     settings.insert("source".to_owned(), toml::Value::Table(new_source));
-    let staged = folder.with_file_name(format!("{name}.igris-update"));
-    let old = folder.with_file_name(format!("{name}.igris-old"));
-    let _ = fs::remove_dir_all(&staged);
-    let _ = fs::remove_dir_all(&old);
-    copy_folder_except(&fresh, &staged, &[SKILL_SETTINGS])?;
-    let written = fs::write(
-        staged.join(SKILL_SETTINGS),
-        toml::to_string(&settings).unwrap_or_default(),
-    );
-    if let Err(error) = written {
-        let _ = fs::remove_dir_all(&staged);
-        return Err(format!("cannot write {SKILL_SETTINGS}: {error}"));
+    let parent = folder.parent().unwrap_or(root);
+    let staging = fresh_folder(parent, &format!(".{name}.igris-update"))?;
+    let staged = staging.join("skill");
+    let settings_text = match toml::to_string(&settings) {
+        Ok(text) => text,
+        Err(error) => {
+            let _ = fs::remove_dir_all(&staging);
+            return Err(format!("cannot write {SKILL_SETTINGS}: {error}"));
+        }
+    };
+    let copied = copy_folder_except(&fresh, &staged, &[SKILL_SETTINGS]).and_then(|()| {
+        fs::write(staged.join(SKILL_SETTINGS), &settings_text)
+            .map_err(|error| format!("cannot write {SKILL_SETTINGS}: {error}"))
+    });
+    if let Err(error) = copied {
+        let _ = fs::remove_dir_all(&staging);
+        return Err(error);
     }
-    fs::rename(&folder, &old).map_err(|error| format!("cannot replace {relative}: {error}"))?;
-    if let Err(error) = fs::rename(&staged, &folder) {
-        let _ = fs::rename(&old, &folder);
-        let _ = fs::remove_dir_all(&staged);
+    // The previous copy waits in the staging folder until the new one is in.
+    let old = staging.join("previous");
+    if let Err(error) = fs::rename(&folder, &old) {
+        let _ = fs::remove_dir_all(&staging);
         return Err(format!("cannot replace {relative}: {error}"));
     }
-    let prefix = format!("{relative}/");
-    let problems: Vec<String> = space::check(root)?
-        .problems
-        .into_iter()
-        .filter(|problem| problem.path.starts_with(&prefix))
-        .map(|problem| format!("{}: {}", problem.path, problem.message))
-        .collect();
-    if !problems.is_empty() {
-        let _ = fs::remove_dir_all(&folder);
-        let _ = fs::rename(&old, &folder);
-        space::check(root)?;
-        return Err(problems.join("\n"));
+    let restore = |why: String| -> String {
+        let aside = staging.join("rejected");
+        let moved = !folder.exists() || fs::rename(&folder, &aside).is_ok();
+        if moved && fs::rename(&old, &folder).is_ok() {
+            let _ = fs::remove_dir_all(&staging);
+            let _ = space::check(root);
+            why
+        } else {
+            format!(
+                "{why}\nthe previous copy of skill `{name}` is kept in {}",
+                old.display()
+            )
+        }
+    };
+    if let Err(error) = fs::rename(&staged, &folder) {
+        return Err(restore(format!("cannot replace {relative}: {error}")));
     }
-    let _ = fs::remove_dir_all(&old);
+    let prefix = format!("{relative}/");
+    let problems: Vec<String> = match space::check(root) {
+        Ok(scan) => scan
+            .problems
+            .into_iter()
+            .filter(|problem| problem.path.starts_with(&prefix))
+            .map(|problem| format!("{}: {}", problem.path, problem.message))
+            .collect(),
+        Err(error) => vec![error],
+    };
+    if !problems.is_empty() {
+        return Err(restore(problems.join("\n")));
+    }
+    let _ = fs::remove_dir_all(&staging);
     // Git is given each file: a folder path does not match its status.
     let mut paths: Vec<String> = files
         .iter()

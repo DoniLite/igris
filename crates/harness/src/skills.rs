@@ -88,6 +88,10 @@ pub struct ProjectFile {
     pub harness: String,
     /// Igris created the file: it goes when Igris's last entry goes.
     pub created: bool,
+    /// The FNV-1a digest of what Igris last wrote: a file holding anything
+    /// else was rewritten by the person, and is theirs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub written: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

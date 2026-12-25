@@ -93,7 +93,6 @@ fn only_safe_transports_are_fetched() {
         "git://example.com/skills.git",
         "ext::sh -c touch% /tmp/pwned",
         "fd::17",
-        "https://example.com/--upload-pack=x",
         "-oProxyCommand=x",
     ] {
         assert!(check_url(bad).is_err(), "{bad}");
@@ -240,4 +239,112 @@ fn a_source_that_renames_its_skill_is_not_applied() {
             .contains("name: pdf\n"),
         "the workspace copy is untouched"
     );
+}
+
+#[test]
+fn addresses_are_checked_by_their_parts() {
+    for good in [
+        "https://github.com/acme/my--skills.git",
+        "https://[::1]/repo.git",
+        "git@github.com:acme/skills.git",
+        "file:///home/me/skills",
+    ] {
+        assert!(check_url(good).is_ok(), "{good}: {:?}", check_url(good));
+    }
+    for (bad, says) in [
+        ("ssh://-oProxyCommand=id/repo", "not a repository address"),
+        ("git@-oProxyCommand=id:repo", "not a repository address"),
+        (
+            "https://deploy:hunter22@git.example/skills.git",
+            "credentials",
+        ),
+        (
+            "https://ghp_token@github.com/acme/skills.git",
+            "credentials",
+        ),
+        ("file://attacker.example/share/repo", "this machine"),
+        ("file:////attacker.example/share/repo", "this machine"),
+        ("https://example.com/a\tb", "not a repository address"),
+        ("ext::sh -c id", "remote helper"),
+    ] {
+        let error = check_url(bad).unwrap_err();
+        assert!(error.contains(says), "{bad}: {error}");
+        assert!(
+            !error.contains("hunter22"),
+            "the password is not repeated: {error}"
+        );
+    }
+    assert!(!is_url("my--folder/skill"));
+}
+
+#[test]
+fn a_repository_of_one_skill_in_a_folder_needs_no_path() {
+    let s = setup("one");
+    fs::remove_dir_all(s.upstream.join("skills/docx")).expect("one left");
+    git(&s.upstream, &["add", "-A"]);
+    git(&s.upstream, &["commit", "-q", "-m", "one"]);
+    let skill = add(&s.root, &url(&s), None, None, None, "m").expect("add");
+    assert_eq!(skill.name, "pdf");
+    let settings = fs::read_to_string(s.root.join("skills/pdf/skill.toml")).expect("settings");
+    assert!(settings.contains("path = \"skills/pdf\""), "{settings}");
+}
+
+#[test]
+fn odd_refs_and_folders_are_refused() {
+    let s = setup("odd");
+    let error = add(&s.root, &url(&s), Some("skills/pdf"), Some(""), None, "m").unwrap_err();
+    assert!(error.contains("branch or tag"), "{error}");
+    let error = add(&s.root, &url(&s), Some(".git/hooks"), None, None, "m").unwrap_err();
+    assert!(error.contains("inside the repository"), "{error}");
+}
+
+#[test]
+fn line_endings_stay_the_repository_s_with_text_auto() {
+    let s = setup("eol");
+    fs::write(s.upstream.join(".gitattributes"), "* text=auto\n").expect("attributes");
+    git(&s.upstream, &["add", "."]);
+    git(&s.upstream, &["commit", "-q", "-m", "attributes"]);
+    add(&s.root, &url(&s), Some("skills/pdf"), None, None, "m").expect("add");
+    let bytes = fs::read(s.root.join("skills/pdf/SKILL.md")).expect("skill");
+    assert!(!bytes.contains(&b'\r'), "LF kept on every machine");
+}
+
+#[test]
+fn a_source_without_its_digest_counts_as_edited() {
+    let s = setup("nodigest");
+    add(&s.root, &url(&s), Some("skills/pdf"), None, None, "m").expect("add");
+    let settings_path = s.root.join("skills/pdf/skill.toml");
+    let settings = fs::read_to_string(&settings_path).expect("settings");
+    let without: String = settings
+        .lines()
+        .filter(|line| !line.starts_with("digest"))
+        .map(|line| format!("{line}\n"))
+        .collect();
+    fs::write(&settings_path, without).expect("no digest");
+    fs::write(s.upstream.join("skills/pdf/extra.md"), "more\n").expect("v2");
+    git(&s.upstream, &["add", "."]);
+    git(&s.upstream, &["commit", "-q", "-m", "v2"]);
+    let error = update(&s.root, "pdf", true, false, "m").unwrap_err();
+    assert!(error.contains("--force"), "{error}");
+}
+
+#[test]
+fn an_update_leaves_folders_it_did_not_make() {
+    let s = setup("siblings");
+    add(&s.root, &url(&s), Some("skills/pdf"), None, None, "m").expect("add");
+    for name in ["pdf.igris-old", "pdf.igris-update"] {
+        fs::create_dir_all(s.root.join("skills").join(name)).expect("theirs");
+        fs::write(s.root.join("skills").join(name).join("notes.txt"), "mine\n").expect("theirs");
+    }
+    fs::write(s.upstream.join("skills/pdf/extra.md"), "more\n").expect("v2");
+    git(&s.upstream, &["add", "."]);
+    git(&s.upstream, &["commit", "-q", "-m", "v2"]);
+    update(&s.root, "pdf", true, false, "m").expect("update");
+    for name in ["pdf.igris-old", "pdf.igris-update"] {
+        assert!(
+            s.root.join("skills").join(name).join("notes.txt").is_file(),
+            "{name} kept"
+        );
+    }
+    assert!(s.root.join("skills/pdf/extra.md").is_file());
 }

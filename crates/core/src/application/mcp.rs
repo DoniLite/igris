@@ -253,6 +253,12 @@ pub fn launch(
     for wanted in &file.secrets {
         match gift.given.iter().find(|given| &given.id == wanted) {
             Some(given) => {
+                if !given.value.is_empty() && command.iter().any(|word| word.contains(&given.value)) {
+                    return Err(format!(
+                        "mcp server `{id}` not started: the value of secret `{wanted}` is written in its command; remove it from mcp/{id}.toml (the server gets it as ${})",
+                        given.env
+                    ));
+                }
                 env.insert(given.env.clone(), given.value.clone());
             }
             None => missing.push(format!(

@@ -248,3 +248,47 @@ fn a_missing_or_foreign_secret_stops_the_launch() {
             .contains("nope")
     );
 }
+
+#[test]
+fn a_server_id_cannot_leave_the_mcp_folder() {
+    let m = machine("traversal");
+    for id in ["../../victim", "a/b", "..", ".hidden", "C:x"] {
+        let error = add(&m.root, &server(id, &[], None), "m").unwrap_err();
+        assert!(error.contains("plain"), "{id}: {error}");
+    }
+    assert!(!m.dir.join("victim.toml").exists());
+    assert!(!m.root.join("mcp").exists(), "nothing written");
+}
+
+#[test]
+fn a_secret_value_written_in_the_command_stops_the_launch() {
+    let m = machine("inargs");
+    secret(&m, "me.deploy", None, "DEPLOY", "abc123");
+    let mut file = server("deploy", &["me.deploy"], None);
+    file.command = Some(vec!["server".to_owned(), "--token=abc123".to_owned()]);
+    add(&m.root, &file, "m").expect("add");
+    let error = launch(&m.root, &m.state, &m.os, "deploy", None).unwrap_err();
+    assert!(error.contains("me.deploy"), "{error}");
+    assert!(
+        !error.contains("abc123"),
+        "the value is not repeated: {error}"
+    );
+}
+
+#[test]
+fn a_url_is_one_plain_address() {
+    let m = machine("url");
+    for url in [
+        "https://example.test/\"\n  command: \"evil",
+        "https://example.test/a b",
+        "https://example.test/\u{7}",
+        "https://exa'mple.test/",
+    ] {
+        let mut file = server("remote", &[], None);
+        file.command = None;
+        file.url = Some(url.to_owned());
+        file.env.clear();
+        let error = add(&m.root, &file, "m").unwrap_err();
+        assert!(error.contains("url"), "{url:?}: {error}");
+    }
+}
