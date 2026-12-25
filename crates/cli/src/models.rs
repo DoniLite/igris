@@ -37,17 +37,9 @@ pub(super) fn list(args: &[String]) -> Result<(), String> {
     let registry_path = parse_path(args)?;
     let root = super::space::root(&registry_path, args)?;
     let models = igris::application::task_models::list(&root)?;
-    let installed = |harness: &str| {
-        super::harnesses::ALL.iter().any(|known| {
-            known
-                .executor
-                .map(|executor| executor())
-                .is_some_and(|executor| {
-                    executor.harness == harness
-                        && igris::adapters::program::find(&executor.program).is_some()
-                })
-        })
-    };
+    let registry = registry::load_if_exists(&registry_path).ok().flatten();
+    let found = |program: &str| igris::adapters::program::find(program).is_some();
+    let installed = |harness: &str| runs_here(registry.as_ref(), harness, &found);
     if args.iter().any(|arg| arg == "--json") {
         let listed: Vec<serde_json::Value> = models
             .iter()
@@ -70,6 +62,32 @@ pub(super) fn list(args: &[String]) -> Result<(), String> {
     }
     print!("{}", render(&models, &installed));
     Ok(())
+}
+
+/// Whether this node runs `harness` with a model: an executor the owner
+/// defined in the registry (it comes first, as at launch) needs its program
+/// and a `model_flag`; otherwise the built-in harness needs its program.
+fn runs_here(
+    registry: Option<&igris::domain::registry::Registry>,
+    harness: &str,
+    found: &dyn Fn(&str) -> bool,
+) -> bool {
+    let defined = registry
+        .and_then(|registry| registry.executors.get(harness))
+        .and_then(|settings| settings.executor(harness));
+    if let Some(executor) = defined {
+        return executor.model_flag.is_some() && found(&executor.program);
+    }
+    super::harnesses::ALL.iter().any(|known| {
+        known
+            .executor
+            .map(|executor| executor())
+            .is_some_and(|executor| {
+                executor.harness == harness
+                    && executor.model_flag.is_some()
+                    && found(&executor.program)
+            })
+    })
 }
 
 fn render(
@@ -101,6 +119,32 @@ fn render(
 mod tests {
     use super::*;
     use igris::domain::task_model::parse;
+
+    #[test]
+    fn an_owner_executor_offers_profiles_only_with_its_program_and_a_model_flag() {
+        let dir = std::env::temp_dir().join(format!("igris-models-runs-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let path = dir.join("registry.toml");
+        std::fs::write(
+            &path,
+            "schema_version = 1\n[machine]\nid = \"m\"\nos = \"test\"\n[control_plane]\nremote = \"r\"\nrevision = \"main\"\n[executors.aider]\ncommand = [\"aider\"]\nmodel_flag = \"--model\"\n[executors.plain]\ncommand = [\"plain\"]\n[executors.opencode]\ncommand = [\"oc2\"]\nmodel_flag = \"-m\"\n",
+        )
+        .expect("write");
+        let registry = registry::load(&path).expect("registry");
+        let _ = std::fs::remove_dir_all(&dir);
+        let found = |program: &str| ["aider", "plain", "opencode"].contains(&program);
+        assert!(runs_here(Some(&registry), "aider", &found));
+        assert!(
+            !runs_here(Some(&registry), "plain", &found),
+            "no model_flag"
+        );
+        assert!(
+            !runs_here(Some(&registry), "opencode", &found),
+            "the owner's command replaces the built-in, and oc2 is missing"
+        );
+        assert!(runs_here(None, "opencode", &found), "built-in");
+        assert!(!runs_here(None, "codex", &found));
+    }
 
     #[test]
     fn the_list_says_which_harness_this_node_runs_each_profile_with() {

@@ -115,6 +115,7 @@ This tool needs the daemon.
 | `group` | string | no | A group name gathering tasks launched together (letters, digits, `-`, `_`, `.`); follow them with igris_fleet. Default with several nodes: a new group. |
 | `harness` | string | yes | The executor: claude-code, codex, hermes, opencode, or one the owner defined in the registry. An unknown name is refused with the list the node knows. |
 | `instruction` | string | yes | What the task must do, self-contained: the other agent does not see this conversation. Never include secrets. |
+| `model` | string | no | A model profile id the node offers for this harness (igris_node_list shows them); the node runs the model its owner mapped to it. Default: the harness's own model. |
 | `node` | string | no | A peer node id from igris_node_list: the task lives there; `auto` lets Igris pick the node with the fewest active tasks that accepts it. Default: this machine. |
 | `nodes` | array | no | Several nodes (peer ids, `here` for this machine, or `auto`): one task on each, in one group. Use instead of `node` to fan a plan out. |
 | `project` | string | no | A project id of this organization; default: the current project. |

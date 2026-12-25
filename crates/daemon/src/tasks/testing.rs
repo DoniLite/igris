@@ -87,6 +87,7 @@ pub(crate) fn fake(dir: &Path, windows: &str, unix: &str, output: Output) -> Exe
         aliases: Vec::new(),
         refused: Vec::new(),
         policy_args: None,
+        model_flag: None,
     }
 }
 
@@ -103,6 +104,7 @@ pub(crate) fn request(organization: Option<&str>) -> Request {
         group: None,
         route: None,
         remote: None,
+        model: None,
     }
 }
 

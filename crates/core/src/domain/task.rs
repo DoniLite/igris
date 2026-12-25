@@ -83,6 +83,10 @@ pub struct Task {
     /// Why it was sent to this node, when a node was chosen for it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub route: Option<String>,
+    /// The model profile it runs with (spec 0023); `None` leaves the
+    /// harness's own default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -317,6 +321,10 @@ pub struct Executor {
     /// How the project's policies reach the harness in a task, when its
     /// hooks cannot see them (a task runs outside the project's folder).
     pub policy_args: Option<PolicyArgs>,
+    /// The flag this harness takes a model with for one run (`--model`),
+    /// placed with its value before the instruction; `None` refuses any
+    /// model profile (spec 0023).
+    pub model_flag: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -535,6 +543,7 @@ mod tests {
             aliases: Vec::new(),
             refused: Vec::new(),
             policy_args: None,
+            model_flag: None,
         }
     }
 

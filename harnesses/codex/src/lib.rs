@@ -241,12 +241,19 @@ pub fn executor() -> Executor {
         aliases: Vec::new(),
         refused: Vec::new(),
         policy_args: None,
+        model_flag: Some("--model".to_owned()),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_model_profile_reaches_the_harness_with_its_documented_flag() {
+        // Source: developers.openai.com/codex/cli/reference: --model, -m, also on codex exec.
+        assert_eq!(executor().model_flag.as_deref(), Some("--model"));
+    }
     use igris::domain::policy::{CommandRules, PathRules, SCHEMA_VERSION};
     use std::path::Path;
 

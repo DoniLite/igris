@@ -18,6 +18,7 @@ pub(crate) fn tools() -> Vec<Value> {
             "project":{"type":"string","description":"A project id of this organization; default: the current project."},
             "base":{"type":"string","description":"The commit or branch the worktree starts from; default: the current head."},
             "protected":{"type":"boolean","description":"Protect the task: a cancel by an agent then waits for a person to confirm it."},
+            "model":{"type":"string","description":"A model profile id the node offers for this harness (igris_node_list shows them); the node runs the model its owner mapped to it. Default: the harness's own model."},
             "node":{"type":"string","description":"A peer node id from igris_node_list: the task lives there; `auto` lets Igris pick the node with the fewest active tasks that accepts it. Default: this machine."},
             "nodes":{"type":"array","items":{"type":"string"},"description":"Several nodes (peer ids, `here` for this machine, or `auto`): one task on each, in one group. Use instead of `node` to fan a plan out."},
             "group":{"type":"string","description":"A group name gathering tasks launched together (letters, digits, `-`, `_`, `.`); follow them with igris_fleet. Default with several nodes: a new group."}
@@ -110,7 +111,10 @@ fn task_line(task: &Value) -> String {
         "{} [{}] {} on {}: {}",
         text_of(task, "id"),
         text_of(task, "status"),
-        text_of(task, "harness"),
+        match task["model"].as_str() {
+            Some(model) => format!("{} ({model})", text_of(task, "harness")),
+            None => text_of(task, "harness").to_owned(),
+        },
         text_of(task, "project"),
         text_of(task, "title")
     )
@@ -262,6 +266,9 @@ impl Server {
         }
         if args.get("protected").and_then(Value::as_bool) == Some(true) {
             body["protected"] = json!(true);
+        }
+        if let Some(model) = field("model") {
+            body["model"] = json!(model);
         }
         let nodes = nodes_argument(args)?;
         let mut group = field("group").map(str::to_owned);
@@ -461,6 +468,16 @@ impl Server {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_agent_sees_the_model_profile_of_a_task() {
+        let task = json!({"id": "t-1", "status": "running", "harness": "opencode", "model": "kimi", "project": "app", "title": "Refactor"});
+        assert!(
+            task_line(&task).contains("opencode (kimi) on app"),
+            "{}",
+            task_line(&task)
+        );
+    }
     use crate::testing::*;
 
     #[test]

@@ -69,6 +69,9 @@ pub(crate) fn run(command: &str, args: &[String]) -> Result<(), String> {
             if args.iter().any(|arg| arg == "--protected") {
                 body["protected"] = json!(true);
             }
+            if let Some(model) = option_value(args, "--model") {
+                body["model"] = json!(model);
+            }
             if let Some((chain, organization)) = &scope {
                 body["organization"] = json!(organization);
                 body["created_by"] = json!(format!("kit:{chain}"));
@@ -304,6 +307,14 @@ pub(crate) fn text<'a>(task: &'a Value, field: &str) -> &'a str {
     task[field].as_str().unwrap_or("-")
 }
 
+/// The harness, with the model profile it runs with when one was named.
+pub(crate) fn harness_of(task: &Value) -> String {
+    match task["model"].as_str() {
+        Some(model) => format!("{} ({model})", text(task, "harness")),
+        None => text(task, "harness").to_owned(),
+    }
+}
+
 pub(crate) fn line(task: &Value) -> String {
     let id = match task["node"].as_str() {
         Some(node) => format!("{node}/{}", text(task, "id")),
@@ -320,7 +331,7 @@ pub(crate) fn line(task: &Value) -> String {
         "{}  {}  {}  {}  {}",
         id,
         text(task, "status"),
-        text(task, "harness"),
+        harness_of(task),
         text(task, "project"),
         text(task, "title")
     ))
@@ -374,6 +385,14 @@ fn details(task: &Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_task_line_names_the_model_profile_it_runs_with() {
+        let task = json!({"id": "t-1", "status": "running", "harness": "opencode", "model": "kimi", "project": "app", "title": "Refactor"});
+        assert!(line(&task).contains("opencode (kimi)"), "{}", line(&task));
+        let plain = json!({"id": "t-2", "status": "running", "harness": "opencode", "project": "app", "title": "T"});
+        assert!(!line(&plain).contains('('), "{}", line(&plain));
+    }
 
     #[test]
     fn details_from_a_peer_reach_the_terminal_without_control_characters() {
