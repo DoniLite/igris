@@ -19,6 +19,11 @@ pub const HARNESS: Harness = Harness {
     setup,
     executor: Some(executor),
     adapter: None,
+    skills: Some(harness::SkillFolders {
+        user: "skills/igris",
+        legacy_user: None,
+        project: None,
+    }),
 };
 
 /// User-level setup: the snippet to add to `config.yaml`.

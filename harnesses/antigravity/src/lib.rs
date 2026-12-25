@@ -25,6 +25,11 @@ pub const HARNESS: Harness = Harness {
     setup,
     executor: Some(executor),
     adapter: None,
+    skills: Some(harness::SkillFolders {
+        user: "config/skills",
+        legacy_user: Some("antigravity/skills"),
+        project: Some(".agents/skills"),
+    }),
 };
 
 /// User-level setup in `~/.gemini/config/`: the `igris` named hook
