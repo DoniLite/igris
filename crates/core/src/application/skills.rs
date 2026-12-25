@@ -130,6 +130,12 @@ pub fn read_skill_file(file: &Path) -> Result<String, String> {
 /// a secret-like name or content, over 1 MB, a transcript or log), nothing
 /// is copied and every such file is named with its reason.
 pub fn copy_folder(source: &Path, destination: &Path) -> Result<(), String> {
+    copy_folder_except(source, destination, &[])
+}
+
+/// [`copy_folder`], leaving out the files at the top of `source` named in
+/// `skip`.
+pub fn copy_folder_except(source: &Path, destination: &Path, skip: &[&str]) -> Result<(), String> {
     if fs::symlink_metadata(destination).is_ok() {
         return Err(format!("{} already exists", destination.display()));
     }
@@ -141,6 +147,9 @@ pub fn copy_folder(source: &Path, destination: &Path) -> Result<(), String> {
         ));
     }
     for relative in files {
+        if skip.iter().any(|name| relative.as_os_str() == *name) {
+            continue;
+        }
         let target = destination.join(&relative);
         if let Some(parent) = target.parent() {
             fs::create_dir_all(parent)
@@ -191,6 +200,16 @@ pub fn contents(source: &Path) -> Result<(Vec<PathBuf>, Vec<String>), String> {
 /// A digest of a folder's files: their relative paths and bytes, sorted;
 /// links are not followed. Empty for a missing folder.
 pub fn folder_digest(folder: &Path) -> String {
+    folder_digest_except(folder, &[])
+}
+
+/// [`folder_digest`] of what an installed copy holds: without the skill's
+/// `skill.toml`.
+pub fn skill_digest(folder: &Path) -> String {
+    folder_digest_except(folder, &[SKILL_SETTINGS])
+}
+
+fn folder_digest_except(folder: &Path, skip: &[&str]) -> String {
     use sha2::{Digest, Sha256};
     let mut hasher = Sha256::new();
     let walker = ignore::WalkBuilder::new(folder)
@@ -206,6 +225,9 @@ pub fn folder_digest(folder: &Path) -> String {
         let Ok(relative) = item.path().strip_prefix(folder) else {
             continue;
         };
+        if skip.iter().any(|name| relative.as_os_str() == *name) {
+            continue;
+        }
         hasher.update(relative.to_string_lossy().replace('\\', "/").as_bytes());
         hasher.update([0]);
         hasher.update(Sha256::digest(fs::read(item.path()).unwrap_or_default()));

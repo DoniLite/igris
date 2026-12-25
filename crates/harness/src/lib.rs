@@ -8,6 +8,7 @@ pub mod apply;
 pub mod doctor;
 pub mod merge;
 pub mod setup;
+pub mod skills;
 
 use igris::domain::policy::PolicyRules;
 use igris::domain::task::Executor;
