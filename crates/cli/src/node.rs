@@ -718,6 +718,13 @@ fn reachability(identity: &Identity, peer: &Peer) -> String {
         Ok((200, body)) => {
             let value: Value = serde_json::from_str(&body).unwrap_or_default();
             let granted = value["grants"].as_array().map(Vec::len).unwrap_or(0);
+            if value["relation"] == "mine" {
+                return format!(
+                    "reachable (node {}, version {}; one of your machines: it holds every capability)",
+                    value["node"].as_str().unwrap_or("?"),
+                    value["version"].as_str().unwrap_or("?")
+                );
+            }
             format!(
                 "reachable (node {}, version {}; it grants this node {granted} organization(s))",
                 value["node"].as_str().unwrap_or("?"),

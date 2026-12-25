@@ -231,12 +231,18 @@ async fn list(
             let Ok((peer, health)) = check.join() else {
                 continue;
             };
-            let given: Value = match &health {
-                Some(Ok((200, body))) => serde_json::from_str::<Value>(body)
-                    .map(|value| value["grants"].clone())
-                    .unwrap_or(json!([])),
-                _ => json!([]),
+            let answer: Value = match &health {
+                Some(Ok((200, body))) => serde_json::from_str::<Value>(body).unwrap_or_default(),
+                _ => Value::Null,
             };
+            let given = if answer["grants"].is_array() {
+                answer["grants"].clone()
+            } else {
+                json!([])
+            };
+            // How the peer sees this node (spec 0022): one of its owner's
+            // machines, or another person's node.
+            let relation = answer["relation"].as_str().map(str::to_owned);
             let given: Vec<Value> = given
                 .as_array()
                 .cloned()
@@ -252,6 +258,7 @@ async fn list(
                 "id": peer.id,
                 "reachable": matches!(health, Some(Ok((200, _)))),
                 "grants_given": given,
+                "relation": relation,
             }));
         }
         Ok::<_, Response>(Json(json!({ "peers": listed })).into_response())

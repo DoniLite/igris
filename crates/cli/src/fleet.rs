@@ -210,7 +210,17 @@ fn render_raw(fleet: &Value) -> String {
             }
             _ => "",
         };
-        out.push_str(&format!("{id} ({here}{version}{mark})\n"));
+        let relation = match node["relation"].as_str() {
+            Some("mine") => " · yours",
+            Some("foreign") => " · foreign",
+            _ => "",
+        };
+        out.push_str(&format!("{id} ({here}{version}{mark}{relation})\n"));
+        if node["relation"] == "foreign" && node["listed"] == true {
+            out.push_str(&format!(
+                "  listed in your workspace but follows another workspace: check it, or `igris node disown {id}`\n"
+            ));
+        }
         if let Some(problem) = node["error"].as_str() {
             if node["compatible"] == false {
                 out.push_str(&format!("  update needed: {problem}\n"));
@@ -280,6 +290,29 @@ mod tests {
         assert!(lines.contains(&"m/t-1: done".to_owned()), "{lines:?}");
         assert!(changes(&snapshot(&second), &snapshot(&second), &second, &second).is_empty());
         assert!(render(&second).contains("cloud: unreachable (refused)"));
+    }
+
+    #[test]
+    fn a_peer_says_whether_it_is_yours_and_a_listed_stranger_is_flagged() {
+        let mut fleet = view("running", "x", true);
+        fleet["nodes"][1]["version"] = json!("0.1.4");
+        fleet["nodes"][1]["relation"] = json!("mine");
+        assert!(
+            render(&fleet).contains("cloud (0.1.4 · yours)\n"),
+            "{}",
+            render(&fleet)
+        );
+        fleet["nodes"][1]["relation"] = json!("foreign");
+        let text = render(&fleet);
+        assert!(text.contains("cloud (0.1.4 · foreign)\n"), "{text}");
+        assert!(!text.contains("disown"), "{text}");
+        fleet["nodes"][1]["listed"] = json!(true);
+        let text = render(&fleet);
+        assert!(
+            text.contains("listed in your workspace but follows another workspace")
+                && text.contains("igris node disown cloud"),
+            "{text}"
+        );
     }
 
     #[test]

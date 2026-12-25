@@ -360,8 +360,13 @@ impl Server {
                     .filter_map(|capability| capability.as_str().map(str::to_owned))
                     .collect();
                 format!(
-                    "{}: {}; this organization may use: {}",
+                    "{}{}: {}; this organization may use: {}",
                     text_of(peer, "id"),
+                    if peer["relation"] == "mine" {
+                        " (one of your machines)"
+                    } else {
+                        ""
+                    },
                     if peer["reachable"] == true {
                         "reachable"
                     } else {
