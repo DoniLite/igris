@@ -294,7 +294,7 @@ fn skip(source: &str, class: &str, reason: &str) -> Item {
 
 fn classify(path: &Path, source: &str) -> Item {
     let name = source.rsplit('/').next().unwrap_or(source);
-    if let Some(reason) = never(path, name) {
+    if let Some(reason) = refusal(path, name) {
         return skip(source, "never", &reason);
     }
     let markdown = name.ends_with(".md");
@@ -370,7 +370,7 @@ fn classify(path: &Path, source: &str) -> Item {
 }
 
 /// Why a file never enters a workspace, if it does not.
-fn never(path: &Path, name: &str) -> Option<String> {
+pub(crate) fn refusal(path: &Path, name: &str) -> Option<String> {
     if is_secret_like(name) {
         return Some("a secret-like file: never stored; keep a reference to it".to_owned());
     }
@@ -457,7 +457,7 @@ pub fn apply(
                     return Err(format!("`{}` is not a file", item.source));
                 }
                 let name = item.source.rsplit('/').next().unwrap_or_default();
-                if let Some(reason) = never(&source_path, name) {
+                if let Some(reason) = refusal(&source_path, name) {
                     return Err(format!("`{}` cannot be imported: {reason}", item.source));
                 }
                 let text = fs::read_to_string(&source_path)
