@@ -30,6 +30,12 @@ pub fn value_problem(value: &str) -> Option<&'static str> {
     }
 }
 
+/// Whether `id` can name a profile: a plain name that starts with a letter
+/// or a digit, so it never reads as a flag.
+pub fn is_profile_id(id: &str) -> bool {
+    crate::domain::peer::is_plain_name(id) && id.starts_with(|c: char| c.is_ascii_alphanumeric())
+}
+
 /// Reads a `models/<id>.toml` file's fields into a profile.
 pub fn parse(text: &str) -> Result<TaskModel, String> {
     let table: toml::Table = text
@@ -40,9 +46,9 @@ pub fn parse(text: &str) -> Result<TaskModel, String> {
         .and_then(toml::Value::as_str)
         .unwrap_or_default()
         .to_owned();
-    if !crate::domain::peer::is_plain_name(&id) {
+    if !is_profile_id(&id) {
         return Err(format!(
-            "model id `{id}`: use letters, digits, `-`, `_`, or `.`"
+            "model id `{id}`: start with a letter or a digit, then letters, digits, `-`, `_`, or `.`"
         ));
     }
     let Some(listed) = table.get("harnesses").and_then(toml::Value::as_table) else {
@@ -112,6 +118,7 @@ mod tests {
             ("id = \"kimi\"\n", "harnesses"),
             ("id = \"kimi\"\n[harnesses]\n", "harnesses"),
             ("id = \"../k\"\n[harnesses]\ncodex = \"m\"\n", "id"),
+            ("id = \"-k\"\n[harnesses]\ncodex = \"m\"\n", "id"),
             ("id = \"kimi\"\n[harnesses]\ncodex = \"-m\"\n", "codex"),
             ("id = \"kimi\"\n[harnesses]\ncodex = 3\n", "codex"),
         ] {

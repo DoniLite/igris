@@ -33,6 +33,10 @@ pub struct Request {
     /// Why it was sent to this node, when a node was chosen for it.
     #[serde(default)]
     pub route: Option<String>,
+    /// A model profile id from the executing node's workspace (spec 0023);
+    /// never a model string.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
     /// The project's remote as the requesting node knows it; a peer
     /// refuses a project id that is another repository there (spec 0022).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -236,6 +240,12 @@ pub fn prepare(
             request.harness, request.harness
         )));
     }
+    // A profile names what this node's owner listed; the string it maps to
+    // goes to the harness with its flag, never anything from the request.
+    let model_args = match &request.model {
+        Some(profile) => model_args(registry, &executor, profile)?,
+        None => Vec::new(),
+    };
     let now = clock::now();
     let id = task::task_id(&now, &request.harness, random);
     let dir = tasks_dir.join(&id);
@@ -272,6 +282,7 @@ pub fn prepare(
             .map(|settings| settings.args.clone())
             .unwrap_or_default(),
     );
+    extra.extend(model_args);
     if let Err(message) = worktree::add(Path::new(&project.path), &workdir, &branch, base) {
         let _ = fs::remove_dir_all(&dir);
         return Err(Refusal::Failed(message));
@@ -299,6 +310,7 @@ pub fn prepare(
             cancel_request: None,
             group: request.group,
             route: request.route.map(|route| task::clip_note(&route)),
+            model: request.model,
         },
         executor,
         program,
@@ -314,6 +326,52 @@ pub fn prepare(
         secrets_note: None,
         policy_gaps,
     })
+}
+
+/// The model flag and string for `profile` from this node's workspace,
+/// or why this node does not run it for the executor's harness.
+fn model_args(
+    registry: &Registry,
+    executor: &Executor,
+    profile: &str,
+) -> Result<Vec<String>, Refusal> {
+    if !igris::domain::task_model::is_profile_id(profile) {
+        return Err(Refusal::Invalid(format!(
+            "model profile `{profile}` is not a plain name: a request names a profile, never a model"
+        )));
+    }
+    let models = registry
+        .space_root()
+        .map(igris::application::task_models::list)
+        .transpose()
+        .map_err(Refusal::Failed)?
+        .unwrap_or_default();
+    let harness = &executor.harness;
+    let Some(value) = models
+        .iter()
+        .find(|model| model.id == profile)
+        .and_then(|model| model.harnesses.get(harness))
+    else {
+        let offered: Vec<&str> = models
+            .iter()
+            .filter(|model| model.harnesses.contains_key(harness))
+            .map(|model| model.id.as_str())
+            .collect();
+        let offered = if offered.is_empty() {
+            "none".to_owned()
+        } else {
+            offered.join(", ")
+        };
+        return Err(Refusal::Invalid(format!(
+            "this node does not offer `{profile}` for {harness}; it offers: {offered}"
+        )));
+    };
+    let Some(flag) = &executor.model_flag else {
+        return Err(Refusal::Invalid(format!(
+            "{harness} takes no model here: declare `model_flag` in [executors.{harness}]"
+        )));
+    };
+    Ok(vec![flag.clone(), value.clone()])
 }
 
 #[cfg(test)]
@@ -349,6 +407,70 @@ mod tests {
         ));
         let long = prepare_with(None, Some("x".repeat(2000)), 13).expect("prepare");
         assert!(long.task.route.expect("route").len() <= 300);
+    }
+
+    #[test]
+    fn a_model_profile_reaches_the_harness_as_two_arguments_resolved_here() {
+        let (scratch, mut registry) = scratch("model", "[executors.fake]\nargs = [\"--owner\"]\n");
+        let space = scratch.dir.join("space");
+        igris::application::space::init(
+            &space,
+            igris::domain::space::WorkspaceKind::Personal,
+            "Doni",
+        )
+        .expect("workspace");
+        fs::create_dir_all(space.join("models")).expect("models");
+        fs::write(
+            space.join("models/kimi.toml"),
+            "type = \"model\"\nschema = 1\nid = \"kimi\"\n[harnesses]\nfake = \"kimi-k2\"\n",
+        )
+        .expect("kimi");
+        fs::write(
+            space.join("models/opus.toml"),
+            "type = \"model\"\nschema = 1\nid = \"opus\"\n[harnesses]\nclaude-code = \"opus\"\n",
+        )
+        .expect("opus");
+        registry.workspace = Some(igris::domain::registry::WorkspaceConfig {
+            path: space.display().to_string(),
+            remote: None,
+        });
+        let mut flagged = fake(&scratch.dir, "echo", "echo", Output::Text);
+        flagged.model_flag = Some("--model".to_owned());
+        let prepare_with = |executor: &Executor, model: Option<&str>, suffix: u16| {
+            let mut asked = request(None);
+            asked.model = model.map(str::to_owned);
+            prepare(
+                &registry,
+                &scratch.dir.join("tasks"),
+                &scratch.dir.join("policies"),
+                std::slice::from_ref(executor),
+                asked,
+                suffix,
+            )
+        };
+        let launch = prepare_with(&flagged, Some("kimi"), 21).expect("prepare");
+        assert_eq!(launch.extra, ["--owner", "--model", "kimi-k2"]);
+        assert_eq!(launch.task.model.as_deref(), Some("kimi"));
+        let plain = prepare_with(&flagged, None, 22).expect("prepare");
+        assert_eq!(plain.extra, ["--owner"], "no profile, no model flag");
+        assert_eq!(plain.task.model, None);
+        match prepare_with(&flagged, Some("opus"), 23) {
+            Err(Refusal::Invalid(message)) => assert!(
+                message.contains("does not offer `opus` for fake")
+                    && message.contains("it offers: kimi"),
+                "{message}"
+            ),
+            other => panic!("{:?}", other.err()),
+        }
+        let unflagged = fake(&scratch.dir, "echo", "echo", Output::Text);
+        match prepare_with(&unflagged, Some("kimi"), 24) {
+            Err(Refusal::Invalid(message)) => assert!(message.contains("model_flag"), "{message}"),
+            other => panic!("{:?}", other.err()),
+        }
+        match prepare_with(&flagged, Some("--yolo"), 25) {
+            Err(Refusal::Invalid(message)) => assert!(message.contains("profile"), "{message}"),
+            other => panic!("{:?}", other.err()),
+        }
     }
 
     #[test]

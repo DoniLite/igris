@@ -278,6 +278,7 @@ impl Tasks {
             cancel_request: None,
             group: None,
             route: None,
+            model: None,
         };
         let session = self.find_or_add(&session_id, || {
             blank(

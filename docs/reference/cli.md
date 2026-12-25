@@ -415,11 +415,12 @@ igris trust off SESSION
 Starts a harness on a task in its own worktree and branch, here or on peers.
 
 ```sh
-igris task spawn --harness ID --project ID --title TEXT [--instruction TEXT | --instruction-file FILE] [--base REF] [--protected] [--node PEER|auto]... [--nodes A,B] [--group NAME]
+igris task spawn --harness ID --project ID --title TEXT [--instruction TEXT | --instruction-file FILE] [--base REF] [--protected] [--model PROFILE] [--node PEER|auto]... [--nodes A,B] [--group NAME]
 igris task spawn --harness codex --project app --title "Fix the login test" --instruction "..." --node vps
 ```
 
 - `--base REF` starts from another revision; `--protected` makes cancelling it need your confirmation.
+- `--model PROFILE` runs it with a model profile from the workspace (`igris models list`). The node that runs it maps the profile to its harness's model string and passes it with the harness's model flag; a node that does not offer the profile for that harness refuses with the profiles it does offer. Without it, the harness uses its own default.
 - `--node PEER` (repeatable) or `--nodes A,B` runs it on peers; `--node auto` picks a node holding the project and the harness, by fewest running tasks.
 - `--group NAME` joins a group: tasks that share a board of notes and claims.
 

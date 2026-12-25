@@ -108,6 +108,7 @@ pub fn executor() -> Executor {
             "--settings".to_owned(),
         ],
         policy_args: Some(policy_args),
+        model_flag: Some("--model".to_owned()),
     }
 }
 
@@ -131,6 +132,12 @@ fn policy_args(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_model_profile_reaches_the_harness_with_its_documented_flag() {
+        // Source: antigravity.google/docs/cli/reference: --model (agy 1.2 and later; 1.0 builds lack it).
+        assert_eq!(executor().model_flag.as_deref(), Some("--model"));
+    }
     use harness::setup::Format;
     use serde_json::json;
 

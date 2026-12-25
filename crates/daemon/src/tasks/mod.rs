@@ -266,6 +266,7 @@ mod tests {
             cancel_request: None,
             group: None,
             route: None,
+            model: None,
         };
         fs::create_dir_all(dir.join("t-1")).expect("dir");
         save(&dir.join("t-1/task.json"), &task).expect("save");

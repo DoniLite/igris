@@ -680,6 +680,8 @@ time_limit = 1800
 
 `{workdir}` and `{result_file}` in the arguments are filled at launch. The program is a name looked up on `PATH` or an absolute path; Igris never starts one from a project folder, from a relative `PATH` entry, or from the current folder.
 
+To run a task with a chosen model, name a model profile: `igris task spawn ... --model kimi`. Profiles live in the workspace as `models/<id>.toml` ([formats](../reference/formats/workspace.md#model-profiles)) and map each harness to the model string it takes. The machine that runs the task reads its own copy of the profile and passes the string with the harness's model flag (`--model` for Claude Code, Codex, OpenCode, Hermes Agent, and Antigravity CLI 1.2 or later), next to your `[executors.<harness>]` arguments. A request names only the profile, so a peer can never make your machine run a model you did not list, and no model flag is added when no profile is named. An executor you define in the registry takes profiles once you set `model_flag = "--model"` (or its own flag) under `[executors.<name>]`; without it, its tasks refuse a profile. `igris models list` shows the profiles and which ones this machine offers.
+
 Task records live in `tasks/<id>/` next to the registry, with the last 500 log lines; the instruction is not recorded.
 
 Sessions you start by hand show up too, as observed tasks, once the hooks `igris setup` installs see them (Claude Code, Codex, Hermes Agent), with their subagents as child tasks. `igris task cancel <id>` stops one: Igris writes a stop signal that the session's pre-tool hook reads at its next tool call and answers with the harness's deny; Claude Code then ends the turn, or only the subagent. Stopping a Codex subagent stops its whole session, since Codex hooks do not say which subagent makes a call. `igris task resume <id>` lifts the stop.
@@ -1666,11 +1668,12 @@ igris trust off SESSION
 Starts a harness on a task in its own worktree and branch, here or on peers.
 
 ```sh
-igris task spawn --harness ID --project ID --title TEXT [--instruction TEXT | --instruction-file FILE] [--base REF] [--protected] [--node PEER|auto]... [--nodes A,B] [--group NAME]
+igris task spawn --harness ID --project ID --title TEXT [--instruction TEXT | --instruction-file FILE] [--base REF] [--protected] [--model PROFILE] [--node PEER|auto]... [--nodes A,B] [--group NAME]
 igris task spawn --harness codex --project app --title "Fix the login test" --instruction "..." --node vps
 ```
 
 - `--base REF` starts from another revision; `--protected` makes cancelling it need your confirmation.
+- `--model PROFILE` runs it with a model profile from the workspace (`igris models list`). The node that runs it maps the profile to its harness's model string and passes it with the harness's model flag; a node that does not offer the profile for that harness refuses with the profiles it does offer. Without it, the harness uses its own default.
 - `--node PEER` (repeatable) or `--nodes A,B` runs it on peers; `--node auto` picks a node holding the project and the harness, by fewest running tasks.
 - `--group NAME` joins a group: tasks that share a board of notes and claims.
 
@@ -1912,6 +1915,7 @@ This tool needs the daemon.
 | `group` | string | no | A group name gathering tasks launched together (letters, digits, `-`, `_`, `.`); follow them with igris_fleet. Default with several nodes: a new group. |
 | `harness` | string | yes | The executor: claude-code, codex, hermes, opencode, or one the owner defined in the registry. An unknown name is refused with the list the node knows. |
 | `instruction` | string | yes | What the task must do, self-contained: the other agent does not see this conversation. Never include secrets. |
+| `model` | string | no | A model profile id the node offers for this harness (igris_node_list shows them); the node runs the model its owner mapped to it. Default: the harness's own model. |
 | `node` | string | no | A peer node id from igris_node_list: the task lives there; `auto` lets Igris pick the node with the fewest active tasks that accepts it. Default: this machine. |
 | `nodes` | array | no | Several nodes (peer ids, `here` for this machine, or `auto`): one task on each, in one group. Use instead of `node` to fan a plan out. |
 | `project` | string | no | A project id of this organization; default: the current project. |
@@ -2281,6 +2285,7 @@ A task runs a harness CLI in its own Git worktree: `{"id", "kind", "harness", "p
 Every task endpoint takes an optional `organization`: with it, the request sees only that organization's tasks and projects, and anything else answers `404`. Agents pass their own.
 
 - `POST /v1/tasks` with `{"harness", "project", "title", "instruction", "base"?, "organization"?, "created_by"?}`: creates the worktree on branch `igris/task/<id>` from `base` (default `HEAD`) and starts the harness, `201` with the task. `harness` is a built-in executor (`claude-code`, `codex`, `hermes`, `opencode`) or one defined in the registry (`[executors.<name>] command`), read at each request. `400` for a malformed request, an unknown harness (the message lists the known ones), an empty instruction, or one over 64 KB; `404` for an unknown project. The request cannot add harness arguments: those come only from `[executors.<harness>]` in the registry.
+- `POST /v1/tasks` also takes `model`, a model profile id from this node's workspace (`models/<id>.toml`). The node passes the model string the profile maps to the harness with the harness's model flag, and records `model` on the task. `400` when this node does not offer the profile for that harness (the message lists the ones it offers), when the harness has no model flag, or when `model` is not a plain profile id. The same holds for `POST /peer/v1/tasks`.
 - `POST /v1/tasks` also takes `group` (1 to 64 letters, digits, `-`, `_`, `.`, not starting with `.`) and `route` (a note on why the task was sent there, cut at 300 bytes); both are kept on the task. With `node=auto`, the daemon picks the node: candidates are this node (when the project is registered here) and the peers that answer within three seconds, fewest active tasks first (counting only the caller's organization), this node first on a tie. A refusal moves on to the next candidate; the task's `route` says which node was chosen, why, and which refused first. `409` with each node's reason when none accepts.
 - `GET /v1/tasks?organization=`: the tasks, oldest first.
 - `GET /v1/fleet?group=&organization=`: `{"group", "nodes": [{"id", "here", "reachable", "version", "compatible", "relation", "listed", "error", "tasks", "omitted"}], "active", "time"}`: this node's tasks and those of each peer (asked in parallel, three seconds each), limited to `group` when given, each task with `last_line`, its last log line cut short. A node shows at most 200 tasks, its active ones first kept, then the newest; `omitted` counts the others. `active` counts the queued, running, and stopping tasks across the nodes that answered; a node that does not answer has `reachable: false` and its `error`. `compatible` is `false` for a peer too far in version (its `error` says which node to update), `null` when its version is unknown. `relation` is `mine` for one of your machines, `foreign` otherwise, `null` when the peer does not answer; `listed` says whether its key is in your workspace's `nodes/`.

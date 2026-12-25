@@ -98,6 +98,10 @@ pub struct ExecutorConfig {
     /// Seconds before a task is ended; the default is two hours.
     #[serde(default)]
     pub time_limit: Option<u64>,
+    /// The flag an executor defined here takes a model with (`--model`);
+    /// without it, its tasks refuse a model profile (spec 0023).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_flag: Option<String>,
 }
 
 impl ExecutorConfig {
@@ -113,10 +117,30 @@ impl ExecutorConfig {
             aliases: Vec::new(),
             refused: Vec::new(),
             policy_args: None,
+            model_flag: self.model_flag.clone(),
         })
     }
 
     fn validate(&self, name: &str) -> Result<(), String> {
+        if let Some(flag) = &self.model_flag {
+            if self.command.is_empty() {
+                return Err(format!(
+                    "executor {name}: model_flag is for an executor defined with a command; a built-in harness knows its own"
+                ));
+            }
+            let name_part = flag.trim_start_matches('-');
+            if !flag.starts_with('-')
+                || flag.len() > 64
+                || name_part.is_empty()
+                || !name_part
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+            {
+                return Err(format!(
+                    "executor {name}: model_flag `{flag}` must be one flag such as --model"
+                ));
+            }
+        }
         if !is_plain_name(name) {
             return Err(format!("executor name `{name}` must be a plain name"));
         }
@@ -595,6 +619,29 @@ mod tests {
         registry
             .validate()
             .expect("an absolute program writing a result file");
+    }
+
+    #[test]
+    fn an_owner_executor_may_take_a_model_with_one_flag() {
+        let base = "schema_version = 1\n[machine]\nid = \"m\"\nos = \"windows\"\n[control_plane]\nremote = \"r\"\nrevision = \"main\"\n";
+        let registry: Registry = toml::from_str(&format!(
+            "{base}[executors.aider]\ncommand = [\"aider\"]\nmodel_flag = \"--model\"\n"
+        ))
+        .expect("parses");
+        registry.validate().expect("valid");
+        let executor = registry.executors["aider"]
+            .executor("aider")
+            .expect("executor");
+        assert_eq!(executor.model_flag.as_deref(), Some("--model"));
+        for bad in [
+            "[executors.codex]\nmodel_flag = \"--model\"\n",
+            "[executors.x]\ncommand = [\"x\"]\nmodel_flag = \"model\"\n",
+            "[executors.x]\ncommand = [\"x\"]\nmodel_flag = \"--model x\"\n",
+            "[executors.x]\ncommand = [\"x\"]\nmodel_flag = \"--\"\n",
+        ] {
+            let registry: Registry = toml::from_str(&format!("{base}{bad}")).expect("parses");
+            assert!(registry.validate().is_err(), "accepted {bad}");
+        }
     }
 
     #[test]
