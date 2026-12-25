@@ -10,6 +10,7 @@ mod fleet;
 mod focus;
 mod group;
 mod harnesses;
+mod help;
 mod hook;
 mod idea;
 mod kit;
@@ -39,7 +40,6 @@ mod update;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-
 pub fn run(args: Vec<String>) -> ExitCode {
     let (args, no_color) = style::take_no_color(args);
     style::init(no_color);
@@ -52,10 +52,81 @@ pub fn run(args: Vec<String>) -> ExitCode {
     if let Some(code) = extension::dispatch(&args) {
         return code;
     }
+    if let Some(code) = help_or_unknown(&args) {
+        return code;
+    }
     match dispatch(&args) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("igris: {error}");
+            match help::unknown_flag(&args) {
+                Some(hint) if error.starts_with("usage:") => eprintln!("igris: {hint}"),
+                Some(hint) => eprintln!("igris: {error}\nigris: {hint}"),
+                None => eprintln!("igris: {error}"),
+            }
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// Help asked for (`igris help`, `--help`, `-h`), no command at all, or
+/// words that name no command: answered here, before any command runs.
+fn help_or_unknown(args: &[String]) -> Option<ExitCode> {
+    let style = style::current();
+    let end = args
+        .iter()
+        .position(|arg| arg == "--")
+        .unwrap_or(args.len());
+    let asked = args[..end].iter().any(|arg| arg == "--help" || arg == "-h");
+    match args.first().map(String::as_str) {
+        None => {
+            // Today's exit status, with the short help instead of the
+            // whole usage.
+            eprint!("{}", help::short(&style::Style::plain()));
+            Some(ExitCode::FAILURE)
+        }
+        Some("help") => {
+            let rest: Vec<&str> = args[1..].iter().map(String::as_str).collect();
+            let topic = commands::Topic::ALL
+                .into_iter()
+                .find(|topic| rest.len() == 1 && rest[0] == topic.word());
+            let text = match (rest.is_empty(), topic) {
+                (true, _) => Some(help::short(&style)),
+                (false, Some(topic)) => Some(help::topic(&style, topic)),
+                (false, None) => help::command(&style, &rest),
+            };
+            Some(answer(text, &args[1..]))
+        }
+        Some(_) if asked => {
+            let words: Vec<&str> = args[..end]
+                .iter()
+                .map(String::as_str)
+                .take_while(|word| !word.starts_with('-'))
+                .collect();
+            let text = if words.is_empty() {
+                Some(help::short(&style))
+            } else {
+                help::command(&style, &words)
+            };
+            Some(answer(text, args))
+        }
+        Some(_) => help::unknown_command(args).map(|message| {
+            eprintln!("igris: {message}");
+            ExitCode::FAILURE
+        }),
+    }
+}
+
+/// Prints help text, or says the words name no command.
+fn answer(text: Option<String>, words: &[String]) -> ExitCode {
+    match text {
+        Some(text) => {
+            print!("{text}");
+            ExitCode::SUCCESS
+        }
+        None => {
+            let message = help::unknown_command(words)
+                .unwrap_or_else(|| "no help for these words; see `igris help`".to_owned());
+            eprintln!("igris: {message}");
             ExitCode::FAILURE
         }
     }
@@ -240,7 +311,11 @@ fn dispatch(args: &[String]) -> Result<(), String> {
         }
         [group, command, rest @ ..] if group == "mcp" && command == "serve" => mcp::serve(rest),
         [group, command, rest @ ..] if group == "mcp" => mcp_servers::run(command, rest),
-        _ => Err(commands::usage()),
+        _ => Err(format!(
+            "`igris {}` is not complete; see `igris {} --help`",
+            args.join(" "),
+            args.first().map(String::as_str).unwrap_or("")
+        )),
     }
 }
 

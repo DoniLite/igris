@@ -12,11 +12,18 @@ fn the_usage_line_is_the_one_scripts_and_docs_knew() {
 fn every_topic_has_commands_and_a_few_common_ones() {
     for topic in Topic::ALL {
         let all = COMMANDS.iter().filter(|c| c.topic == topic).count();
-        let common = COMMANDS.iter().filter(|c| c.topic == topic && c.common).count();
+        let common = COMMANDS
+            .iter()
+            .filter(|c| c.topic == topic && c.common)
+            .count();
         assert!(all > 0, "{topic:?}");
         assert!(common <= 6, "{topic:?} has {common} common commands");
     }
     for command in COMMANDS {
-        assert!(command.summary.ends_with('.') && command.summary.len() <= 70, "{}", command.form);
+        assert!(
+            command.summary.ends_with('.') && command.summary.len() <= 70,
+            "{}",
+            command.form
+        );
     }
 }
