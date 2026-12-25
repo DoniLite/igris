@@ -1317,6 +1317,11 @@ html {
   font-family: var(--font-sans);
   line-height: 1.6;
   -webkit-text-size-adjust: 100%;
+  scroll-behavior: smooth;
+}
+
+:target {
+  scroll-margin-top: 1.5rem;
 }
 
 body {
@@ -1979,6 +1984,19 @@ mod tests {
         assert!(scene.contains("scene-svg"));
         let docs = fs::read_to_string(root.0.join("target/site/docs/index.html")).expect("docs");
         assert!(docs.contains("<nav class=\"header-nav\" aria-label=\"Primary\">\n<a href=\"/docs/\" aria-current=\"page\"><svg class=\"pixel-icon\""));
+    }
+
+    #[test]
+    fn links_within_the_site_scroll_smoothly_unless_motion_is_reduced() {
+        let html_rule = STYLESHEET.split("\nhtml {").nth(1).expect("html rule");
+        let html_rule = &html_rule[..html_rule.find('}').expect("end")];
+        assert!(html_rule.contains("scroll-behavior: smooth;"));
+        assert!(STYLESHEET.contains(":target {\n  scroll-margin-top:"));
+        let reduced = STYLESHEET
+            .split("prefers-reduced-motion: reduce")
+            .nth(1)
+            .expect("reduced");
+        assert!(reduced.contains("scroll-behavior: auto !important;"));
     }
 
     #[test]
