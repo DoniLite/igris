@@ -7,7 +7,7 @@ use crate::domain::skill::{self, SKILL_FILE, SKILL_SETTINGS};
 use crate::domain::space::{CATALOG, Entry, FileType, Scope, skill_folder};
 use serde::Serialize;
 use std::fs;
-use std::path::{Component, Path};
+use std::path::{Component, Path, PathBuf};
 
 /// Where `igris skill add` puts skills; the person may move them anywhere.
 const FOLDER: &str = "skills";
@@ -113,6 +113,31 @@ pub fn copy_folder(source: &Path, destination: &Path) -> Result<(), String> {
     if fs::symlink_metadata(destination).is_ok() {
         return Err(format!("{} already exists", destination.display()));
     }
+    let (files, refused) = contents(source)?;
+    if !refused.is_empty() {
+        return Err(format!(
+            "nothing copied; these files cannot enter a workspace:\n{}",
+            refused.join("\n")
+        ));
+    }
+    for relative in files {
+        let target = destination.join(&relative);
+        if let Some(parent) = target.parent() {
+            fs::create_dir_all(parent)
+                .map_err(|error| format!("cannot create {}: {error}", parent.display()))?;
+        }
+        if let Err(error) = fs::copy(source.join(&relative), &target) {
+            let _ = fs::remove_dir_all(destination);
+            return Err(format!("cannot copy {}: {error}", relative.display()));
+        }
+    }
+    Ok(())
+}
+
+/// The files of the folder `source` that may enter a workspace, relative
+/// and sorted, and the refused ones as `<path>: <reason>`. Links are never
+/// followed; `.git` is skipped.
+pub fn contents(source: &Path) -> Result<(Vec<PathBuf>, Vec<String>), String> {
     let mut files = Vec::new();
     let mut refused = Vec::new();
     let walker = ignore::WalkBuilder::new(source)
@@ -140,24 +165,52 @@ pub fn copy_folder(source: &Path, destination: &Path) -> Result<(), String> {
             }
         }
     }
-    if !refused.is_empty() {
-        return Err(format!(
-            "nothing copied; these files cannot enter a workspace:\n{}",
-            refused.join("\n")
-        ));
-    }
-    for relative in files {
-        let target = destination.join(&relative);
-        if let Some(parent) = target.parent() {
-            fs::create_dir_all(parent)
-                .map_err(|error| format!("cannot create {}: {error}", parent.display()))?;
+    Ok((files, refused))
+}
+
+/// A digest of a folder's files: their relative paths and bytes, sorted;
+/// links are not followed. Empty for a missing folder.
+pub fn folder_digest(folder: &Path) -> String {
+    use sha2::{Digest, Sha256};
+    let mut hasher = Sha256::new();
+    let walker = ignore::WalkBuilder::new(folder)
+        .follow_links(false)
+        .standard_filters(false)
+        .sort_by_file_path(|a, b| a.cmp(b))
+        .filter_entry(|entry| entry.file_name() != ".git")
+        .build();
+    for item in walker.flatten() {
+        if !item.file_type().is_some_and(|kind| kind.is_file()) {
+            continue;
         }
-        if let Err(error) = fs::copy(source.join(&relative), &target) {
-            let _ = fs::remove_dir_all(destination);
-            return Err(format!("cannot copy {}: {error}", relative.display()));
-        }
+        let Ok(relative) = item.path().strip_prefix(folder) else {
+            continue;
+        };
+        hasher.update(relative.to_string_lossy().replace('\\', "/").as_bytes());
+        hasher.update([0]);
+        hasher.update(Sha256::digest(fs::read(item.path()).unwrap_or_default()));
     }
-    Ok(())
+    hasher
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+/// Writes the `skill.toml` of an imported skill.
+pub fn write_imported_settings(
+    folder: &Path,
+    scope: &Scope,
+    imported_from: &str,
+) -> Result<(), String> {
+    let mut table = toml::Table::new();
+    table.insert(
+        "imported_from".to_owned(),
+        toml::Value::String(imported_from.to_owned()),
+    );
+    let text = settings(scope, Some(&toml::to_string(&table).unwrap_or_default()));
+    fs::write(folder.join(SKILL_SETTINGS), text)
+        .map_err(|error| format!("cannot write {SKILL_SETTINGS}: {error}"))
 }
 
 /// Sets the scope of skill `name` in its `skill.toml`, and commits it.

@@ -4,9 +4,10 @@
 //! from, and that `undo` reverts. The source folder is never changed.
 
 use crate::application::workspace::is_secret_like;
-use crate::application::{registry, space, space_sync, start};
+use crate::application::{registry, skills, space, space_sync, start};
 use crate::domain::peer::is_plain_name;
 use crate::domain::session::looks_like_secret;
+use crate::domain::skill::{self, SKILL_FILE};
 use crate::domain::space::{self as types, CATALOG, FileType, MARKER, Read};
 use serde::{Deserialize, Serialize};
 
@@ -128,10 +129,18 @@ pub fn plan(root: &Path, source: &Path, label: &str, state_dir: &Path) -> Result
             item.scope = Some(owners.guess(&item.source));
         }
         let destination = destination(label, &item, &scan.entries);
-        let source_hash = hash(&fs::read(source.join(&item.source)).unwrap_or_default());
-        let current = fs::read(root.join(&destination)).ok();
+        let source_hash = content_hash(&source.join(&item.source));
+        let current = root
+            .join(&destination)
+            .exists()
+            .then(|| content_hash(&root.join(&destination)));
         let settings = destination.ends_with(".toml");
-        let on_conflict = if settings { "keep" } else { "both" };
+        // A skill is replaced whole, never kept beside or merged.
+        let on_conflict = if settings || item.kind == "skill" {
+            "keep"
+        } else {
+            "both"
+        };
         let record = state
             .files
             .iter()
@@ -142,7 +151,7 @@ pub fn plan(root: &Path, source: &Path, label: &str, state_dir: &Path) -> Result
                 item.action = "skip".to_owned();
                 item.reason = "removed from the workspace since the last import; set action = \"add\" to bring it back".to_owned();
             }
-            (Some(record), Some(current)) if hash(&current) == record.written_hash => {
+            (Some(record), Some(current)) if current == record.written_hash => {
                 item.action = "update".to_owned();
                 item.reason = "changed in the source since the last import".to_owned();
             }
@@ -170,7 +179,50 @@ pub fn plan(root: &Path, source: &Path, label: &str, state_dir: &Path) -> Result
 }
 
 fn types_scoped(kind: &str) -> bool {
-    matches!(kind, "rules" | "document" | "idea" | "policy")
+    matches!(kind, "rules" | "document" | "idea" | "policy" | "skill")
+}
+
+/// A hash of a file's bytes, or of a folder's files.
+fn content_hash(path: &Path) -> String {
+    if path.is_dir() {
+        skills::folder_digest(path)
+    } else {
+        hash(&fs::read(path).unwrap_or_default())
+    }
+}
+
+/// The item for a folder holding a valid skill named like it, if it is one.
+fn skill_item(dir: &Path, name: &str, folder: &str) -> Option<Item> {
+    let file = dir.join(SKILL_FILE);
+    if !fs::symlink_metadata(&file).is_ok_and(|metadata| metadata.is_file()) {
+        return None;
+    }
+    let header = skill::header(&fs::read_to_string(&file).ok()?).ok()?;
+    if !skill::valid_name(&header.name) || header.name != name {
+        return None;
+    }
+    let (_, refused) = skills::contents(dir).ok()?;
+    if !refused.is_empty() {
+        return Some(skip(
+            folder,
+            "never",
+            &format!(
+                "a skill with files that cannot enter a workspace: {}",
+                refused.join("; ")
+            ),
+        ));
+    }
+    Some(Item {
+        source: folder.to_owned(),
+        kind: "skill".to_owned(),
+        scope: None,
+        destination: None,
+        class: "as-is".to_owned(),
+        action: "add".to_owned(),
+        reason: "a skill: copied whole, SKILL.md unchanged, scope guessed from the folder"
+            .to_owned(),
+        conflict: false,
+    })
 }
 
 /// Context, organization, and project ids, to guess a scope from folders.
@@ -217,7 +269,7 @@ fn destination(label: &str, item: &Item, entries: &[types::Entry]) -> String {
     {
         return existing.path.clone();
     }
-    format!("{IMPORTED}/{label}/{}", item.source)
+    format!("{IMPORTED}/{label}/{}", item.source.trim_end_matches('/'))
 }
 
 fn item_id(item: &Item) -> Option<String> {
@@ -270,6 +322,8 @@ fn walk(dir: &Path, relative: &str, found: &mut Vec<Item>) {
                     reason: "a Git repository: it becomes a project and this machine's checkout, never copied".to_owned(),
                     conflict: false,
                 });
+            } else if let Some(item) = skill_item(&child.path(), &name, &folder) {
+                found.push(item);
             } else {
                 walk(&child.path(), &folder, found);
             }
@@ -438,6 +492,7 @@ pub fn apply(
     check_label(&plan.label)?;
     let source = PathBuf::from(&plan.source);
     let mut writes = Vec::new();
+    let mut skill_writes = Vec::new();
     let mut checkouts = Vec::new();
     for (index, item) in plan.items.iter().enumerate() {
         let source_path = inside(&source, item.source.trim_end_matches('/'))
@@ -445,6 +500,25 @@ pub fn apply(
         match item.action.as_str() {
             "skip" | "keep" => {}
             "checkout" => checkouts.push(source_path),
+            "add" | "update" | "take" | "both" | "merge" if item.kind == "skill" => {
+                if matches!(item.action.as_str(), "both" | "merge") {
+                    return Err(format!(
+                        "`{}`: a skill is replaced whole: use take or keep",
+                        item.source
+                    ));
+                }
+                let destination = item
+                    .destination
+                    .as_deref()
+                    .ok_or_else(|| format!("`{}` needs a destination", item.source))?;
+                let destination = safe_folder(destination)?;
+                if !fs::symlink_metadata(&source_path).is_ok_and(|metadata| metadata.is_dir()) {
+                    return Err(format!("`{}` is not a folder", item.source));
+                }
+                let scope = types::Scope::parse(item.scope.as_deref().unwrap_or("all"))
+                    .map_err(|error| format!("`{}`: {error}", item.source))?;
+                skill_writes.push((index, destination, source_path, scope));
+            }
             "add" | "update" | "take" | "both" | "merge" => {
                 let destination = item
                     .destination
@@ -493,6 +567,11 @@ pub fn apply(
     let targets: Vec<String> = writes
         .iter()
         .map(|write| write.destination.clone())
+        .chain(
+            skill_writes
+                .iter()
+                .map(|(_, destination, _, _)| destination.clone()),
+        )
         .collect();
     let pending = space_sync::uncommitted(root, &targets)?;
     space_sync::commit_paths(
@@ -515,6 +594,29 @@ pub fn apply(
         fs::write(&path, &write.content)
             .map_err(|error| format!("cannot write {}: {error}", path.display()))?;
         applied.written.push(write.destination.clone());
+    }
+    let mut skill_records = Vec::new();
+    for (index, destination, source_path, scope) in &skill_writes {
+        let item = &plan.items[*index];
+        let path = root.join(destination);
+        if fs::symlink_metadata(&path).is_ok() {
+            if !fs::symlink_metadata(&path).is_ok_and(|metadata| metadata.is_dir()) {
+                return Err(format!(
+                    "{destination} is a link or a file: Igris does not replace it"
+                ));
+            }
+            fs::remove_dir_all(&path)
+                .map_err(|error| format!("cannot replace {destination}: {error}"))?;
+        }
+        skills::copy_folder(source_path, &path)?;
+        skills::write_imported_settings(&path, scope, &format!("{}:{}", plan.label, item.source))?;
+        applied.written.push(destination.clone());
+        skill_records.push((
+            item.source.clone(),
+            destination.clone(),
+            skills::folder_digest(source_path),
+            skills::folder_digest(&path),
+        ));
     }
     space::check(root)?;
     let mut files = applied.written.clone();
@@ -543,8 +645,8 @@ pub fn apply(
         if item.action == "keep"
             && let Some(destination) = &item.destination
         {
-            let source_hash = hash(&fs::read(source.join(&item.source)).unwrap_or_default());
-            let written_hash = hash(&fs::read(root.join(destination)).unwrap_or_default());
+            let source_hash = content_hash(&source.join(&item.source));
+            let written_hash = content_hash(&root.join(destination));
             remember(
                 &mut state,
                 &item.source,
@@ -563,6 +665,9 @@ pub fn apply(
             write.source_hash.clone(),
             hash(write.content.as_bytes()),
         );
+    }
+    for (source, destination, source_hash, written_hash) in skill_records {
+        remember(&mut state, &source, &destination, source_hash, written_hash);
     }
     if applied.commit.is_some() {
         state.commit = applied.commit.clone();
@@ -688,6 +793,24 @@ fn safe_destination(destination: &str) -> Result<String, String> {
     if is_secret_like(clean.rsplit('/').next().unwrap_or_default()) {
         return Err(format!(
             "destination `{destination}` has a secret-like name"
+        ));
+    }
+    Ok(clean)
+}
+
+/// A folder destination inside the workspace, for a skill.
+fn safe_folder(destination: &str) -> Result<String, String> {
+    let clean = destination
+        .replace('\\', "/")
+        .trim_end_matches('/')
+        .to_owned();
+    let plain = Path::new(&clean)
+        .components()
+        .all(|part| matches!(part, Component::Normal(_)));
+    let first = clean.split('/').next().unwrap_or_default();
+    if !plain || clean.is_empty() || first == ".git" || clean == MARKER || clean == CATALOG {
+        return Err(format!(
+            "destination `{destination}` must stay inside the workspace"
         ));
     }
     Ok(clean)
@@ -847,6 +970,100 @@ mod tests {
             .iter()
             .find(|item| item.source == source)
             .unwrap_or_else(|| panic!("no item {source}: {:#?}", plan.items))
+    }
+
+    fn skill_source(s: &Setup) {
+        put(
+            &s.source.join("personal/pdf/SKILL.md"),
+            "---\nname: pdf\ndescription: >-\n  Fills PDF\n  forms.\n---\n# PDF\n",
+        );
+        put(
+            &s.source.join("personal/pdf/scripts/fill.py"),
+            "print('fill')\n",
+        );
+    }
+
+    #[test]
+    fn a_skill_folder_is_one_item_and_is_copied_whole() {
+        let s = setup("skill");
+        skill_source(&s);
+        let plan = plan(&s.root, &s.source, "claude", &s.state).expect("plan");
+        let skill = item(&plan, "personal/pdf/");
+        assert_eq!(
+            (
+                skill.kind.as_str(),
+                skill.action.as_str(),
+                skill.scope.as_deref()
+            ),
+            ("skill", "add", Some("context:personal"))
+        );
+        assert_eq!(
+            skill.destination.as_deref(),
+            Some("imported/claude/personal/pdf")
+        );
+        assert!(
+            !plan
+                .items
+                .iter()
+                .any(|item| item.source.starts_with("personal/pdf/") && item.kind != "skill"),
+            "the skill's files are not separate items: {:#?}",
+            plan.items
+        );
+        apply(&s.root, &s.registry, &s.state, &plan, "m").expect("apply");
+        let dir = s.root.join("imported/claude/personal/pdf");
+        assert!(dir.join("scripts/fill.py").is_file());
+        assert_eq!(
+            fs::read(dir.join("SKILL.md")).expect("copied"),
+            fs::read(s.source.join("personal/pdf/SKILL.md")).expect("source")
+        );
+        let settings = fs::read_to_string(dir.join("skill.toml")).expect("settings");
+        assert!(
+            settings.contains("scope = \"context:personal\""),
+            "{settings}"
+        );
+        assert!(
+            settings.contains("imported_from = \"claude:personal/pdf/\""),
+            "{settings}"
+        );
+        let scan = space::check(&s.root).expect("check");
+        assert!(
+            !scan
+                .problems
+                .iter()
+                .any(|problem| problem.path.contains("pdf")),
+            "{:?}",
+            scan.problems
+        );
+        assert!(
+            scan.entries
+                .iter()
+                .any(|entry| entry.id.as_deref() == Some("pdf"))
+        );
+    }
+
+    #[test]
+    fn reimporting_an_unchanged_skill_shows_nothing_and_a_changed_one_updates() {
+        let s = setup("skill-again");
+        skill_source(&s);
+        let first = plan(&s.root, &s.source, "claude", &s.state).expect("plan");
+        apply(&s.root, &s.registry, &s.state, &first, "m").expect("apply");
+        let again = plan(&s.root, &s.source, "claude", &s.state).expect("plan again");
+        assert!(
+            !again.items.iter().any(|item| item.kind == "skill"),
+            "{:#?}",
+            again.items
+        );
+        put(
+            &s.source.join("personal/pdf/scripts/fill.py"),
+            "print('fill v2')\n",
+        );
+        let changed = plan(&s.root, &s.source, "claude", &s.state).expect("plan changed");
+        assert_eq!(item(&changed, "personal/pdf/").action, "update");
+        apply(&s.root, &s.registry, &s.state, &changed, "m").expect("apply update");
+        let script =
+            fs::read_to_string(s.root.join("imported/claude/personal/pdf/scripts/fill.py"))
+                .expect("script");
+        assert!(script.contains("v2"));
     }
 
     #[test]
