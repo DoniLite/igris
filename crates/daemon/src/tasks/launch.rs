@@ -328,6 +328,56 @@ pub fn prepare(
     })
 }
 
+/// What this node runs, for peers and the fleet (spec 0023): each harness
+/// whose program is here, with the model profiles it offers for it (none
+/// when the harness takes no model flag). An executor the owner defines in
+/// the registry comes first, as at launch.
+pub fn offers(
+    registry: &Registry,
+    executors: &[Executor],
+    found: &dyn Fn(&str) -> bool,
+) -> std::collections::BTreeMap<String, Vec<String>> {
+    let models = registry
+        .space_root()
+        .and_then(|root| igris::application::task_models::list(root).ok())
+        .unwrap_or_default();
+    let mut names: Vec<String> = executors
+        .iter()
+        .map(|executor| executor.harness.clone())
+        .chain(registry.executors.keys().cloned())
+        .collect();
+    names.sort();
+    names.dedup();
+    let mut offered = std::collections::BTreeMap::new();
+    for name in names {
+        let executor = registry
+            .executors
+            .get(&name)
+            .and_then(|settings| settings.executor(&name))
+            .or_else(|| {
+                executors
+                    .iter()
+                    .find(|known| known.harness == name)
+                    .cloned()
+            });
+        let Some(executor) = executor else { continue };
+        if !found(&executor.program) {
+            continue;
+        }
+        let profiles = if executor.model_flag.is_some() {
+            models
+                .iter()
+                .filter(|model| model.harnesses.contains_key(&name))
+                .map(|model| model.id.clone())
+                .collect()
+        } else {
+            Vec::new()
+        };
+        offered.insert(name, profiles);
+    }
+    offered
+}
+
 /// The model flag and string for `profile` from this node's workspace,
 /// or why this node does not run it for the executor's harness.
 fn model_args(
@@ -407,6 +457,43 @@ mod tests {
         ));
         let long = prepare_with(None, Some("x".repeat(2000)), 13).expect("prepare");
         assert!(long.task.route.expect("route").len() <= 300);
+    }
+
+    #[test]
+    fn a_node_offers_the_profiles_of_the_harnesses_it_can_run() {
+        let (scratch, mut registry) = scratch(
+            "offers",
+            "[executors.aider]\ncommand = [\"aider\"]\nmodel_flag = \"--model\"\n[executors.plain]\ncommand = [\"plain\"]\n",
+        );
+        let space = scratch.dir.join("space");
+        igris::application::space::init(
+            &space,
+            igris::domain::space::WorkspaceKind::Personal,
+            "Doni",
+        )
+        .expect("workspace");
+        fs::create_dir_all(space.join("models")).expect("models");
+        fs::write(
+            space.join("models/kimi.toml"),
+            "type = \"model\"\nschema = 1\nid = \"kimi\"\n[harnesses]\nfake = \"k\"\naider = \"k\"\nplain = \"k\"\nmissing = \"k\"\n",
+        )
+        .expect("kimi");
+        registry.workspace = Some(igris::domain::registry::WorkspaceConfig {
+            path: space.display().to_string(),
+            remote: None,
+        });
+        let mut flagged = fake(&scratch.dir, "echo", "echo", Output::Text);
+        flagged.model_flag = Some("--model".to_owned());
+        let mut missing = flagged.clone();
+        missing.harness = "missing".to_owned();
+        missing.program = "nowhere".to_owned();
+        let program = flagged.program.clone();
+        let found = |name: &str| name == program || name == "aider" || name == "plain";
+        let offered = offers(&registry, &[flagged, missing], &found);
+        assert_eq!(offered["fake"], ["kimi"]);
+        assert_eq!(offered["aider"], ["kimi"]);
+        assert!(offered["plain"].is_empty(), "runs, but takes no model");
+        assert!(!offered.contains_key("missing"), "not installed");
     }
 
     #[test]

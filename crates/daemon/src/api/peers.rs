@@ -259,6 +259,8 @@ async fn list(
                 "reachable": matches!(health, Some(Ok((200, _)))),
                 "grants_given": given,
                 "relation": relation,
+                // What it runs for this node's tasks (spec 0023).
+                "offers": answer.get("offers").filter(|offers| offers.is_object()),
             }));
         }
         Ok::<_, Response>(Json(json!({ "peers": listed })).into_response())
