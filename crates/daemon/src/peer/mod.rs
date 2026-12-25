@@ -162,7 +162,11 @@ fn version_refusal(state: &PeerState, peer: &str, request: &Request) -> Option<R
     let message = refusal(peer, &state.version, said)?;
     let gap = gap(parse(&state.version)?, said.and_then(parse))?;
     let to = format!("{}.{}.{}", gap.to.major, gap.to.minor, gap.to.patch);
-    let node = if gap.update_peer { peer } else { state.node.as_str() };
+    let node = if gap.update_peer {
+        peer
+    } else {
+        state.node.as_str()
+    };
     Some(
         (
             StatusCode::CONFLICT,
@@ -1142,18 +1146,30 @@ mod tests {
             assert_eq!(value["update"]["node"], "laptop");
             assert_eq!(value["update"]["to"], "0.2.0");
             assert!(
-                value["error"].as_str().is_some_and(|error| error.contains("update laptop to 0.2.0")),
+                value["error"]
+                    .as_str()
+                    .is_some_and(|error| error.contains("update laptop to 0.2.0")),
                 "{body}"
             );
         }
         // Close enough, and the health check whatever the gap, still answer.
         let (status, _, _) = tls::exchange_raw(
-            &client.identity, &target, "GET", "/peer/v1/tasks", None, Some("0.2.9"),
+            &client.identity,
+            &target,
+            "GET",
+            "/peer/v1/tasks",
+            None,
+            Some("0.2.9"),
         )
         .expect("exchange");
         assert_ne!(status, 409);
         let (status, _, _) = tls::exchange_raw(
-            &client.identity, &target, "GET", "/peer/v1/health", None, Some("0.1.0"),
+            &client.identity,
+            &target,
+            "GET",
+            "/peer/v1/health",
+            None,
+            Some("0.1.0"),
         )
         .expect("exchange");
         assert_eq!(status, 200);
@@ -1170,16 +1186,16 @@ mod tests {
         server.write_registry(&[client.as_peer("laptop", "127.0.0.1:1", Vec::new())]);
         let (address, shutdown, handle) = serve_version(&server, "9.0.0");
         let target = server.as_peer("server", &address, Vec::new());
-        let error = request(&client.identity, &target, "GET", "/peer/v1/tasks", None)
-            .expect_err("too far");
+        let error =
+            request(&client.identity, &target, "GET", "/peer/v1/tasks", None).expect_err("too far");
         assert!(
             error.contains("peer server runs 9.0.0")
                 && error.contains("update this node to 9.0.0 or later"),
             "{error}"
         );
         // The health check still answers, so fleet can show the version.
-        let (status, _) = request(&client.identity, &target, "GET", "/peer/v1/health", None)
-            .expect("health");
+        let (status, _) =
+            request(&client.identity, &target, "GET", "/peer/v1/health", None).expect("health");
         assert_eq!(status, 200);
         shutdown.notify_one();
         handle.join().expect("join");

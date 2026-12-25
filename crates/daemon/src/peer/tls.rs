@@ -309,8 +309,16 @@ fn exchange(
     limits: (Duration, Duration, Duration),
 ) -> Result<(u16, String), String> {
     let own = env!("CARGO_PKG_VERSION");
-    let (status, body, said) =
-        exchange_with(identity, peer, method, path, body, session, limits, Some(own))?;
+    let (status, body, said) = exchange_with(
+        identity,
+        peer,
+        method,
+        path,
+        body,
+        session,
+        limits,
+        Some(own),
+    )?;
     checked(&peer.id, own, path, status, body, said.as_deref())
 }
 
@@ -342,7 +350,9 @@ fn checked(
         (Some(_), None) => false,
     };
     if missing && older {
-        let runs = said.filter(|text| parse(text).is_some()).unwrap_or("0.1.2 or earlier");
+        let runs = said
+            .filter(|text| parse(text).is_some())
+            .unwrap_or("0.1.2 or earlier");
         return Err(format!(
             "peer {peer} ({runs}) does not offer this yet; update it to {own} or later (`igris update` on {peer})"
         ));
@@ -352,6 +362,7 @@ fn checked(
 
 /// One exchange saying `version`, when given; returns the version the
 /// answer said. Tests use it to play a node of another version.
+#[cfg(test)]
 pub(crate) fn exchange_raw(
     identity: &Identity,
     peer: &Peer,
