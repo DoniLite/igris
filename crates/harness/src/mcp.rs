@@ -3,10 +3,12 @@
 //! server's secrets itself: no secret is ever written here. A remote
 //! server's entry is its URL; the harness handles any sign-in.
 
-use crate::setup::{Registration, Setup};
+use crate::setup::{self, Format, PreparedFile, Registration, Setup, SetupFile};
+use crate::skills::{self as installs, ProjectFile};
 use crate::{ManagedKey, key_path};
 use serde_json::{Value, json};
-use std::path::Path;
+use std::fs;
+use std::path::{Path, PathBuf};
 
 /// How a harness writes an MCP server entry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -171,6 +173,253 @@ fn hermes_snippet(config_dir: &Path, exe: &str, servers: &[Server]) -> String {
         }
     }
     text
+}
+
+/// The entries one harness wants in one checkout's project file.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ProjectEntries {
+    pub checkout: PathBuf,
+    pub harness: &'static str,
+    pub file: PathBuf,
+    pub keys: Vec<ManagedKey>,
+}
+
+/// What happens to a project file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FileStep {
+    /// Igris adds or removes its own entries.
+    Write,
+    /// The repository tracks the file: left alone.
+    Tracked,
+    /// Why nothing can be written there.
+    Skipped(String),
+}
+
+#[derive(Debug)]
+pub struct PlannedFile {
+    pub checkout: PathBuf,
+    pub path: PathBuf,
+    pub harness: String,
+    pub step: FileStep,
+    pub prepared: Option<PreparedFile>,
+    /// The file does not exist yet: Igris creates it.
+    pub created: bool,
+}
+
+/// The entries of the scoped `servers` that cover `project`, for
+/// `format`'s project file in `checkout`; none when the harness reads no
+/// project file.
+pub fn project_entries(
+    format: &McpFormat,
+    harness: &'static str,
+    exe: &str,
+    checkout: &Path,
+    project: &str,
+    servers: &[Server],
+) -> Option<ProjectEntries> {
+    let file = checkout.join(format.project_file?);
+    let keys = servers
+        .iter()
+        .map(|server| {
+            let mut key = key_path(format.key);
+            key.push(server.id.clone());
+            ManagedKey {
+                path: key,
+                value: entry(format.style, exe, server, Some(project)),
+            }
+        })
+        .collect();
+    Some(ProjectEntries {
+        checkout: checkout.to_path_buf(),
+        harness,
+        file,
+        keys,
+    })
+}
+
+/// Where the setup state of one checkout's files lives: apart from the
+/// user files', one folder per checkout.
+fn checkout_state(state_dir: &Path, checkout: &Path) -> PathBuf {
+    // FNV-1a: stable across builds, unlike the standard hasher.
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in checkout.to_string_lossy().replace('\\', "/").bytes() {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    state_dir.join("projects").join(format!("{hash:016x}"))
+}
+
+fn file_format(path: &Path) -> Format {
+    if path
+        .extension()
+        .is_some_and(|extension| extension == "toml")
+    {
+        Format::Toml
+    } else {
+        Format::Json
+    }
+}
+
+/// Plans each wanted project file, and the files Igris wrote before that
+/// no longer want entries; with `remove`, takes Igris's entries out of all.
+pub fn plan_projects(
+    wanted: &[ProjectEntries],
+    state_dir: &Path,
+    remove: bool,
+) -> Result<Vec<PlannedFile>, String> {
+    let state = installs::load(state_dir)?;
+    let mut all: Vec<ProjectEntries> = Vec::new();
+    for item in wanted {
+        match all.iter_mut().find(|known| known.file == item.file) {
+            Some(known) => known.keys.extend(item.keys.iter().cloned()),
+            None => all.push(item.clone()),
+        }
+    }
+    for known in &state.project_files {
+        if !all.iter().any(|item| item.file == known.path) {
+            // No longer wanted: its harness name is the recorded one.
+            let harness = crate_harness(&known.harness);
+            all.push(ProjectEntries {
+                checkout: known.checkout.clone(),
+                harness,
+                file: known.path.clone(),
+                keys: Vec::new(),
+            });
+        }
+    }
+    let mut planned = Vec::new();
+    for item in all {
+        let mut step = FileStep::Write;
+        let mut prepared = None;
+        if let Some(reason) = installs::blocked(Some(&item.checkout), &item.file) {
+            step = FileStep::Skipped(reason);
+        } else if installs::tracked(Some(&item.checkout), &item.file) {
+            step = FileStep::Tracked;
+        } else {
+            let one = Setup {
+                harness: item.harness,
+                files: vec![SetupFile {
+                    format: file_format(&item.file),
+                    path: item.file.clone(),
+                    lists: Vec::new(),
+                    keys: item.keys.clone(),
+                }],
+                registrations: Vec::new(),
+                manual: Vec::new(),
+                gaps: Vec::new(),
+                notes: Vec::new(),
+            };
+            let state = checkout_state(state_dir, &item.checkout);
+            prepared = setup::prepare(&one, &state, remove)?.into_iter().next();
+        }
+        planned.push(PlannedFile {
+            created: fs::symlink_metadata(&item.file).is_err(),
+            checkout: item.checkout,
+            path: item.file,
+            harness: item.harness.to_owned(),
+            step,
+            prepared,
+        });
+    }
+    Ok(planned)
+}
+
+/// The harness names Igris knows, as `'static` names for the setup state.
+fn crate_harness(name: &str) -> &'static str {
+    match name {
+        "claude-code" => "claude-code",
+        "codex" => "codex",
+        "opencode" => "opencode",
+        "antigravity" => "antigravity",
+        "hermes" => "hermes",
+        _ => "other",
+    }
+}
+
+/// Writes the planned project files and records which hold Igris's
+/// entries. A file Igris created goes, with its exclude line, once Igris's
+/// last entry is out of it.
+pub fn apply_projects(planned: &[PlannedFile], state_dir: &Path) -> Result<(), String> {
+    let mut state = installs::load(state_dir)?;
+    for item in planned {
+        let recorded = state
+            .project_files
+            .iter()
+            .position(|known| known.path == item.path);
+        match (&item.step, &item.prepared) {
+            (FileStep::Write, Some(prepared)) => {
+                setup::write(prepared)?;
+                let created = recorded.is_some_and(|at| state.project_files[at].created)
+                    || (item.created && item.path.exists());
+                if prepared.plan.owned.keys.is_empty() {
+                    if let Some(at) = recorded {
+                        state.project_files.remove(at);
+                    }
+                    if created && is_empty_document(&item.path) {
+                        fs::remove_file(&item.path).map_err(|error| {
+                            format!("cannot remove {}: {error}", item.path.display())
+                        })?;
+                    }
+                    let line = installs::file_exclude_line(&item.checkout, &item.path);
+                    installs::unexclude_entry(&mut state, &item.checkout, line)?;
+                } else {
+                    let entry = ProjectFile {
+                        checkout: item.checkout.clone(),
+                        path: item.path.clone(),
+                        harness: item.harness.clone(),
+                        created,
+                    };
+                    match recorded {
+                        Some(at) => state.project_files[at] = entry,
+                        None => state.project_files.push(entry),
+                    }
+                    if created && state.hidden.contains(&item.checkout) {
+                        let line = installs::file_exclude_line(&item.checkout, &item.path);
+                        installs::exclude_entry(&mut state, &item.checkout, line)?;
+                    }
+                }
+            }
+            (FileStep::Tracked, _) => {
+                // Committed: the person's from now on.
+                if let Some(at) = recorded {
+                    state.project_files.remove(at);
+                    let line = installs::file_exclude_line(&item.checkout, &item.path);
+                    installs::unexclude_entry(&mut state, &item.checkout, line)?;
+                }
+            }
+            _ => {}
+        }
+        installs::save(state_dir, &state)?;
+    }
+    Ok(())
+}
+
+/// The file holds nothing but empty tables, as after Igris's last entry.
+fn is_empty_document(path: &Path) -> bool {
+    let Ok(text) = fs::read_to_string(path) else {
+        return false;
+    };
+    fn empty_json(value: &Value) -> bool {
+        match value {
+            Value::Object(map) => map.values().all(empty_json),
+            _ => false,
+        }
+    }
+    fn empty_toml(value: &toml::Value) -> bool {
+        match value {
+            toml::Value::Table(table) => table.values().all(empty_toml),
+            _ => false,
+        }
+    }
+    if text.trim().is_empty() {
+        return true;
+    }
+    if file_format(path) == Format::Toml {
+        text.parse::<toml::Table>()
+            .is_ok_and(|table| table.values().all(empty_toml))
+    } else {
+        serde_json::from_str::<Value>(&text).is_ok_and(|value| empty_json(&value))
+    }
 }
 
 #[cfg(test)]

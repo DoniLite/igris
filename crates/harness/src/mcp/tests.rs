@@ -155,3 +155,154 @@ fn hermes_gets_a_snippet_to_add_by_hand() {
         "{snippet}"
     );
 }
+
+struct TempDir(std::path::PathBuf);
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn temp(name: &str) -> TempDir {
+    let dir = std::env::temp_dir().join(format!("igris-mcp-{name}-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).expect("dir");
+    TempDir(dir)
+}
+
+fn git(dir: &Path, args: &[&str]) {
+    let status = std::process::Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+        .args(args)
+        .status()
+        .expect("git");
+    assert!(status.success(), "git {args:?}");
+}
+
+fn checkout(dir: &Path) -> std::path::PathBuf {
+    let checkout = dir.join("app");
+    fs::create_dir_all(&checkout).expect("checkout");
+    git(&checkout, &["init", "-q"]);
+    checkout
+}
+
+const CLAUDE: McpFormat = McpFormat {
+    style: McpStyle::Claude,
+    user_file: None,
+    project_file: Some(".mcp.json"),
+    key: &["mcpServers"],
+};
+
+fn wanted(checkout: &Path, servers: &[Server]) -> ProjectEntries {
+    project_entries(&CLAUDE, "claude-code", "igris", checkout, "app", servers)
+        .expect("project file")
+}
+
+fn run(entries: &[ProjectEntries], state: &Path, remove: bool) -> Vec<PlannedFile> {
+    let planned = plan_projects(entries, state, remove).expect("plan");
+    apply_projects(&planned, state).expect("apply");
+    planned
+}
+
+fn read(path: &Path) -> serde_json::Value {
+    serde_json::from_str(&fs::read_to_string(path).expect("file")).expect("json")
+}
+
+#[test]
+fn scoped_entries_join_a_project_file_and_keep_the_person_s() {
+    let dir = temp("project");
+    let app = checkout(&dir.0);
+    let file = app.join(".mcp.json");
+    fs::write(
+        &file,
+        r#"{"mcpServers":{"gh":{"command":"mine"}},"other":1}"#,
+    )
+    .expect("theirs");
+    let planned = run(
+        &[wanted(&app, &[stdio("gh"), stdio("tools")])],
+        &dir.0.join("state"),
+        false,
+    );
+    assert_eq!(planned[0].step, FileStep::Write);
+    let value = read(&file);
+    assert_eq!(value["mcpServers"]["gh"]["command"], "mine");
+    assert_eq!(
+        value["mcpServers"]["tools"]["args"],
+        json!(["mcp", "run", "tools", "--project", "app"])
+    );
+    assert_eq!(value["other"], 1);
+    let kept = &planned[0].prepared.as_ref().expect("prepared").plan.kept;
+    assert_eq!(kept.len(), 1, "{kept:?}");
+}
+
+#[test]
+fn a_tracked_project_file_is_never_written() {
+    let dir = temp("tracked");
+    let app = checkout(&dir.0);
+    fs::write(app.join(".mcp.json"), "{}\n").expect("committed");
+    git(&app, &["add", "."]);
+    git(&app, &["commit", "-q", "-m", "mcp"]);
+    let planned = run(&[wanted(&app, &[stdio("gh")])], &dir.0.join("state"), false);
+    assert_eq!(planned[0].step, FileStep::Tracked);
+    assert_eq!(
+        fs::read_to_string(app.join(".mcp.json")).expect("kept"),
+        "{}\n"
+    );
+}
+
+#[test]
+fn the_last_entry_takes_a_created_file_and_its_exclude_line_with_it() {
+    let dir = temp("created");
+    let state = dir.0.join("state");
+    let app = checkout(&dir.0);
+    let file = app.join(".mcp.json");
+    let planned = run(&[wanted(&app, &[stdio("gh")])], &state, false);
+    assert!(planned[0].created);
+    assert!(file.is_file());
+    assert_eq!(
+        crate::skills::untracked(&app, &state),
+        vec![".mcp.json".to_owned()]
+    );
+    crate::skills::hide(&app, &state, true).expect("hide");
+    let exclude = app.join(".git/info/exclude");
+    assert!(
+        fs::read_to_string(&exclude)
+            .expect("exclude")
+            .contains("/.mcp.json\n")
+    );
+    run(&[], &state, false);
+    assert!(
+        !file.exists(),
+        "a created file goes with Igris's last entry"
+    );
+    assert!(
+        !fs::read_to_string(&exclude)
+            .expect("exclude")
+            .contains("/.mcp.json")
+    );
+    assert!(
+        crate::skills::load(&state)
+            .expect("state")
+            .project_files
+            .is_empty()
+    );
+}
+
+#[test]
+fn remove_takes_out_only_igris_s_entries() {
+    let dir = temp("remove");
+    let state = dir.0.join("state");
+    let app = checkout(&dir.0);
+    let file = app.join(".mcp.json");
+    fs::write(&file, r#"{"mcpServers":{"mine":{"command":"x"}}}"#).expect("theirs");
+    let entries = [wanted(&app, &[stdio("gh")])];
+    run(&entries, &state, false);
+    assert!(read(&file)["mcpServers"].get("gh").is_some());
+    run(&entries, &state, true);
+    let value = read(&file);
+    assert!(value["mcpServers"].get("gh").is_none(), "{value}");
+    assert_eq!(value["mcpServers"]["mine"]["command"], "x");
+}

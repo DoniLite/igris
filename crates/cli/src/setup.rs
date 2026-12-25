@@ -94,6 +94,10 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
         println!("   error: {error}");
         failed = true;
     }
+    if let Err(error) = super::mcp_install::report_projects(args, &exe, apply, remove) {
+        println!("   error: {error}");
+        failed = true;
+    }
     if !apply {
         println!("\nPreview only. Run again with --apply to write these changes.");
     }

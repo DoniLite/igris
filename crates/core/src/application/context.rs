@@ -145,6 +145,11 @@ pub fn resolve(inputs: &Inputs<'_>) -> Result<ContextPackage, String> {
     }))
 }
 
+/// Whether `scope` applies to `project`, as for rules.
+pub fn covers(scope: &Scope, project: &Project) -> bool {
+    rank(scope, project).is_some()
+}
+
 /// How narrow a scope is for `project`, or `None` when it does not apply:
 /// another project's or another context's files never reach the package.
 pub(crate) fn rank(scope: &Scope, project: &Project) -> Option<(u8, String)> {
