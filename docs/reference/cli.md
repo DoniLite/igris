@@ -5,14 +5,24 @@ description: Every igris command and flag, with what it does and an example.
 
 # CLI reference
 
-Every command of `igris`, grouped by what it works on. Most commands accept `--path PATH` to use another registry than the default one; a test keeps this page in step with the CLI's own usage text (`igris` with no arguments prints it).
+Every command of `igris`, grouped by what it works on. Most commands accept `--path PATH` to use another registry than the default one; a test keeps this page in step with the CLI's command table, which also writes its help.
 
 Commands that change something show a preview first and act with `--apply`, or ask in a terminal. Commands that only a person may run (pairing, key rotation, confirming a grant or an activation) refuse to run without a terminal.
+
+## Help
+
+```sh
+igris help                   # the usual commands, by topic, in one screen
+igris help skills            # every command of a topic: start, workspace, tasks, skills, secrets, evolve, advanced
+igris skill add --help       # one command's forms and flags (also -h)
+```
+
+A mistyped command gets the closest one (`did you mean \`igris skill list\`?`) instead of the whole usage, and a flag a command does not take is named with the ones it does. In a terminal, output uses color and the symbols `◆ ◇ ✕ →`; `--no-color` or `NO_COLOR` turns color off, `IGRIS_ASCII=1` replaces the symbols with ASCII, and output that is not a terminal stays plain.
 
 ## Version
 
 ```sh
-igris --version
+igris --version               # in a terminal, the banner with the version
 igris --version --verbose     # also the channel, the evolution, and the install paths
 ```
 
