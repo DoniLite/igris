@@ -3,6 +3,7 @@
 //! that lets a machine know what exists without reading everything.
 
 use crate::domain::registry::Project;
+use crate::domain::skill;
 use crate::domain::space::{
     self, CATALOG, Entry, FileType, MARKER, Problem, ProjectFile, Read, SCHEMA, WorkspaceKind,
 };
@@ -64,6 +65,19 @@ pub fn scan(root: &Path) -> Result<Scan, String> {
         .build();
     for item in walker {
         let Ok(item) = item else { continue };
+        if item.path_is_symlink() && item.file_name() == skill::SKILL_FILE {
+            if let Ok(relative) = item.path().strip_prefix(root) {
+                scan.problems.push(Problem {
+                    path: relative.to_string_lossy().replace('\\', "/"),
+                    line: None,
+                    message: format!(
+                        "{} is a link: Igris never follows links; put the file itself here",
+                        skill::SKILL_FILE
+                    ),
+                });
+            }
+            continue;
+        }
         if !item.file_type().is_some_and(|kind| kind.is_file()) {
             continue;
         }
@@ -88,9 +102,66 @@ pub fn scan(root: &Path) -> Result<Scan, String> {
             });
             continue;
         }
+        let name = relative.rsplit('/').next().unwrap_or_default();
+        if name == skill::SKILL_SETTINGS {
+            let beside = path.with_file_name(skill::SKILL_FILE);
+            if !fs::symlink_metadata(&beside).is_ok_and(|metadata| metadata.is_file()) {
+                scan.problems.push(Problem {
+                    path: relative,
+                    line: None,
+                    message: format!(
+                        "{} without a {} beside it",
+                        skill::SKILL_SETTINGS,
+                        skill::SKILL_FILE
+                    ),
+                });
+            }
+            continue;
+        }
         let Some(text) = read_prefix(path) else {
             continue;
         };
+        if name == skill::SKILL_FILE {
+            let folder = path.parent().unwrap_or(root);
+            if let Some(link) = link_inside(folder) {
+                scan.problems.push(Problem {
+                    path: relative,
+                    line: None,
+                    message: format!(
+                        "a link inside the skill ({link}): Igris never follows or copies links"
+                    ),
+                });
+                continue;
+            }
+            let settings_path = folder.join(skill::SKILL_SETTINGS);
+            let settings = match fs::symlink_metadata(&settings_path) {
+                Err(_) => None,
+                Ok(metadata) => match metadata
+                    .is_file()
+                    .then(|| read_prefix(&settings_path))
+                    .flatten()
+                {
+                    Some(text) => Some(text),
+                    None => {
+                        scan.problems.push(Problem {
+                            path: relative,
+                            line: None,
+                            message: format!(
+                                "{} beside it cannot be read (a folder, a link, or unreadable)",
+                                skill::SKILL_SETTINGS
+                            ),
+                        });
+                        continue;
+                    }
+                },
+            };
+            match space::read_skill(&relative, &text, settings.as_deref()) {
+                Read::Untyped => {}
+                Read::Typed(entry) => scan.entries.push(entry),
+                Read::Invalid(problem) => scan.problems.push(problem),
+            }
+            continue;
+        }
         match space::read(&relative, &text) {
             Read::Untyped => {}
             Read::Typed(entry) => scan.entries.push(entry),
@@ -121,6 +192,24 @@ pub fn scan(root: &Path) -> Result<Scan, String> {
     }
     cross_check(&mut scan);
     Ok(scan)
+}
+
+/// The first symbolic link under `folder`, relative to it, with `/`;
+/// `.git` folders are skipped.
+pub fn link_inside(folder: &Path) -> Option<String> {
+    let walker = ignore::WalkBuilder::new(folder)
+        .follow_links(false)
+        .standard_filters(false)
+        .sort_by_file_path(|a, b| a.cmp(b))
+        .filter_entry(|entry| entry.file_name() != ".git")
+        .build();
+    for item in walker.flatten() {
+        if item.path_is_symlink() {
+            let relative = item.path().strip_prefix(folder).ok()?;
+            return Some(relative.to_string_lossy().replace('\\', "/"));
+        }
+    }
+    None
 }
 
 fn read_prefix(path: &Path) -> Option<String> {
@@ -549,6 +638,7 @@ fn organization_layout(owner: &str) -> Vec<(&'static str, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::domain::space::Scope;
 
     struct Scratch(PathBuf);
 
@@ -569,6 +659,178 @@ mod tests {
             .iter()
             .map(|entry| (entry.file_type, entry.path.clone()))
             .collect()
+    }
+
+    fn skill(root: &Path, folder: &str, name: &str, settings: Option<&str>) {
+        let dir = root.join(folder);
+        fs::create_dir_all(&dir).expect("skill folder");
+        fs::write(
+            dir.join("SKILL.md"),
+            format!("---\nname: {name}\ndescription: >-\n  Fills PDF\n  forms.\n---\n# Body\n"),
+        )
+        .expect("SKILL.md");
+        if let Some(settings) = settings {
+            fs::write(dir.join("skill.toml"), settings).expect("skill.toml");
+        }
+    }
+
+    #[test]
+    fn a_skill_folder_is_cataloged_with_its_scope() {
+        let scratch = scratch("skill");
+        let root = scratch.0.join("space");
+        init(&root, WorkspaceKind::Personal, "Doni").expect("init");
+        skill(
+            &root,
+            "skills/pdf",
+            "pdf",
+            Some("type = \"skill\"\nschema = 1\nscope = \"context:personal\"\n"),
+        );
+        skill(&root, "tools/notes", "notes", None);
+        let scan = check(&root).expect("check");
+        assert_eq!(scan.problems, [], "skills are valid");
+        let pdf = scan
+            .entries
+            .iter()
+            .find(|entry| entry.id.as_deref() == Some("pdf"))
+            .expect("pdf listed");
+        assert_eq!(pdf.file_type, FileType::Skill);
+        assert_eq!(
+            pdf.scope,
+            Some(Scope::parse("context:personal").expect("scope"))
+        );
+        assert_eq!(pdf.path, "skills/pdf/SKILL.md");
+        let notes = scan
+            .entries
+            .iter()
+            .find(|entry| entry.id.as_deref() == Some("notes"))
+            .expect("notes listed");
+        assert_eq!(notes.scope, Some(Scope::All));
+        let catalog = fs::read_to_string(root.join(CATALOG)).expect("catalog");
+        assert!(catalog.contains("\"skill\"") && catalog.contains("skills/pdf/SKILL.md"));
+    }
+
+    #[test]
+    fn invalid_skills_are_reported_with_their_path() {
+        let scratch = scratch("bad-skills");
+        let root = scratch.0.join("space");
+        init(&root, WorkspaceKind::Personal, "Doni").expect("init");
+        skill(&root, "tools/Pdf", "Pdf", None);
+        skill(&root, "a", "b", None);
+        skill(&root, "x/one", "one", None);
+        skill(&root, "y/one", "one", None);
+        fs::create_dir_all(root.join("orphan")).expect("orphan");
+        fs::write(
+            root.join("orphan/skill.toml"),
+            "type = \"skill\"\nschema = 1\n",
+        )
+        .expect("orphan");
+        skill(
+            &root,
+            "s/scoped",
+            "scoped",
+            Some("type = \"skill\"\nschema = 1\nscope = \"context:nope\"\n"),
+        );
+        let scan = check(&root).expect("check");
+        let problem = |path: &str, text: &str| {
+            scan.problems
+                .iter()
+                .any(|problem| problem.path == path && problem.message.contains(text))
+        };
+        assert!(
+            problem("tools/Pdf/SKILL.md", "lowercase"),
+            "{:?}",
+            scan.problems
+        );
+        assert!(problem("a/SKILL.md", "folder"), "{:?}", scan.problems);
+        assert!(
+            problem("y/one/SKILL.md", "skill `one` is already defined"),
+            "{:?}",
+            scan.problems
+        );
+        assert!(
+            problem("orphan/skill.toml", "skill.toml without a SKILL.md"),
+            "{:?}",
+            scan.problems
+        );
+        assert!(
+            problem("s/scoped/SKILL.md", "scope names context `nope`"),
+            "{:?}",
+            scan.problems
+        );
+    }
+
+    #[test]
+    fn a_linked_skill_file_or_unreadable_settings_are_reported() {
+        let scratch = scratch("skill-file-link");
+        let root = scratch.0.join("space");
+        init(&root, WorkspaceKind::Personal, "Doni").expect("init");
+        skill(&root, "skills/pdf", "pdf", None);
+        fs::create_dir_all(root.join("skills/pdf/skill.toml")).expect("a folder named skill.toml");
+        let outside = scratch.0.join("SKILL.md");
+        fs::write(&outside, "---\nname: other\ndescription: d\n---\n").expect("outside");
+        fs::create_dir_all(root.join("skills/other")).expect("other");
+        #[cfg(unix)]
+        let linked =
+            std::os::unix::fs::symlink(&outside, root.join("skills/other/SKILL.md")).is_ok();
+        #[cfg(windows)]
+        let linked =
+            std::os::windows::fs::symlink_file(&outside, root.join("skills/other/SKILL.md"))
+                .is_ok();
+        let scan = check(&root).expect("check");
+        assert!(
+            scan.problems
+                .iter()
+                .any(|problem| problem.path == "skills/pdf/SKILL.md"
+                    && problem.message.contains("skill.toml")),
+            "{:?}",
+            scan.problems
+        );
+        if linked {
+            assert!(
+                scan.problems
+                    .iter()
+                    .any(|problem| problem.path == "skills/other/SKILL.md"
+                        && problem.message.contains("link")),
+                "{:?}",
+                scan.problems
+            );
+        }
+    }
+
+    #[test]
+    fn a_link_inside_a_skill_makes_it_invalid() {
+        let scratch = scratch("skill-link");
+        let root = scratch.0.join("space");
+        init(&root, WorkspaceKind::Personal, "Doni").expect("init");
+        skill(&root, "skills/pdf", "pdf", None);
+        fs::create_dir_all(root.join("skills/pdf/scripts")).expect("scripts");
+        let target = scratch.0.join("outside.sh");
+        fs::write(&target, "echo hi").expect("target");
+        #[cfg(unix)]
+        let linked =
+            std::os::unix::fs::symlink(&target, root.join("skills/pdf/scripts/run.sh")).is_ok();
+        #[cfg(windows)]
+        let linked =
+            std::os::windows::fs::symlink_file(&target, root.join("skills/pdf/scripts/run.sh"))
+                .is_ok();
+        if !linked {
+            return; // this machine cannot create links
+        }
+        let scan = check(&root).expect("check");
+        assert!(
+            scan.problems
+                .iter()
+                .any(|problem| problem.path == "skills/pdf/SKILL.md"
+                    && problem.message.contains("link")),
+            "{:?}",
+            scan.problems
+        );
+        assert!(
+            !scan
+                .entries
+                .iter()
+                .any(|entry| entry.file_type == FileType::Skill)
+        );
     }
 
     #[test]
