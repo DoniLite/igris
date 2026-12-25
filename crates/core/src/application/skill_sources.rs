@@ -95,6 +95,9 @@ fn fetch(url: &str, git_ref: Option<&str>) -> Result<Clone, String> {
             "protocol.fd.allow=never",
             "-c",
             "core.symlinks=false",
+            // The skill keeps the repository's bytes on every machine.
+            "-c",
+            "core.autocrlf=false",
             "clone",
             "--quiet",
             "--depth",
