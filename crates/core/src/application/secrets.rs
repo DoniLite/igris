@@ -591,8 +591,21 @@ pub fn for_project(
     os: &dyn Keystore,
     project: &crate::domain::registry::Project,
 ) -> Result<Gift, String> {
+    for_place(root, state, os, Some(project))
+}
+
+/// [`for_project`] outside any project: only the secrets scoped `all`.
+pub fn for_place(
+    root: &Path,
+    state: &Path,
+    os: &dyn Keystore,
+    project: Option<&crate::domain::registry::Project>,
+) -> Result<Gift, String> {
     let index = load_index(state)?;
-    let owner = owner_of(root, &project.id)?;
+    let owner = match project {
+        Some(project) => owner_of(root, &project.id)?,
+        None => None,
+    };
     let mut gift = Gift::default();
     for (_, id, read) in described(root)? {
         let Some(scope) = read.scope.clone() else {
@@ -600,7 +613,7 @@ pub fn for_project(
         };
         let covers = match Scope::parse(&scope) {
             Ok(Scope::All) => true,
-            Ok(Scope::Project(target)) => target == project.id,
+            Ok(Scope::Project(target)) => project.is_some_and(|project| target == project.id),
             Ok(other) => owner.as_ref() == Some(&other),
             Err(_) => false,
         };

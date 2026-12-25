@@ -444,7 +444,7 @@ fn missing(name: &str) -> String {
 }
 
 /// `text` as a scope whose target exists in the workspace.
-fn checked_scope(entries: &[Entry], text: &str) -> Result<Scope, String> {
+pub(crate) fn checked_scope(entries: &[Entry], text: &str) -> Result<Scope, String> {
     let scope = Scope::parse(text)?;
     if let Some((file_type, id)) = scope.target()
         && !entries

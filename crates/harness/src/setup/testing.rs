@@ -17,7 +17,7 @@ pub(crate) fn setup(dir: &Path) -> Setup {
                 entries: vec![json!({"hooks": [{"type": "command", "command": "igris"}]})],
             }],
             keys: vec![ManagedKey {
-                path: vec!["mcp", "igris"],
+                path: crate::key_path(&["mcp", "igris"]),
                 value: json!({"command": "igris"}),
             }],
         }],

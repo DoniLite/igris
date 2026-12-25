@@ -235,6 +235,29 @@ igris skill sync --unhide CHECKOUT   # take those lines out again
 
 A skill scoped `all` goes to each set-up harness's user skills folder. A narrower scope goes to the project skills folders (`.claude/skills/`, `.agents/skills/`) of the checkouts it covers, never to the user folders. A copy is replaced or removed only while it still holds what Igris wrote: an edited copy waits for `--force`, a folder Igris did not write and a folder the repository tracks are left alone, and a copy you commit becomes yours. New folders in a checkout are announced; commit them, add them to `.gitignore`, or hide them with `--hide`, which writes `.git/info/exclude`, never `.gitignore`.
 
+## MCP servers
+
+MCP servers declared once in the workspace, with a scope, and registered in your harnesses by `igris setup`. See [the MCP servers guide](../guides/mcp.md).
+
+### igris mcp add / igris mcp list / igris mcp remove
+
+```sh
+igris mcp add ID [--scope SCOPE] [--secret ID]... [--env NAME=VALUE]... -- COMMAND ARGS...   # a stdio server
+igris mcp add ID --url URL [--scope SCOPE]                                                   # a remote server
+igris mcp list [--json]     # scope, command or URL, and whether each secret is present here
+igris mcp remove ID
+```
+
+`--secret` names a secret declared with `igris secret set`; its value never enters the workspace or a harness file. `--env` takes plain values only: a value that looks like a secret is refused. A remote server that needs a static token header is not supported yet.
+
+### igris mcp run
+
+```sh
+igris mcp run ID [--project ID]
+```
+
+What the harness entries Igris writes run. Starts server `ID` for the project of the current folder (or `--project`, or the Igris task's project) with its listed secrets and `env`, the standard streams inherited, and exits with the server's status. It refuses to start, with a message on stderr, when the server's scope does not cover the project or a listed secret is not given there.
+
 ## Kits
 
 ### igris kit new / igris kit list / igris kit show

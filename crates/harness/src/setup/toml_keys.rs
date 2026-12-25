@@ -153,7 +153,7 @@ mod tests {
                 format: Format::Toml,
                 lists: Vec::new(),
                 keys: vec![ManagedKey {
-                    path: vec!["mcp_servers", "igris"],
+                    path: crate::key_path(&["mcp_servers", "igris"]),
                     value: json!({"command": command, "args": ["mcp", "serve"]}),
                 }],
             }],

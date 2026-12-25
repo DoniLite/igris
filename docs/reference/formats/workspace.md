@@ -48,6 +48,7 @@ Files without a type are ignored: READMEs, notes, and assets can sit next to typ
 | `idea` | Markdown | `id`, `status` (`review`, `ripe`, `promoted`, `dropped`) | `scope` (default `all`), `captured`, `from`, `promoted_to`, `reason` |
 | `secret` | TOML | `id`, `env` (a variable name) | `scope` (default `all`), `description`; never a value |
 | `skill` | a folder: `SKILL.md` and its files | `SKILL.md` with `name` and `description` | `skill.toml` beside it: `scope` (default `all`), `imported_from` |
+| `mcp` | TOML | `id`, `command` (a list) or `url` | `secrets` (ids of declared secrets), `env` (plain values), `scope` (default `all`); never a secret value |
 
 - Ids are plain names: letters, digits, `-`, `_`, `.`, at most 64 characters, not starting with a dot. An id is defined once per type.
 - A scope is `all`, `context:<id>`, `organization:<id>`, or `project:<id>`, and must name a file that exists.
@@ -61,6 +62,24 @@ A skill is a folder holding a `SKILL.md` in the open Agent Skills format, plus t
 - The catalog lists a skill with type `skill`, its name as id, its scope, and its `SKILL.md` path. Names are unique across the workspace.
 - A symbolic link anywhere in the folder makes the skill invalid; Igris never follows or copies it.
 - A machine with a partial clone holds each skill's whole folder, not only `SKILL.md`.
+
+## MCP servers
+
+An `mcp` file declares one MCP server. `igris mcp add` writes it to `mcp/<id>.toml`; you may move it anywhere in the workspace.
+
+```toml
+type = "mcp"
+schema = 1
+id = "github"
+command = ["npx", "-y", "@modelcontextprotocol/server-github"]   # or url = "https://..."
+secrets = ["github"]          # declared secrets; each gives its own variable
+env = { LOG_LEVEL = "info" }  # plain values only
+scope = "context:acme"        # default all
+```
+
+- `command` (a stdio server) or `url` (a remote one), never both. The id `igris` is Igris's own.
+- `secrets` names secrets declared with `igris secret set`; their values stay in each machine's store. A remote server takes no secrets: a static token header is not supported yet.
+- An `env` value or a `command` word that looks like a secret makes the file invalid, as does a variable Igris or the system relies on (`PATH`, `IGRIS_*`, `LD_*`, ...).
 
 ## Rules and documents in the context package
 

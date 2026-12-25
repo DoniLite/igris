@@ -1,6 +1,7 @@
 pub mod board;
 pub mod context;
 pub mod kit;
+pub mod mcp;
 pub mod model_profile;
 pub mod path;
 pub mod peer;

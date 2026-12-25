@@ -52,6 +52,7 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
         }
     }
 
+    let servers = super::mcp_install::user_servers(args)?;
     let mut failed = false;
     for harness in &harnesses {
         if harness == autostart::TARGET {
@@ -75,7 +76,10 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
             println!("   not found; skipped (pass --harness {harness} to set it up anyway)");
             continue;
         }
-        let setup = (known.setup)(&exe, &dir);
+        let mut setup = (known.setup)(&exe, &dir);
+        if let Some(format) = &known.mcp {
+            harness::mcp::extend_setup(&mut setup, format, &dir, &exe, &servers, &state_dir);
+        }
         let registrations = if home_option.is_some() {
             Registrations::Shown
         } else {
@@ -87,6 +91,10 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
         }
     }
     if let Err(error) = super::skill_install::report(args, apply, remove) {
+        println!("   error: {error}");
+        failed = true;
+    }
+    if let Err(error) = super::mcp_install::report_projects(args, &exe, apply, remove) {
         println!("   error: {error}");
         failed = true;
     }
@@ -446,7 +454,7 @@ fn report_registrations(
         }
     };
     for item in &prepared {
-        let name = item.registration.name;
+        let name = &item.registration.name;
         let program = item.registration.program;
         let text = match item.action {
             RegistrationAction::UpToDate => format!("{name}: up to date"),

@@ -1,0 +1,173 @@
+use super::*;
+use igris::application::{space, space_sync};
+use igris::domain::space::WorkspaceKind;
+use std::fs;
+
+fn strings(args: &[&str]) -> Vec<String> {
+    args.iter().map(|arg| (*arg).to_owned()).collect()
+}
+
+#[test]
+fn setup_registers_all_scope_servers_in_the_harness_s_own_file() {
+    let dir = std::env::temp_dir().join(format!("igris-cli-mcp-setup-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    let root = dir.join("space");
+    space::init(&root, WorkspaceKind::Personal, "Doni").expect("init");
+    fs::create_dir_all(root.join("mcp")).expect("mcp");
+    fs::write(
+        root.join("mcp/gh.toml"),
+        "type = \"mcp\"\nschema = 1\nid = \"gh\"\ncommand = [\"npx\", \"server\"]\n",
+    )
+    .expect("gh");
+    fs::write(
+        root.join("mcp/personal.toml"),
+        "type = \"mcp\"\nschema = 1\nid = \"personal\"\ncommand = [\"x\"]\nscope = \"context:personal\"\n",
+    )
+    .expect("scoped");
+    space_sync::init_repo(&root).expect("repo");
+    let registry = dir.join("registry.toml");
+    fs::write(
+        &registry,
+        format!(
+            "schema_version = 1\n[machine]\nid = \"m\"\nos = \"windows\"\n[control_plane]\nremote = \"r\"\nrevision = \"main\"\n[workspace]\npath = '{}'\n",
+            root.display()
+        ),
+    )
+    .expect("registry");
+    let home = dir.join("home");
+    fs::create_dir_all(home.join(".codex")).expect("codex");
+    let (registry_arg, state, home_arg) = (
+        registry.display().to_string(),
+        dir.join("state").display().to_string(),
+        home.display().to_string(),
+    );
+    let args = strings(&[
+        "--path",
+        &registry_arg,
+        "--state",
+        &state,
+        "--home",
+        &home_arg,
+        "--harness",
+        "codex",
+        "--exe",
+        "C:/bin/igris.exe",
+        "--apply",
+    ]);
+    let servers = user_servers(&args).expect("servers");
+    assert_eq!(
+        servers.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(),
+        ["gh"]
+    );
+    super::super::setup::run(&args).expect("setup");
+    let config = fs::read_to_string(home.join(".codex/config.toml")).expect("config");
+    assert!(config.contains("[mcp_servers.gh]"), "{config}");
+    assert!(config.contains("\"mcp\", \"run\", \"gh\""), "{config}");
+    assert!(
+        !config.contains("personal"),
+        "scoped servers stay out of user files: {config}"
+    );
+    fs::remove_file(root.join("mcp/gh.toml")).expect("remove");
+    super::super::setup::run(&args).expect("setup again");
+    let config = fs::read_to_string(home.join(".codex/config.toml")).expect("config");
+    assert!(!config.contains("mcp_servers.gh"), "{config}");
+    assert!(config.contains("mcp_servers.igris"), "{config}");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn setup_writes_scoped_servers_only_into_the_checkouts_they_cover() {
+    let dir = std::env::temp_dir().join(format!("igris-cli-mcp-scoped-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    let root = dir.join("space");
+    space::init(&root, WorkspaceKind::Personal, "Doni").expect("init");
+    fs::create_dir_all(root.join("contexts/work/projects")).expect("work");
+    fs::write(
+        root.join("contexts/work/context.toml"),
+        "type = \"context\"\nschema = 1\nid = \"work\"\nkind = \"employer\"\n",
+    )
+    .expect("work");
+    for (id, context) in [("app", "personal"), ("job", "work")] {
+        fs::write(
+            root.join(format!("contexts/{context}/projects/{id}.toml")),
+            format!("type = \"project\"\nschema = 1\nid = \"{id}\"\nremote = \"r\"\ncontext = \"{context}\"\n"),
+        )
+        .expect("project");
+    }
+    fs::create_dir_all(root.join("mcp")).expect("mcp");
+    fs::write(
+        root.join("mcp/notes.toml"),
+        "type = \"mcp\"\nschema = 1\nid = \"notes\"\ncommand = [\"x\"]\nscope = \"context:personal\"\n",
+    )
+    .expect("scoped");
+    space_sync::init_repo(&root).expect("repo");
+    space::check(&root).expect("check");
+    let mut checkouts = String::new();
+    for id in ["app", "job"] {
+        let path = dir.join(id);
+        fs::create_dir_all(&path).expect("checkout");
+        assert!(
+            std::process::Command::new("git")
+                .arg("-C")
+                .arg(&path)
+                .args(["init", "-q"])
+                .status()
+                .expect("git")
+                .success()
+        );
+        checkouts.push_str(&format!(
+            "[[checkouts]]\nproject = \"{id}\"\npath = '{}'\n",
+            path.display()
+        ));
+    }
+    let registry = dir.join("registry.toml");
+    fs::write(
+        &registry,
+        format!(
+            "schema_version = 1\n[machine]\nid = \"m\"\nos = \"windows\"\n[control_plane]\nremote = \"r\"\nrevision = \"main\"\n[workspace]\npath = '{}'\n{checkouts}",
+            root.display()
+        ),
+    )
+    .expect("registry");
+    let home = dir.join("home");
+    fs::create_dir_all(home.join(".claude")).expect("claude");
+    let (registry_arg, state, home_arg) = (
+        registry.display().to_string(),
+        dir.join("state").display().to_string(),
+        home.display().to_string(),
+    );
+    let args = strings(&[
+        "--path",
+        &registry_arg,
+        "--state",
+        &state,
+        "--home",
+        &home_arg,
+        "--harness",
+        "claude-code",
+        "--exe",
+        "C:/bin/igris.exe",
+        "--apply",
+    ]);
+    super::super::setup::run(&args).expect("setup");
+    let app: serde_json::Value = serde_json::from_str(
+        &fs::read_to_string(dir.join("app/.mcp.json")).expect("app's .mcp.json"),
+    )
+    .expect("json");
+    assert_eq!(
+        app["mcpServers"]["notes"]["args"],
+        serde_json::json!(["mcp", "run", "notes", "--project", "app"])
+    );
+    assert!(
+        !dir.join("job/.mcp.json").exists(),
+        "another context gets nothing"
+    );
+    let mut remove = args.clone();
+    remove.push("--remove".to_owned());
+    super::super::setup::run(&remove).expect("remove");
+    assert!(
+        !dir.join("app/.mcp.json").exists(),
+        "a created file goes with its last entry"
+    );
+    let _ = fs::remove_dir_all(&dir);
+}

@@ -198,6 +198,7 @@ fn setup_findings(args: &[String], state_dir: &Path) -> Result<Vec<doctor::Findi
     let home = option_value(args, "--home").map(PathBuf::from);
     let exe = executable(args)?;
     let run = setup::cli_runner();
+    let servers = super::mcp_install::user_servers(args)?;
     let mut findings = Vec::new();
     for known in harnesses::ALL.iter() {
         let harness = known.name;
@@ -205,7 +206,10 @@ fn setup_findings(args: &[String], state_dir: &Path) -> Result<Vec<doctor::Findi
         if !dir.exists() && !state_dir.join("setup").join(harness).exists() {
             continue;
         }
-        let harness_setup = (known.setup)(&exe, &dir);
+        let mut harness_setup = (known.setup)(&exe, &dir);
+        if let Some(format) = &known.mcp {
+            harness::mcp::extend_setup(&mut harness_setup, format, &dir, &exe, &servers, state_dir);
+        }
         let runner: Option<harness::setup::Runner<'_>> =
             if home.is_none() { Some(&run) } else { None };
         findings.extend(doctor::check_setup(&harness_setup, state_dir, runner));

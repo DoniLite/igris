@@ -64,6 +64,9 @@ pub struct State {
     /// Lines Igris wrote in a checkout's `.git/info/exclude`.
     #[serde(default)]
     pub excluded: Vec<Excluded>,
+    /// Checkout files holding MCP server entries Igris owns (spec 0018 S3).
+    #[serde(default)]
+    pub project_files: Vec<ProjectFile>,
     /// The workspace commit the last install followed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub synced: Option<String>,
@@ -76,6 +79,15 @@ pub struct Installed {
     pub digest: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub checkout: Option<PathBuf>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProjectFile {
+    pub checkout: PathBuf,
+    pub path: PathBuf,
+    pub harness: String,
+    /// Igris created the file: it goes when Igris's last entry goes.
+    pub created: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -175,7 +187,7 @@ fn step_for_wanted(item: &Wanted, owned: Option<&Installed>, force: bool) -> Ste
 
 /// Why nothing may be written at `dir`: a checkout that is not a Git
 /// repository, or a link on the way. Links are never followed.
-fn blocked(checkout: Option<&Path>, dir: &Path) -> Option<String> {
+pub(crate) fn blocked(checkout: Option<&Path>, dir: &Path) -> Option<String> {
     let checkout = checkout?;
     let is_link =
         |path: &Path| fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_symlink());
@@ -233,7 +245,7 @@ fn git_lines(checkout: &Path, args: &[&str]) -> Vec<String> {
 }
 
 /// The repository at `checkout` tracks a file under `dir`.
-fn tracked(checkout: Option<&Path>, dir: &Path) -> bool {
+pub(crate) fn tracked(checkout: Option<&Path>, dir: &Path) -> bool {
     let Some(checkout) = checkout else {
         return false;
     };
@@ -327,10 +339,24 @@ fn exclude_line(checkout: &Path, dir: &Path) -> String {
     format!("/{}/", relative(checkout, dir))
 }
 
+/// An exclude line for one file Igris created in a checkout.
+pub(crate) fn file_exclude_line(checkout: &Path, file: &Path) -> String {
+    format!("/{}", relative(checkout, file))
+}
+
 /// Adds `dir`'s line to the checkout's exclude file, unless a line there
 /// already says it.
 fn exclude(state: &mut State, checkout: &Path, dir: &Path) -> Result<Option<String>, String> {
-    let line = exclude_line(checkout, dir);
+    exclude_entry(state, checkout, exclude_line(checkout, dir))
+}
+
+/// Adds `line` to the checkout's exclude file, unless a line there already
+/// says it; records it as Igris's.
+pub(crate) fn exclude_entry(
+    state: &mut State,
+    checkout: &Path,
+    line: String,
+) -> Result<Option<String>, String> {
     let file = exclude_file(checkout);
     let text = read_if_exists(&file)?.unwrap_or_default();
     if text.lines().any(|existing| existing == line) {
@@ -352,7 +378,15 @@ fn exclude(state: &mut State, checkout: &Path, dir: &Path) -> Result<Option<Stri
 
 /// Takes out the exclude line Igris wrote for `dir`, if any.
 fn unexclude(state: &mut State, checkout: &Path, dir: &Path) -> Result<Option<String>, String> {
-    let line = exclude_line(checkout, dir);
+    unexclude_entry(state, checkout, exclude_line(checkout, dir))
+}
+
+/// Takes out `line` from the checkout's exclude file if Igris wrote it.
+pub(crate) fn unexclude_entry(
+    state: &mut State,
+    checkout: &Path,
+    line: String,
+) -> Result<Option<String>, String> {
     let ours = Excluded {
         checkout: checkout.to_path_buf(),
         line: line.clone(),
@@ -390,12 +424,20 @@ pub fn hide(checkout: &Path, state_dir: &Path, hidden: bool) -> Result<Vec<Strin
         .filter(|known| known.checkout.as_deref() == Some(checkout))
         .map(|known| known.dir.clone())
         .collect();
+    let mut lines: Vec<String> = dirs.iter().map(|dir| exclude_line(checkout, dir)).collect();
+    lines.extend(
+        state
+            .project_files
+            .iter()
+            .filter(|known| known.created && known.checkout == checkout)
+            .map(|known| file_exclude_line(checkout, &known.path)),
+    );
     let mut changed = Vec::new();
-    for dir in dirs {
+    for line in lines {
         let line = if hidden {
-            exclude(&mut state, checkout, &dir)?
+            exclude_entry(&mut state, checkout, line)?
         } else {
-            unexclude(&mut state, checkout, &dir)?
+            unexclude_entry(&mut state, checkout, line)?
         };
         changed.extend(line);
     }
@@ -403,17 +445,23 @@ pub fn hide(checkout: &Path, state_dir: &Path, hidden: bool) -> Result<Vec<Strin
     Ok(changed)
 }
 
-/// Igris's folders in `checkout` that Git shows as new: neither tracked
+/// Igris's folders and created files in `checkout` that Git shows as new: neither tracked
 /// nor ignored, relative with `/`.
 pub fn untracked(checkout: &Path, state_dir: &Path) -> Vec<String> {
     let Ok(state) = load(state_dir) else {
         return Vec::new();
     };
+    let created = state
+        .project_files
+        .iter()
+        .filter(|known| known.created && known.checkout == checkout)
+        .map(|known| relative(checkout, &known.path));
     state
         .installed
         .iter()
         .filter(|known| known.checkout.as_deref() == Some(checkout))
         .map(|known| relative(checkout, &known.dir))
+        .chain(created)
         .filter(|path| {
             !git_lines(
                 checkout,
