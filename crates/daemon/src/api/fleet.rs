@@ -385,6 +385,7 @@ pub(super) async fn spawn_auto(
             let body = serde_json::to_string(&attempt).map_err(|problem| {
                 error(StatusCode::INTERNAL_SERVER_ERROR, &problem.to_string())
             })?;
+            let body = super::tasks::with_remote(Some(&registry), &body);
             match crate::peer::request_as(
                 &identity,
                 &peer,

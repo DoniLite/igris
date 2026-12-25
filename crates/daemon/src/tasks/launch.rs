@@ -33,6 +33,10 @@ pub struct Request {
     /// Why it was sent to this node, when a node was chosen for it.
     #[serde(default)]
     pub route: Option<String>,
+    /// The project's remote as the requesting node knows it; a peer
+    /// refuses a project id that is another repository there (spec 0022).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote: Option<String>,
 }
 
 #[derive(Debug, PartialEq, Eq)]

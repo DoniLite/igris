@@ -329,7 +329,16 @@ async fn admit_versioned(state: PeerState, mut request: Request, next: Next) -> 
     }
     request.extensions_mut().insert(peer);
     let response = next.run(request).await;
-    audit(&state.audit, &id, &target, response.status().as_u16());
+    write_audit(
+        &state.audit,
+        json!({
+            "time": clock::now(),
+            "peer": id,
+            "relation": relation.as_str(),
+            "request": target,
+            "status": response.status().as_u16(),
+        }),
+    );
     response
 }
 
@@ -1019,6 +1028,118 @@ mod tests {
     }
 
     const SPAWN: &str = r#"{"harness":"fake","project":"app","title":"Remote","instruction":"go"}"#;
+
+    #[test]
+    fn a_foreign_peer_sees_only_its_own_tasks_and_names_the_right_repository() {
+        use crate::tasks::testing::{fake, scratch};
+        let first = Node::new("foreign-a");
+        let second = Node::new("foreign-b");
+        let grant = "[[peers.grants]]\norganization = \"acme\"\ncapabilities = [\"tasks\"]\n";
+        let peers = format!(
+            "[[peers]]\nid = \"laptop\"\naddress = \"127.0.0.1:1\"\nfingerprint = \"{}\"\n{grant}[[peers]]\nid = \"desk\"\naddress = \"127.0.0.1:2\"\nfingerprint = \"{}\"\n{grant}",
+            first.identity.fingerprint(),
+            second.identity.fingerprint()
+        );
+        let (scratch, _) = scratch("foreign-tasks", &peers);
+        let identity = Identity::create(&scratch.dir.join("node"), "server").expect("identity");
+        let mut executor = fake(
+            &scratch.dir,
+            ":loop\nping -n 2 127.0.0.1 >nul\ngoto loop",
+            "while true; do sleep 0.2; done",
+            igris::domain::task::Output::Text,
+        );
+        executor.harness = "fake".to_owned();
+        let registry_path = scratch.dir.join("registry.toml");
+        let tasks =
+            crate::tasks::Tasks::open(scratch.dir.join("tasks"), scratch.dir.join("signals"))
+                .expect("tasks");
+        let state = PeerState::new(
+            registry_path.clone(),
+            "server".to_owned(),
+            scratch.dir.join("node/audit.log"),
+            Some(Arc::new(tasks)),
+            vec![executor],
+        );
+        let (address, shutdown, handle) = serve_state(&identity, &registry_path, state);
+        let server = Peer {
+            id: "server".to_owned(),
+            address,
+            fingerprint: identity.fingerprint(),
+            grants: Vec::new(),
+        };
+        let elsewhere = r#"{"harness":"fake","project":"app","title":"T","instruction":"go","remote":"https://example.com/other/app.git"}"#;
+        let (status, refused) = call(&first, &server, "POST", "/peer/v1/tasks", Some(elsewhere));
+        assert_eq!(status, 409, "{refused}");
+        assert!(
+            refused["error"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("another repository"),
+            "{refused}"
+        );
+        let same =
+            r#"{"harness":"fake","project":"app","title":"T","instruction":"go","remote":"r"}"#;
+        let (status, task) = call(&first, &server, "POST", "/peer/v1/tasks", Some(same));
+        assert_eq!(status, 201, "{task}");
+        let id = task["id"].as_str().expect("id").to_owned();
+        assert_eq!(
+            call(&first, &server, "GET", "/peer/v1/tasks", None).1["tasks"][0]["id"],
+            id.as_str()
+        );
+        assert_eq!(
+            call(&second, &server, "GET", "/peer/v1/tasks", None).1["tasks"],
+            json!([]),
+            "another foreign peer's task"
+        );
+        assert_eq!(
+            call(
+                &second,
+                &server,
+                "GET",
+                &format!("/peer/v1/tasks/{id}"),
+                None
+            )
+            .0,
+            404
+        );
+        let audit = fs::read_to_string(scratch.dir.join("node/audit.log")).expect("audit");
+        assert!(audit.contains("\"relation\":\"foreign\""), "{audit}");
+        shutdown.notify_one();
+        handle.join().expect("join");
+    }
+
+    #[test]
+    fn secrets_go_to_my_machines_and_to_foreign_peers_only_where_allowed() {
+        let dir = std::env::temp_dir().join(format!("igris-peer-gift-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        use igris::domain::peer::Relation;
+        assert!(tasks::secrets_allowed(
+            &dir,
+            "laptop",
+            Relation::Mine,
+            "app"
+        ));
+        assert!(!tasks::secrets_allowed(
+            &dir,
+            "vps",
+            Relation::Foreign,
+            "app"
+        ));
+        igris::application::peer_secrets::allow(&dir, "vps", &["app".to_owned()]).expect("allow");
+        assert!(tasks::secrets_allowed(
+            &dir,
+            "vps",
+            Relation::Foreign,
+            "app"
+        ));
+        assert!(!tasks::secrets_allowed(
+            &dir,
+            "vps",
+            Relation::Foreign,
+            "web"
+        ));
+        let _ = fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn a_peer_with_tasks_launches_and_reads_but_needs_control_to_cancel() {

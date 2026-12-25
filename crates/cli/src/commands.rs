@@ -160,6 +160,12 @@ pub(crate) const COMMANDS: &[Command] = &[
         summary: "Take back what a peer may do.",
     },
     Command {
+        form: "node grant PEER --secrets --project IDS | node revoke PEER --secrets",
+        topic: Topic::Tasks,
+        common: false,
+        summary: "Let tasks another person's node asks for receive this node's secrets.",
+    },
+    Command {
         form: "node grant|revoke PEER --organization ORG [--capability NAMES] --on NODE",
         topic: Topic::Tasks,
         common: false,

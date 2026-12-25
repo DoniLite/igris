@@ -698,7 +698,10 @@ fn read_value(from_stdin: bool, id: &str) -> Result<String, String> {
 
 /// Refuses a `--state` that does not reach the running daemon: a secret set
 /// in another state folder would never be given to its tasks.
-fn check_state(state: &std::path::Path, registry_path: &std::path::Path) -> Result<(), String> {
+pub(super) fn check_state(
+    state: &std::path::Path,
+    registry_path: &std::path::Path,
+) -> Result<(), String> {
     let paths = ::daemon::runtime::Paths::for_registry(registry_path)?;
     let ::daemon::lifecycle::Status::Running(info) = ::daemon::lifecycle::status(&paths)? else {
         return Ok(());
