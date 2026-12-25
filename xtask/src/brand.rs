@@ -56,6 +56,10 @@ pub fn files() -> Vec<(&'static str, String)> {
             svg(&WORDMARK, &LIGHT, 10, None, "igris"),
         ),
         (
+            "crates/cli/src/banner.txt",
+            format!("{}\n", WORDMARK.join("\n")),
+        ),
+        (
             "assets/brand/igris-icon.svg",
             svg(&ICON, &DARK, 1, Some(BACKGROUND), "igris"),
         ),
@@ -133,6 +137,12 @@ mod tests {
                 .all(|tag| ["svg", "rect", "title", "/title", "/svg"].contains(tag)),
             "{tags:?}"
         );
+    }
+
+    #[test]
+    fn the_terminal_banner_is_the_wordmark_grid() {
+        let banner = file("crates/cli/src/banner.txt");
+        assert_eq!(banner, format!("{}\n", WORDMARK.join("\n")));
     }
 
     #[test]
