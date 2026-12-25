@@ -41,3 +41,57 @@ jobs:
         run: cargo xtask docs --check
       - name: Check the Igris project files
         run: cargo run --locked -q -p igris-cli -- project check .
+
+  upgrade:
+    name: Upgrade test on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-musl
+            suffix: ""
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            suffix: .exe
+    steps:
+      - name: Check out source
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Install stable Rust
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: stable
+          targets: ${{ matrix.target }}
+      - name: Install musl tools
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y musl-tools
+      - name: Build current binary
+        run: cargo build --release --locked -p igris-cli --target ${{ matrix.target }}
+      - name: Download v0.1.0 release binary
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET: ${{ matrix.target }}
+        run: |
+          release_dir="$RUNNER_TEMP/igris-release"
+          if command -v cygpath >/dev/null 2>&1; then
+            release_dir="$(cygpath -u "$RUNNER_TEMP")/igris-release"
+          fi
+          mkdir -p "$release_dir"
+          gh release download v0.1.0 --repo DoniLite/igris --pattern "igris-$TARGET*" --dir "$release_dir"
+      - name: Run isolated upgrade scenario
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+          SUFFIX: ${{ matrix.suffix }}
+        run: |
+          old_binary="$RUNNER_TEMP/igris-release/igris-$TARGET$SUFFIX"
+          new_binary="target/$TARGET/release/igris$SUFFIX"
+          if command -v cygpath >/dev/null 2>&1; then
+            old_binary=$(cygpath -u "$old_binary")
+            new_binary=$(cygpath -u "$new_binary")
+          fi
+          bash scripts/upgrade-test.sh "$old_binary" "$new_binary" 0.1.0
