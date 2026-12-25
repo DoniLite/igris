@@ -11,6 +11,7 @@ The whole documentation in one file: llms-full.txt.
 - [Concepts](https://github.com/DoniLite/igris/blob/main/docs/concepts.md): The words Igris uses (workspace, project, kit, node, grant, task, and more), each explained once.
 - [Context and memory](https://github.com/DoniLite/igris/blob/main/docs/guides/context-and-memory.md): How every harness gets the same project context, keeps a living session record, and searches past work.
 - [Workspace](https://github.com/DoniLite/igris/blob/main/docs/guides/workspace.md): Your rules, contexts, projects, documents, and kits, in a Git repository of plain files that follows you to every machine.
+- [Skills](https://github.com/DoniLite/igris/blob/main/docs/guides/skills.md): Keep the skills your agents use once, in your workspace, each with the scope it belongs to.
 - [Kits](https://github.com/DoniLite/igris/blob/main/docs/guides/kits.md): Scripts and CLIs packaged with their runtime, which follow you to every machine and run for whoever needs them.
 - [Secrets](https://github.com/DoniLite/igris/blob/main/docs/guides/secrets.md): Give Igris the tokens your work needs; they stay on the machine and reach only the processes Igris launches for the right project.
 - [Tasks and fleet](https://github.com/DoniLite/igris/blob/main/docs/guides/tasks-and-fleet.md): Start another harness on a task in its own worktree, here or on another machine, and follow many tasks at once.

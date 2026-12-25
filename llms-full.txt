@@ -373,6 +373,72 @@ The workspace is a Git repository; Igris uses the remote's own authentication an
 
 ---
 
+Source: docs/guides/skills.md
+
+# Skills
+
+A skill teaches an agent one way of working: when to use it, what to do, and the scripts or references it needs. Claude Code, Codex, OpenCode, Hermes, and Antigravity all read skills in the same open format, a folder holding a `SKILL.md`. Igris keeps your skills in your workspace, once, so every machine you use has them, and gives each one a scope, like your rules.
+
+Installing workspace skills into each harness, per scope, comes in the next release. For now Igris keeps, checks, and syncs them.
+
+## Before you start
+
+- A workspace (see [the workspace guide](workspace.md)).
+- A skill folder: a `SKILL.md` whose front matter has `name` (lowercase letters, digits, and `-`, at most 64 characters, the same as the folder's name) and `description` (at most 1024 characters), plus any files the skill uses.
+
+```markdown
+---
+name: pdf-forms
+description: Fill PDF forms from a table of values. Use when the user asks to fill or batch-fill a PDF form.
+---
+# Filling PDF forms
+...
+```
+
+## Add a skill
+
+```powershell
+igris skill add C:/skills/pdf-forms                        # offered everywhere (scope all)
+igris skill add C:/skills/acme-release --scope context:acme # only in Acme's projects
+```
+
+Igris copies the folder to `skills/<name>/` in your workspace and commits it. You can move it anywhere in the workspace afterwards: Igris finds a skill by its `SKILL.md`, wherever it is. It never changes `SKILL.md`; the scope goes in a `skill.toml` beside it:
+
+```toml
+type = "skill"
+schema = 1
+scope = "context:acme"
+```
+
+Nothing is copied when a file in the folder cannot enter a workspace: a link, a secret-like name or content (`.env`, a key), a file over 1 MB, a transcript or log. Igris names each one and why; remove them or keep them elsewhere, then add the skill again.
+
+## Scope, list, remove
+
+```powershell
+igris skill scope acme-release organization:acme   # all, context:ID, organization:ID, or project:ID
+igris skill list                                    # name, scope, folder, description
+igris skill list --json
+igris skill remove acme-release
+```
+
+A scope works as it does for rules: `all` is everywhere, a context or organization covers its projects, a project only itself.
+
+## Bring the skills you already have
+
+Import a folder of skills the way you import anything else:
+
+```powershell
+igris space import C:/Users/me/my-skills --label skills
+```
+
+Each folder holding a valid `SKILL.md` becomes one item of the plan: copied whole, `SKILL.md` unchanged, with a scope guessed from a parent folder named like one of your contexts, organizations, or projects. Change any scope in the plan before you apply it. A skill folder holding a file that cannot enter a workspace is skipped, with the reasons. Importing again shows only skills that changed; a changed skill is replaced whole.
+
+## On every machine
+
+A skill travels with your workspace. A machine that joined with `igris space start --join` receives each skill's whole folder, scripts and references included, at its next sync. `igris space check` reports a skill whose name does not match its folder, a repeated name, a scope that names nothing, or a link inside the folder.
+
+---
+
 Source: docs/guides/kits.md
 
 # Kits
@@ -1183,6 +1249,21 @@ Decide about an organization node a checkout names, when no terminal asked at fi
 ```sh
 igris project node accept|refuse [DIR]
 ```
+
+## Skills
+
+Skills in the open Agent Skills format (a folder with a `SKILL.md`), kept in the workspace with a scope. See [the skills guide](../guides/skills.md).
+
+### igris skill add / igris skill scope / igris skill list / igris skill remove
+
+```sh
+igris skill add PATH [--scope SCOPE]   # copy a skill folder to skills/<name>/ and commit it
+igris skill scope NAME SCOPE           # all, context:ID, organization:ID, or project:ID
+igris skill list [--json]
+igris skill remove NAME
+```
+
+`skill add` copies nothing when a file in the folder cannot enter a workspace (a link, a secret-like name or content, over 1 MB, a transcript or log) and names each one.
 
 ## Kits
 
@@ -2264,9 +2345,20 @@ Files without a type are ignored: READMEs, notes, and assets can sit next to typ
 | `kit` | TOML | `id` (or `name`) | see spec 0009 |
 | `idea` | Markdown | `id`, `status` (`review`, `ripe`, `promoted`, `dropped`) | `scope` (default `all`), `captured`, `from`, `promoted_to`, `reason` |
 | `secret` | TOML | `id`, `env` (a variable name) | `scope` (default `all`), `description`; never a value |
+| `skill` | a folder: `SKILL.md` and its files | `SKILL.md` with `name` and `description` | `skill.toml` beside it: `scope` (default `all`), `imported_from` |
 
 - Ids are plain names: letters, digits, `-`, `_`, `.`, at most 64 characters, not starting with a dot. An id is defined once per type.
 - A scope is `all`, `context:<id>`, `organization:<id>`, or `project:<id>`, and must name a file that exists.
+
+## Skills
+
+A skill is a folder holding a `SKILL.md` in the open Agent Skills format, plus the scripts, references, and assets it uses. It needs no `type` line: Igris recognizes a `SKILL.md` wherever it sits.
+
+- `SKILL.md` front matter (YAML): `name`, lowercase letters, digits, and `-`, at most 64 characters, equal to the folder's name; `description`, at most 1024 characters. Other keys are left to the harnesses. Igris never changes this file.
+- `skill.toml` beside it, optional: `type = "skill"`, `schema = 1`, `scope` (default `all`), and `imported_from` for an imported skill. A `skill.toml` without a `SKILL.md` beside it is reported.
+- The catalog lists a skill with type `skill`, its name as id, its scope, and its `SKILL.md` path. Names are unique across the workspace.
+- A symbolic link anywhere in the folder makes the skill invalid; Igris never follows or copies it.
+- A machine with a partial clone holds each skill's whole folder, not only `SKILL.md`.
 
 ## Rules and documents in the context package
 
