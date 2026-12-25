@@ -297,6 +297,8 @@ impl std::io::Write for Deadline {
     }
 }
 
+/// One exchange that says this build's version and refuses an answer from
+/// a node too far away, or explains a missing endpoint of an older one.
 fn exchange(
     identity: &Identity,
     peer: &Peer,
@@ -304,8 +306,98 @@ fn exchange(
     path: &str,
     body: Option<&str>,
     session: Option<&str>,
-    (connect, io, total): (Duration, Duration, Duration),
+    limits: (Duration, Duration, Duration),
 ) -> Result<(u16, String), String> {
+    let own = env!("CARGO_PKG_VERSION");
+    let (status, body, said) = exchange_with(
+        identity,
+        peer,
+        method,
+        path,
+        body,
+        session,
+        limits,
+        Some(own),
+    )?;
+    checked(&peer.id, own, path, status, body, said.as_deref())
+}
+
+/// The answer, unless the peer that gave it is too far from `own`.
+fn checked(
+    peer: &str,
+    own: &str,
+    path: &str,
+    status: u16,
+    body: String,
+    said: Option<&str>,
+) -> Result<(u16, String), String> {
+    use igris::domain::peer_version::{parse, refusal};
+    if path == "/peer/v1/health" {
+        return Ok((status, body));
+    }
+    if let Some(message) = refusal(peer, own, said) {
+        return Err(message);
+    }
+    let missing = status == 404
+        && serde_json::from_str::<serde_json::Value>(&body)
+            .is_ok_and(|value| value["error"] == "no such endpoint");
+    let triple = |version: igris::domain::peer_version::Version| {
+        (version.major, version.minor, version.patch)
+    };
+    let older = match (said.and_then(parse), parse(own)) {
+        (Some(theirs), Some(ours)) => triple(theirs) < triple(ours),
+        (None, _) => true,
+        (Some(_), None) => false,
+    };
+    if missing && older {
+        let runs = said
+            .filter(|text| parse(text).is_some())
+            .unwrap_or("0.1.2 or earlier");
+        return Err(format!(
+            "peer {peer} ({runs}) does not offer this yet; update it to {own} or later (`igris update` on {peer})"
+        ));
+    }
+    Ok((status, body))
+}
+
+/// One exchange saying `version`, when given; returns the version the
+/// answer said. Tests use it to play a node of another version.
+#[cfg(test)]
+pub(crate) fn exchange_raw(
+    identity: &Identity,
+    peer: &Peer,
+    method: &str,
+    path: &str,
+    body: Option<&str>,
+    version: Option<&str>,
+) -> Result<(u16, String, Option<String>), String> {
+    exchange_with(
+        identity,
+        peer,
+        method,
+        path,
+        body,
+        None,
+        (
+            Duration::from_secs(5),
+            Duration::from_secs(30),
+            Duration::from_secs(120),
+        ),
+        version,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn exchange_with(
+    identity: &Identity,
+    peer: &Peer,
+    method: &str,
+    path: &str,
+    body: Option<&str>,
+    session: Option<&str>,
+    (connect, io, total): (Duration, Duration, Duration),
+    version: Option<&str>,
+) -> Result<(u16, String, Option<String>), String> {
     let config = client_config(identity, &peer.fingerprint)?;
     let name = ServerName::try_from("peer.igris")
         .map_err(|error| error.to_string())?
@@ -341,13 +433,14 @@ fn exchange(
     })?;
     let tcp = Deadline::new(tcp, io, total).map_err(|error| error.to_string())?;
     let mut stream = rustls::StreamOwned::new(connection, tcp);
-    crate::client::exchange_as(
+    crate::client::exchange_versioned(
         &mut stream,
         &peer.address,
         method,
         path,
         None,
         session,
+        version,
         body,
     )
     .map_err(|error| format!("peer {}: {error}", peer.id))

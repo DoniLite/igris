@@ -217,11 +217,20 @@ async fn fleet(
                 })
                 .collect();
             let (tasks, omitted) = bounded(tasks);
+            let compatible = view.version.as_deref().map(|version| {
+                igris::domain::peer_version::refusal(
+                    &view.id,
+                    env!("CARGO_PKG_VERSION"),
+                    Some(version),
+                )
+                .is_none()
+            });
             nodes.push(json!({
                 "id": view.id,
                 "here": false,
                 "reachable": view.reachable,
                 "version": view.version,
+                "compatible": compatible,
                 "error": view.error,
                 "tasks": tasks,
                 "omitted": omitted,
@@ -497,6 +506,11 @@ mod tests {
         assert_eq!(node("m")["here"], true);
         assert_eq!(node("m")["tasks"].as_array().map(Vec::len), Some(0));
         assert_eq!(node("cloud")["reachable"], true);
+        assert_eq!(node("cloud")["compatible"], true);
+        assert!(
+            node("gone")["compatible"].is_null(),
+            "unknown when unreachable"
+        );
         assert_eq!(node("cloud")["tasks"][0]["id"], task["id"]);
         assert_eq!(node("cloud")["tasks"][0]["node"], "cloud");
         assert_eq!(node("gone")["reachable"], false);

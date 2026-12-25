@@ -178,6 +178,13 @@ fn calm(value: &Value) -> Value {
 
 fn render_raw(fleet: &Value) -> String {
     let mut out = String::new();
+    let own = fleet["nodes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|node| node["here"] == true)
+        .and_then(|node| node["version"].as_str())
+        .and_then(igris::domain::peer_version::parse);
     if let Some(group) = fleet["group"].as_str() {
         out.push_str(&format!("group {group}\n"));
     }
@@ -191,12 +198,25 @@ fn render_raw(fleet: &Value) -> String {
             continue;
         }
         let here = if node["here"] == true { "here, " } else { "" };
-        out.push_str(&format!(
-            "{id} ({here}{})\n",
-            node["version"].as_str().unwrap_or("?")
-        ));
+        let version = node["version"].as_str().unwrap_or("?");
+        let theirs = igris::domain::peer_version::parse(version);
+        let mark = match (own, theirs) {
+            (Some(own), Some(theirs)) if node["here"] != true => {
+                match (theirs.major, theirs.minor).cmp(&(own.major, own.minor)) {
+                    std::cmp::Ordering::Less => " · older",
+                    std::cmp::Ordering::Greater => " · newer",
+                    std::cmp::Ordering::Equal => "",
+                }
+            }
+            _ => "",
+        };
+        out.push_str(&format!("{id} ({here}{version}{mark})\n"));
         if let Some(problem) = node["error"].as_str() {
-            out.push_str(&format!("  tasks unavailable: {problem}\n"));
+            if node["compatible"] == false {
+                out.push_str(&format!("  update needed: {problem}\n"));
+            } else {
+                out.push_str(&format!("  tasks unavailable: {problem}\n"));
+            }
         }
         let tasks = node["tasks"].as_array().cloned().unwrap_or_default();
         if tasks.is_empty() {
@@ -260,6 +280,32 @@ mod tests {
         assert!(lines.contains(&"m/t-1: done".to_owned()), "{lines:?}");
         assert!(changes(&snapshot(&second), &snapshot(&second), &second, &second).is_empty());
         assert!(render(&second).contains("cloud: unreachable (refused)"));
+    }
+
+    #[test]
+    fn a_peer_of_another_version_is_marked_and_one_too_far_says_what_to_update() {
+        let mut fleet = view("running", "x", true);
+        fleet["nodes"][1]["version"] = json!("0.0.3");
+        fleet["nodes"][1]["compatible"] = json!(true);
+        let text = render(&fleet);
+        assert!(text.contains("cloud (0.0.3 · older)"), "{text}");
+        fleet["nodes"][1]["version"] = json!("0.1.4");
+        assert!(
+            render(&fleet).contains("cloud (0.1.4)\n"),
+            "same minor: no mark"
+        );
+        fleet["nodes"][1]["version"] = json!("0.3.0");
+        fleet["nodes"][1]["compatible"] = json!(false);
+        fleet["nodes"][1]["error"] = json!(
+            "peer cloud runs 0.3.0 and this node runs 0.1.0: update this node to 0.2.0 or later (`igris update`)"
+        );
+        let text = render(&fleet);
+        assert!(text.contains("cloud (0.3.0 · newer)"), "{text}");
+        assert!(
+            text.contains("  update needed: peer cloud runs 0.3.0")
+                && !text.contains("tasks unavailable"),
+            "{text}"
+        );
     }
 
     #[test]

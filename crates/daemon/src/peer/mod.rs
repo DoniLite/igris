@@ -58,6 +58,8 @@ pub(crate) struct PeerState {
     /// Context policies, whose denied paths workspace answers leave out.
     pub policies_dir: PathBuf,
     pub node: String,
+    /// The version this node says to peers; tests play other versions.
+    pub version: String,
     pub audit: PathBuf,
     /// This node's tasks, when it runs them.
     pub tasks: Option<Arc<crate::tasks::Tasks>>,
@@ -88,6 +90,7 @@ impl PeerState {
             policies_dir,
             state_dir,
             node,
+            version: env!("CARGO_PKG_VERSION").to_owned(),
             audit,
             tasks,
             keystore: Arc::new(igris::adapters::keystore::Os::for_registry(&registry_path)),
@@ -135,7 +138,49 @@ pub(crate) fn router(state: PeerState) -> Router {
 
 /// Resolves the caller to its peer entry, which later handlers check
 /// grants against, and records the request in the audit log.
-async fn admit(State(state): State<PeerState>, mut request: Request, next: Next) -> Response {
+async fn admit(State(state): State<PeerState>, request: Request, next: Next) -> Response {
+    let mut response = admit_versioned(state.clone(), request, next).await;
+    if let Ok(value) = axum::http::HeaderValue::from_str(&state.version) {
+        response
+            .headers_mut()
+            .insert(igris::domain::peer_version::HEADER, value);
+    }
+    response
+}
+
+/// A 409 for a node too far from this one in version, naming who updates
+/// to what (spec 0020); the health check answers whatever the gap.
+fn version_refusal(state: &PeerState, peer: &str, request: &Request) -> Option<Response> {
+    use igris::domain::peer_version::{HEADER, gap, parse, refusal};
+    if request.uri().path() == "/peer/v1/health" {
+        return None;
+    }
+    let said = request
+        .headers()
+        .get(HEADER)
+        .and_then(|value| value.to_str().ok());
+    let message = refusal(peer, &state.version, said)?;
+    let gap = gap(parse(&state.version)?, said.and_then(parse))?;
+    let to = format!("{}.{}.{}", gap.to.major, gap.to.minor, gap.to.patch);
+    let node = if gap.update_peer {
+        peer
+    } else {
+        state.node.as_str()
+    };
+    Some(
+        (
+            StatusCode::CONFLICT,
+            Json(json!({
+                "error": message,
+                "version": state.version,
+                "update": { "node": node, "to": to },
+            })),
+        )
+            .into_response(),
+    )
+}
+
+async fn admit_versioned(state: PeerState, mut request: Request, next: Next) -> Response {
     let caller = request.extensions().get::<Caller>().cloned();
     let peer = caller.and_then(|Caller(fingerprint)| {
         registry::load_if_exists(&state.registry_path)
@@ -153,6 +198,10 @@ async fn admit(State(state): State<PeerState>, mut request: Request, next: Next)
         if !joining {
             audit(&state.audit, "unknown", &target, 403);
             return error(StatusCode::FORBIDDEN, "not a paired peer");
+        }
+        if let Some(refused) = version_refusal(&state, "the joining node", &request) {
+            audit(&state.audit, "unknown", &target, 409);
+            return refused;
         }
         if !state.admit_rate("(joining)") {
             audit(&state.audit, "unknown", &target, 429);
@@ -179,6 +228,10 @@ async fn admit(State(state): State<PeerState>, mut request: Request, next: Next)
     };
     let peer = peer.for_session(session.as_deref());
     let id = peer.id.clone();
+    if let Some(refused) = version_refusal(&state, &id, &request) {
+        audit(&state.audit, &id, &target, 409);
+        return refused;
+    }
     if !state.admit_rate(&id) {
         audit(&state.audit, &id, &target, 429);
         return error(
@@ -324,7 +377,7 @@ async fn health(
     Json(json!({
         "status": "ok",
         "node": state.node,
-        "version": env!("CARGO_PKG_VERSION"),
+        "version": state.version,
         "api": PEER_API,
         "peer": peer.id,
         "grants": grants,
@@ -1031,5 +1084,151 @@ mod tests {
             state.admit_rate("cloud-1"),
             "one peer's budget limited another"
         );
+    }
+
+    /// Serves `server` as a node running `version`.
+    fn serve_version(server: &Node, version: &str) -> Serving {
+        let registry_path = server.dir.join("registry.toml");
+        let mut state = PeerState::new(
+            registry_path.clone(),
+            "server".to_owned(),
+            server.dir.join("node/audit.log"),
+            None,
+            Vec::new(),
+        );
+        state.version = version.to_owned();
+        serve_state(&server.identity, &registry_path, state)
+    }
+
+    /// A version one minor below this build's, which works with it.
+    fn one_minor_older() -> String {
+        let own = igris::domain::peer_version::parse(env!("CARGO_PKG_VERSION")).expect("own");
+        format!("{}.{}.0", own.major, own.minor.saturating_sub(1))
+    }
+
+    #[test]
+    fn every_answer_carries_this_node_s_version() {
+        let server = Node::new("stamp");
+        let client = Node::new("stamp-client");
+        server.write_registry(&[client.as_peer("laptop", "127.0.0.1:1", Vec::new())]);
+        let (address, shutdown, handle) = serve_version(&server, "9.3.1");
+        let target = server.as_peer("server", &address, Vec::new());
+        for path in ["/peer/v1/health", "/peer/v1/nothing"] {
+            let (_, _, said) =
+                tls::exchange_raw(&client.identity, &target, "GET", path, None, Some("9.3.0"))
+                    .expect("exchange");
+            assert_eq!(said.as_deref(), Some("9.3.1"), "{path}");
+        }
+        shutdown.notify_one();
+        handle.join().expect("join");
+    }
+
+    #[test]
+    fn a_node_too_far_away_is_refused_before_any_handler() {
+        let server = Node::new("far");
+        let client = Node::new("far-client");
+        server.write_registry(&[client.as_peer("laptop", "127.0.0.1:1", Vec::new())]);
+        let (address, shutdown, handle) = serve_version(&server, "0.3.0");
+        let target = server.as_peer("server", &address, Vec::new());
+        for said in [Some("0.1.4"), None] {
+            let (status, body, _) = tls::exchange_raw(
+                &client.identity,
+                &target,
+                "GET",
+                "/peer/v1/tasks",
+                None,
+                said,
+            )
+            .expect("exchange");
+            assert_eq!(status, 409, "{said:?}: {body}");
+            let value: Value = serde_json::from_str(&body).expect("json");
+            assert_eq!(value["version"], "0.3.0");
+            assert_eq!(value["update"]["node"], "laptop");
+            assert_eq!(value["update"]["to"], "0.2.0");
+            assert!(
+                value["error"]
+                    .as_str()
+                    .is_some_and(|error| error.contains("update laptop to 0.2.0")),
+                "{body}"
+            );
+        }
+        // Close enough, and the health check whatever the gap, still answer.
+        let (status, _, _) = tls::exchange_raw(
+            &client.identity,
+            &target,
+            "GET",
+            "/peer/v1/tasks",
+            None,
+            Some("0.2.9"),
+        )
+        .expect("exchange");
+        assert_ne!(status, 409);
+        let (status, _, _) = tls::exchange_raw(
+            &client.identity,
+            &target,
+            "GET",
+            "/peer/v1/health",
+            None,
+            Some("0.1.0"),
+        )
+        .expect("exchange");
+        assert_eq!(status, 200);
+        let audit = fs::read_to_string(server.dir.join("node/audit.log")).expect("audit");
+        assert!(audit.contains("409"), "{audit}");
+        shutdown.notify_one();
+        handle.join().expect("join");
+    }
+
+    #[test]
+    fn a_client_says_which_node_to_update_when_the_answer_is_too_far() {
+        let server = Node::new("ahead");
+        let client = Node::new("ahead-client");
+        server.write_registry(&[client.as_peer("laptop", "127.0.0.1:1", Vec::new())]);
+        let (address, shutdown, handle) = serve_version(&server, "9.0.0");
+        let target = server.as_peer("server", &address, Vec::new());
+        let error =
+            request(&client.identity, &target, "GET", "/peer/v1/tasks", None).expect_err("too far");
+        assert!(
+            error.contains("peer server runs 9.0.0")
+                && error.contains("update this node to 9.0.0 or later"),
+            "{error}"
+        );
+        // The health check still answers, so fleet can show the version.
+        let (status, _) =
+            request(&client.identity, &target, "GET", "/peer/v1/health", None).expect("health");
+        assert_eq!(status, 200);
+        shutdown.notify_one();
+        handle.join().expect("join");
+    }
+
+    #[test]
+    fn an_older_peer_without_an_endpoint_is_named_for_update() {
+        let server = Node::new("behind");
+        let client = Node::new("behind-client");
+        server.write_registry(&[client.as_peer("laptop", "127.0.0.1:1", Vec::new())]);
+        let older = one_minor_older();
+        let (address, shutdown, handle) = serve_version(&server, &older);
+        let target = server.as_peer("server", &address, Vec::new());
+        let error = request(&client.identity, &target, "GET", "/peer/v1/nothing", None)
+            .expect_err("missing endpoint");
+        assert_eq!(
+            error,
+            format!(
+                "peer server ({older}) does not offer this yet; update it to {} or later (`igris update` on server)",
+                env!("CARGO_PKG_VERSION")
+            )
+        );
+        // A hidden project stays a plain 404: it is not a missing feature.
+        let (status, _) = request(
+            &client.identity,
+            &target,
+            "GET",
+            "/peer/v1/projects/app/files",
+            None,
+        )
+        .expect("answer");
+        assert_eq!(status, 404);
+        shutdown.notify_one();
+        handle.join().expect("join");
     }
 }

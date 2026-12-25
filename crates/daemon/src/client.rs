@@ -68,6 +68,23 @@ pub(crate) fn exchange_as(
     session: Option<&str>,
     body: Option<&str>,
 ) -> Result<(u16, String), String> {
+    exchange_versioned(stream, host, method, path, token, session, None, body)
+        .map(|(status, body, _)| (status, body))
+}
+
+/// [`exchange_as`] that says `version` in the version header, when given,
+/// and returns the version the answer said, if any (spec 0020).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn exchange_versioned(
+    stream: &mut (impl Read + Write),
+    host: &str,
+    method: &str,
+    path: &str,
+    token: Option<&str>,
+    session: Option<&str>,
+    version: Option<&str>,
+    body: Option<&str>,
+) -> Result<(u16, String, Option<String>), String> {
     if let Some(session) = session
         && !igris::domain::task::is_task_id(session)
     {
@@ -83,6 +100,10 @@ pub(crate) fn exchange_as(
     }
     if let Some(session) = session {
         text.push_str(&format!("{SESSION_HEADER}: {session}\r\n"));
+    }
+    if let Some(version) = version {
+        let header = igris::domain::peer_version::HEADER;
+        text.push_str(&format!("{header}: {version}\r\n"));
     }
     text.push_str("\r\n");
     text.push_str(body);
@@ -109,6 +130,12 @@ pub(crate) fn exchange_as(
         .nth(1)
         .and_then(|code| code.parse().ok())
         .ok_or("malformed status")?;
+    let said = head.lines().skip(1).find_map(|line| {
+        let (name, value) = line.split_once(':')?;
+        name.trim()
+            .eq_ignore_ascii_case(igris::domain::peer_version::HEADER)
+            .then(|| value.trim().to_owned())
+    });
     let chunked = head.lines().any(|line| {
         line.to_ascii_lowercase()
             .starts_with("transfer-encoding: chunked")
@@ -118,7 +145,7 @@ pub(crate) fn exchange_as(
     } else {
         payload.to_owned()
     };
-    Ok((status, payload))
+    Ok((status, payload, said))
 }
 
 fn dechunk(mut payload: &str) -> String {

@@ -25,7 +25,7 @@ These are promises. A change to one follows the rules in [Versions](#versions):
 - **Files you own**: the registry (`registry.toml`), the workspace's typed files (`schema = 1`), skill folders and their `skill.toml`, MCP server files (`mcp/<id>.toml`), `kit.toml`, a repository's `.igris/` files, secret declarations, and `igris.install.toml`.
 - **What harnesses see**: MCP tool names, parameters, and result shapes; the entries `igris setup` writes and removes, including installed skills and the project MCP files it writes in checkouts; hook commands and their answers.
 - **What scripts see**: the documented CLI commands, flags, and exit status; the loopback HTTP API under `/v1` (it only grows, see [the API](reference/api.md)); the `IGRIS_*` variables given to kits and tasks.
-- **Between machines**: the peer API and pairing. Nodes one minor version apart keep working together; further apart, they say which version to update to instead of failing with an obscure error.
+- **Between machines**: the peer API and pairing. Nodes one minor version apart keep working together; further apart, they refuse each other's requests and say which node to update and to which version, instead of failing with an obscure error. Each peer request and answer carries an `Igris-Version` header; nodes up to 0.1.2 send none and count as 0.1.
 
 Free to change at any time:
 
