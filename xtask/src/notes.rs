@@ -58,6 +58,7 @@ pub fn page(page: &Page) -> String {
     let raw = format!("https://raw.githubusercontent.com/{repo}/{tag}/assets/brand");
     let blob = format!("https://github.com/{repo}/blob/{tag}");
     let download = format!("https://github.com/{repo}/releases/latest/download");
+    let site = crate::site::SITE_URL;
     let mut out = format!(
         "<p>\n  <picture>\n    <source media=\"(prefers-color-scheme: dark)\" srcset=\"{raw}/igris-wordmark.svg\">\n    <img alt=\"igris\" src=\"{raw}/igris-wordmark-light.svg\" width=\"200\" height=\"100\">\n  </picture>\n</p>\n\n{body}\n"
     );
@@ -67,7 +68,7 @@ pub fn page(page: &Page) -> String {
         ));
     }
     out.push_str(&format!(
-        "\n## Install\n\nWindows, in PowerShell:\n\n```powershell\nirm {download}/install.ps1 | iex\n```\n\nLinux or macOS, in a shell:\n\n```sh\ncurl -fsSL {download}/install.sh | sh\n```\n\nThen follow [getting started]({blob}/docs/getting-started.md).\n\n## Update\n\n```sh\nigris update\n```\n\n## Verify\n\nCheck downloaded assets against the checksums, then their build provenance:\n\n```sh\nsha256sum -c SHA256SUMS --ignore-missing\ngh attestation verify <file> --repo {repo}\n```\n"
+        "\n## Install\n\nWindows, in PowerShell:\n\n```powershell\nirm {download}/install.ps1 | iex\n```\n\nLinux or macOS, in a shell:\n\n```sh\ncurl -fsSL {download}/install.sh | sh\n```\n\nThen follow [getting started]({site}/docs/getting-started/).\n\n## Update\n\n```sh\nigris update\n```\n\n## Verify\n\nCheck downloaded assets against the checksums, then their build provenance:\n\n```sh\nsha256sum -c SHA256SUMS --ignore-missing\ngh attestation verify <file> --repo {repo}\n```\n"
     ));
     if !page.contributors.is_empty() {
         let names = &page.contributors;
@@ -78,7 +79,9 @@ pub fn page(page: &Page) -> String {
         };
         out.push_str(&format!("\n## Contributors\n\nThanks to {list}.\n"));
     }
-    out.push_str(&format!("\n## Links\n\n- [Documentation]({blob}/docs/index.md)\n- [Full changelog]({blob}/CHANGELOG.md)\n"));
+    out.push_str(&format!(
+        "\n## Links\n\n- [Documentation]({site}/docs/)\n- [Full changelog]({blob}/CHANGELOG.md)\n"
+    ));
     if let Some(previous) = &page.previous {
         out.push_str(&format!(
             "- [Changes since {previous}](https://github.com/{repo}/compare/{previous}...{tag})\n"
@@ -163,8 +166,9 @@ mod tests {
         assert!(page.contains("## Contributors\n\nThanks to @DoniLite and @octo."));
         assert!(page.contains("https://github.com/DoniLite/igris/compare/v0.1.2...v0.2.0"));
         assert!(
-            page.contains("https://github.com/DoniLite/igris/blob/v0.2.0/docs/getting-started.md")
+            page.contains("[getting started](https://igris.donilite.me/docs/getting-started/)")
         );
+        assert!(page.contains("- [Documentation](https://igris.donilite.me/docs/)"));
         assert!(!page.contains("Upgrading"));
     }
 
