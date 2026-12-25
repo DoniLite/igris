@@ -5,6 +5,7 @@
 //! can be laid out freely.
 
 use crate::domain::peer::is_plain_name;
+use crate::domain::skill;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -35,6 +36,7 @@ pub enum FileType {
     Kit,
     Idea,
     Secret,
+    Skill,
 }
 
 /// The statuses of an idea (decision 0001 §12): captured and waiting for
@@ -61,6 +63,7 @@ impl FileType {
             "kit" => FileType::Kit,
             "idea" => FileType::Idea,
             "secret" => FileType::Secret,
+            "skill" => FileType::Skill,
             _ => return None,
         })
     }
@@ -81,6 +84,7 @@ impl FileType {
             FileType::Kit => "kit",
             FileType::Idea => "idea",
             FileType::Secret => "secret",
+            FileType::Skill => "skill",
         }
     }
 
@@ -97,6 +101,7 @@ impl FileType {
                 | FileType::Kit
                 | FileType::Idea
                 | FileType::Secret
+                | FileType::Skill
         )
     }
 
@@ -109,6 +114,7 @@ impl FileType {
                 | FileType::Document
                 | FileType::Idea
                 | FileType::Secret
+                | FileType::Skill
         )
     }
 }
@@ -216,6 +222,12 @@ pub const SCHEMAS: &[Schema] = &[
         "TOML",
         "id, env (a variable name)",
         "scope (default all), description; never a value",
+    ),
+    schema(
+        FileType::Skill,
+        "a folder: SKILL.md (Agent Skills: name, description) and its files; optional skill.toml beside it",
+        "SKILL.md with name (equal to the folder name) and description",
+        "skill.toml: scope (default all), imported_from",
     ),
 ];
 
@@ -405,6 +417,16 @@ pub fn read(path: &str, text: &str) -> Read {
     let Some(file_type) = FileType::parse(&type_name) else {
         return invalid(None, format!("unknown type `{type_name}`"));
     };
+    if file_type == FileType::Skill {
+        return invalid(
+            None,
+            format!(
+                "a skill is a folder holding a {}; its settings go in a {} beside it",
+                skill::SKILL_FILE,
+                skill::SKILL_SETTINGS
+            ),
+        );
+    }
     let schema = match fields.get("schema") {
         Some(toml::Value::Integer(schema)) => *schema,
         Some(toml::Value::String(schema)) => schema.parse().unwrap_or(-1),
@@ -452,6 +474,101 @@ pub fn read(path: &str, text: &str) -> Read {
         scope,
         path: path.to_owned(),
     })
+}
+
+/// Reads a skill: `path` is its `SKILL.md`, relative to the workspace root,
+/// `text` its content, and `settings` the `skill.toml` beside it, if any.
+/// The skill's id is its name; its path is the `SKILL.md`'s.
+pub fn read_skill(path: &str, text: &str, settings: Option<&str>) -> Read {
+    let invalid = |line: Option<usize>, message: String| {
+        Read::Invalid(Problem {
+            path: path.to_owned(),
+            line,
+            message,
+        })
+    };
+    let header = match skill::header(text) {
+        Ok(header) => header,
+        Err((line, message)) => return invalid(line, message),
+    };
+    if !skill::valid_name(&header.name) {
+        return invalid(
+            None,
+            format!(
+                "skill name `{}` must be lowercase letters, digits, and -, at most {} characters",
+                header.name,
+                skill::MAX_NAME
+            ),
+        );
+    }
+    let folder = path.rsplit('/').nth(1).unwrap_or_default();
+    if header.name != folder {
+        return invalid(
+            None,
+            format!(
+                "skill name `{}` must equal its folder name `{folder}`",
+                header.name
+            ),
+        );
+    }
+    let mut scope = Scope::All;
+    if let Some(settings) = settings {
+        let table = match toml::from_str::<toml::Table>(settings) {
+            Ok(table) => table,
+            Err(error) => {
+                return invalid(
+                    None,
+                    format!(
+                        "{}: not valid TOML: {}",
+                        skill::SKILL_SETTINGS,
+                        error.message()
+                    ),
+                );
+            }
+        };
+        if table.get("type").and_then(toml::Value::as_str) != Some("skill")
+            || table.get("schema").and_then(toml::Value::as_integer) != Some(i64::from(SCHEMA))
+        {
+            return invalid(
+                None,
+                format!(
+                    "{} needs `type = \"skill\"` and `schema = {SCHEMA}`",
+                    skill::SKILL_SETTINGS
+                ),
+            );
+        }
+        match table
+            .get("scope")
+            .map(|value| value.as_str().map(Scope::parse))
+        {
+            None => {}
+            Some(Some(Ok(parsed))) => scope = parsed,
+            Some(Some(Err(message))) => {
+                return invalid(None, format!("{}: {message}", skill::SKILL_SETTINGS));
+            }
+            Some(None) => {
+                return invalid(
+                    None,
+                    format!("{}: `scope` must be a string", skill::SKILL_SETTINGS),
+                );
+            }
+        }
+    }
+    Read::Typed(Entry {
+        file_type: FileType::Skill,
+        id: Some(header.name),
+        scope: Some(scope),
+        path: path.to_owned(),
+    })
+}
+
+/// The folder of a skill entry: its path without `/SKILL.md`.
+pub fn skill_folder(entry: &Entry) -> &str {
+    entry
+        .path
+        .strip_suffix(skill::SKILL_FILE)
+        .map(|folder| folder.trim_end_matches('/'))
+        .unwrap_or(&entry.path)
 }
 
 /// What each type requires beyond its header.

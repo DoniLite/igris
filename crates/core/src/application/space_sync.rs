@@ -409,8 +409,16 @@ fn commit_changes(
     if is_sparse(root) {
         let present: Vec<String> = paths
             .iter()
-            .filter(|path| root.join(path).is_file())
-            .map(|path| format!("/{path}"))
+            .filter_map(|path| {
+                let full = root.join(path);
+                if full.is_file() {
+                    Some(format!("/{path}"))
+                } else if full.is_dir() {
+                    Some(format!("/{}/", path.trim_end_matches('/')))
+                } else {
+                    None
+                }
+            })
             .collect();
         if !present.is_empty() {
             git_input(
@@ -480,8 +488,15 @@ fn refresh_sparse(root: &Path) -> Result<(), String> {
     // Every machine knows each kit's published versions and revocations.
     patterns.insert("/kits/*.versions.json".to_owned());
     for entry in space::entries(root)? {
-        if entry.file_type != FileType::Document {
-            patterns.insert(format!("/{}", entry.path));
+        match entry.file_type {
+            FileType::Document => {}
+            // A skill is its whole folder: scripts and references come with it.
+            FileType::Skill => {
+                patterns.insert(format!("/{}/", crate::domain::space::skill_folder(&entry)));
+            }
+            _ => {
+                patterns.insert(format!("/{}", entry.path));
+            }
         }
     }
     let list: Vec<String> = patterns.into_iter().collect();
@@ -853,6 +868,27 @@ mod tests {
         let text = fs::read_to_string(b.join(&path)).expect("fetched");
         assert!(text.contains("Meeting notes"));
         assert!(fetch(&b, &["../outside.md".to_owned()]).is_err());
+    }
+
+    #[test]
+    fn sparse_patterns_hold_whole_skill_folders() {
+        let dir = scratch("skill-folder");
+        let (a, b) = two_machines(&dir.0);
+        let skill = a.join("skills/pdf");
+        fs::create_dir_all(skill.join("scripts")).expect("skill");
+        fs::write(
+            skill.join("SKILL.md"),
+            "---\nname: pdf\ndescription: Fills forms\n---\n",
+        )
+        .expect("SKILL.md");
+        fs::write(skill.join("scripts/fill.py"), "print('fill')\n").expect("script");
+        assert!(sync(&a, "laptop").expect("sync a").pushed);
+        sync(&b, "desktop").expect("sync b");
+        assert!(b.join("skills/pdf/SKILL.md").is_file());
+        assert!(
+            b.join("skills/pdf/scripts/fill.py").is_file(),
+            "a skill's files come with it"
+        );
     }
 
     #[test]
