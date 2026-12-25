@@ -69,6 +69,7 @@ const FLAGS: &[(&str, &str)] = &[
     ("--force", "go on even over local edits"),
     ("--remove", "take out what setup added"),
     ("--verbose", "show each raw entry, not only what it does"),
+    ("--workspace", "the owner's workspace a server node follows"),
     (
         "--home",
         "the home folder whose harness configuration to change",

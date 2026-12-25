@@ -38,7 +38,7 @@ Connects your harnesses: adds the Igris MCP server, hooks, and policies to their
 
 ```sh
 igris setup [--harness claude-code|codex|opencode|hermes|antigravity|daemon]... [--apply] [--remove] [--verbose] [--home DIR] [--exe PATH] [--path PATH] [--state DIR]
-igris setup --headless [--listen HOST:PORT] [--apply] [--path REGISTRY] [--home DIR] [--exe PATH]
+igris setup --headless [--listen HOST:PORT] [--workspace URL] [--apply] [--path REGISTRY] [--home DIR] [--exe PATH]
 ```
 
 - `--harness` limits setup to the named harnesses (repeatable); `daemon` sets up only the daemon's start at logon.
@@ -330,17 +330,21 @@ igris secret run [--project ID] -- COMMAND ARGS...
 
 ## Machines, peers, and grants
 
-### igris node init / igris node show / igris node pair / igris node unpair / igris node rotate
+### igris node init / igris node show / igris node pair / igris node unpair / igris node adopt / igris node disown / igris node rotate
 
 ```sh
 igris node init [--id ID] [--listen HOST:PORT]   # give this machine a node identity and a peer listener
 igris node show
 igris node pair [CODE] [--replace] [--address HOST:PORT]
 igris node unpair PEER
+igris node adopt [PEER] [--name NAME]   # list a paired peer (or this node) as one of your machines
+igris node disown PEER
 igris node rotate --yes [--address HOST:PORT]    # new key; peers must pair again
 ```
 
 Pairing exchanges codes both ways, in a terminal on each machine; `--replace` re-pairs a known peer, `--address` names how the peer reaches this node.
+
+`node adopt` writes `nodes/<id>.toml` in your workspace with the node's key and commits it; `igris space sync` shares it with your other machines. Without `PEER`, it lists this node; `igris setup --apply` does that for you once the machine has a node identity and a workspace. Only someone who can push to your workspace can list a machine there. `node disown` takes the file out again.
 
 ### igris node peers / igris node executors / igris node audit
 

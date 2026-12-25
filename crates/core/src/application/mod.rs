@@ -9,6 +9,7 @@ pub mod mcp;
 pub mod memory;
 pub mod model_profile;
 pub mod node;
+pub mod nodes;
 pub mod org;
 pub mod pending_grants;
 pub mod policy;
