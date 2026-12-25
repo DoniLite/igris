@@ -359,6 +359,7 @@ pub fn apply_projects(planned: &[PlannedFile], state_dir: &Path) -> Result<(), S
                         fs::remove_file(&item.path).map_err(|error| {
                             format!("cannot remove {}: {error}", item.path.display())
                         })?;
+                        remove_empty_parents(&item.checkout, &item.path);
                     }
                     let line = installs::file_exclude_line(&item.checkout, &item.path);
                     installs::unexclude_entry(&mut state, &item.checkout, line)?;
@@ -392,6 +393,21 @@ pub fn apply_projects(planned: &[PlannedFile], state_dir: &Path) -> Result<(), S
         installs::save(state_dir, &state)?;
     }
     Ok(())
+}
+
+/// Removes the folders between `file` and `checkout` that are now empty;
+/// a folder holding anything stays.
+fn remove_empty_parents(checkout: &Path, file: &Path) {
+    let mut folder = file.parent();
+    while let Some(current) = folder {
+        if current == checkout || !current.starts_with(checkout) {
+            break;
+        }
+        if fs::remove_dir(current).is_err() {
+            break;
+        }
+        folder = current.parent();
+    }
 }
 
 /// The file holds nothing but empty tables, as after Igris's last entry.

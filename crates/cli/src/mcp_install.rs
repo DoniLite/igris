@@ -88,20 +88,29 @@ pub(super) fn report_projects(
         return Ok(());
     }
     entries::apply_projects(&planned, &places.state)?;
-    for item in &planned {
-        if item.created && item.path.exists() {
-            let relative = item
-                .path
-                .strip_prefix(&item.checkout)
-                .unwrap_or(&item.path)
-                .to_string_lossy()
-                .replace('\\', "/");
-            if harness::skills::untracked(&item.checkout, &places.state).contains(&relative) {
-                println!(
-                    "{}",
-                    super::skill_install::announcement(&item.checkout, &[relative])
-                );
-            }
+    let mut checkouts: Vec<&Path> = planned
+        .iter()
+        .filter(|item| item.created && item.path.exists())
+        .map(|item| item.checkout.as_path())
+        .collect();
+    checkouts.sort();
+    checkouts.dedup();
+    for checkout in checkouts {
+        let untracked = harness::skills::untracked(checkout, &places.state);
+        let created: Vec<String> = planned
+            .iter()
+            .filter(|item| item.created && item.checkout == checkout)
+            .map(|item| {
+                item.path
+                    .strip_prefix(checkout)
+                    .unwrap_or(&item.path)
+                    .to_string_lossy()
+                    .replace('\\', "/")
+            })
+            .filter(|relative| untracked.contains(relative))
+            .collect();
+        if !created.is_empty() {
+            println!("{}", super::skill_install::announcement(checkout, &created));
         }
     }
     Ok(())

@@ -306,3 +306,27 @@ fn remove_takes_out_only_igris_s_entries() {
     assert!(value["mcpServers"].get("gh").is_none(), "{value}");
     assert_eq!(value["mcpServers"]["mine"]["command"], "x");
 }
+
+#[test]
+fn a_created_file_takes_the_empty_folders_it_needed_with_it() {
+    let dir = temp("folders");
+    let state = dir.0.join("state");
+    let app = checkout(&dir.0);
+    fs::create_dir_all(app.join(".agents/skills")).expect("other content");
+    let codex = McpFormat {
+        style: McpStyle::Codex,
+        user_file: Some("config.toml"),
+        project_file: Some(".codex/config.toml"),
+        key: &["mcp_servers"],
+    };
+    let entries =
+        project_entries(&codex, "codex", "igris", &app, "app", &[stdio("gh")]).expect("entries");
+    run(&[entries], &state, false);
+    assert!(app.join(".codex/config.toml").is_file());
+    run(&[], &state, false);
+    assert!(
+        !app.join(".codex").exists(),
+        "the folder Igris needed goes too"
+    );
+    assert!(app.join(".agents/skills").is_dir(), "other folders stay");
+}
