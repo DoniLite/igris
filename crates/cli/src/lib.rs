@@ -6,6 +6,7 @@ mod daemon;
 mod doctor;
 mod evolution;
 mod extension;
+mod fill;
 mod fleet;
 mod focus;
 mod group;
@@ -23,6 +24,7 @@ mod node;
 mod org;
 mod policy;
 mod project;
+mod prompt;
 #[cfg(test)]
 mod reference;
 mod registry;
@@ -36,6 +38,7 @@ mod style;
 mod task;
 mod trust;
 mod update;
+mod welcome;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -55,8 +58,30 @@ pub fn run(args: Vec<String>) -> ExitCode {
     if let Some(code) = help_or_unknown(&args) {
         return code;
     }
+    let args = if prompt::interactive() && !fill::missing(&args).is_empty() {
+        match fill::complete(args.clone()) {
+            Ok(completed) => {
+                println!("{} igris {}", style::current().arrow(), completed.join(" "));
+                completed
+            }
+            Err(error) => {
+                eprintln!("igris: {error}");
+                return if error == prompt::CANCELLED {
+                    ExitCode::from(130)
+                } else {
+                    ExitCode::FAILURE
+                };
+            }
+        }
+    } else {
+        args
+    };
     match dispatch(&args) {
         Ok(()) => ExitCode::SUCCESS,
+        Err(error) if error == prompt::CANCELLED => {
+            eprintln!("igris: {error}");
+            ExitCode::from(130)
+        }
         Err(error) => {
             match help::unknown_flag(&args) {
                 Some(hint) if error.starts_with("usage:") => eprintln!("igris: {hint}"),
@@ -78,6 +103,7 @@ fn help_or_unknown(args: &[String]) -> Option<ExitCode> {
         .unwrap_or(args.len());
     let asked = args[..end].iter().any(|arg| arg == "--help" || arg == "-h");
     match args.first().map(String::as_str) {
+        None if prompt::interactive() => Some(welcome::run()),
         None => {
             // Today's exit status, with the short help instead of the
             // whole usage.

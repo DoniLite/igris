@@ -1256,6 +1256,10 @@ igris help skills            # every command of a topic: start, workspace, tasks
 igris skill add --help       # one command's forms and flags (also -h)
 ```
 
+`igris` alone, in a terminal, shows the banner, a line on where this machine stands (daemon, tasks, workspace changes to sync, grants waiting for you), and a menu of the usual actions; each prints the command it runs, so you can type it next time. Without a terminal it prints the short help.
+
+In a terminal, a command missing a required value asks for it instead of failing, with a selector when the choices are known: `task spawn` (harness, project, title, instruction), `skill add`, `mcp add`, `secret set`, and `kit call` (kit, then function). The completed command is printed before it runs. Questions are answered with the arrows and Enter; Escape cancels with exit status 130 and nothing written. Agents and scripts, which have no terminal, are never asked.
+
 A mistyped command gets the closest one (`did you mean \`igris skill list\`?`) instead of the whole usage, and a flag a command does not take is named with the ones it does. In a terminal, output uses color and the symbols `◆ ◇ ✕ →`; `--no-color` or `NO_COLOR` turns color off, `IGRIS_ASCII=1` replaces the symbols with ASCII, and output that is not a terminal stays plain.
 
 ## Version

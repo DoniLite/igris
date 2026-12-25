@@ -2,7 +2,7 @@
 //! a prompt, within a ceiling, until an end (spec 0010 G3).
 
 use igris::application::{registry, trust};
-use std::io::{BufRead, IsTerminal, Write};
+use std::io::IsTerminal;
 
 use super::{option_value, parse_path};
 
@@ -72,16 +72,7 @@ fn start(registry_path: &std::path::Path, session: &str, args: &[String]) -> Res
         trust::describe(&ceiling)
     );
     println!("You own what it grants; `igris trust off {session}` ends it and lists its grants.");
-    print!("trust it? [y/N] ");
-    std::io::stdout()
-        .flush()
-        .map_err(|error| error.to_string())?;
-    let mut line = String::new();
-    std::io::stdin()
-        .lock()
-        .read_line(&mut line)
-        .map_err(|error| error.to_string())?;
-    if !matches!(line.trim(), "y" | "yes") {
+    if !super::prompt::confirm("Trust it?", false)? {
         return Err("not trusted".to_owned());
     }
     let started = trust::start(registry_path, session, ceiling, &until, limit, "person")?;

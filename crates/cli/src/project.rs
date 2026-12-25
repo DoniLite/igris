@@ -183,8 +183,7 @@ pub(crate) fn first_contact(
         );
         return Ok(());
     }
-    let answer = super::start::ask("Allow Igris to contact this node? [y/N] ")?;
-    let accepted = matches!(answer.to_lowercase().as_str(), "y" | "yes");
+    let accepted = super::prompt::confirm("Allow Igris to contact this node?", false)?;
     project_files::remember(&nodes, &node, accepted)?;
     println!(
         "{}",

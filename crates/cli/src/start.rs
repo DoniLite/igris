@@ -110,7 +110,10 @@ fn workspace(registry_path: &Path, args: &[String], interactive: bool) -> Result
 
     let kind = match option_value(args, "--kind") {
         Some(kind) => kind,
-        None if interactive => ask("Whose workspace is it: personal or organization? [personal] ")?,
+        None if interactive => super::prompt::select(
+            "Whose workspace is it?",
+            vec!["personal".to_owned(), "organization".to_owned()],
+        )?,
         None => String::new(),
     };
     let kind = match kind.as_str() {
@@ -124,7 +127,7 @@ fn workspace(registry_path: &Path, args: &[String], interactive: bool) -> Result
     };
     let owner = match option_value(args, "--owner") {
         Some(owner) => owner,
-        None if interactive => ask("Your name, or the organization's: ")?,
+        None if interactive => super::prompt::text("Your name, or the organization's:", None)?,
         None => {
             return Err(
                 "space start needs --join URL, or --owner NAME to create a workspace".to_owned(),
@@ -277,12 +280,8 @@ fn projects(
         println!("no checkout to add");
         return Ok(false);
     }
-    let agreed = flag(args, "--yes")
-        || (interactive
-            && matches!(
-                ask("Record these? [Y/n] ")?.to_lowercase().as_str(),
-                "" | "y" | "yes"
-            ));
+    let agreed =
+        flag(args, "--yes") || (interactive && super::prompt::confirm("Record these?", true)?);
     if !agreed {
         println!("nothing recorded; run again with --yes to record them");
         return Ok(false);

@@ -456,7 +456,7 @@ fn audit(args: &[String], identity_dir: &std::path::Path) -> Result<(), String> 
 /// Shows a pending grant and asks the person at the terminal: an agent's
 /// shell has no terminal, so it cannot confirm the grant it asked for.
 fn confirm_in_terminal(registry_path: &std::path::Path, id: &str) -> Result<(), String> {
-    use std::io::{BufRead, IsTerminal, Write};
+    use std::io::IsTerminal;
     let pending = pending_grants::load(registry_path, id)?
         .ok_or_else(|| format!("no pending grant `{id}`"))?;
     if pending.expired(&clock::now()) {
@@ -480,16 +480,7 @@ fn confirm_in_terminal(registry_path: &std::path::Path, id: &str) -> Result<(), 
             .unwrap_or_default(),
         pending.grant_expires
     );
-    print!("grant it? [y/N] ");
-    std::io::stdout()
-        .flush()
-        .map_err(|error| error.to_string())?;
-    let mut line = String::new();
-    std::io::stdin()
-        .lock()
-        .read_line(&mut line)
-        .map_err(|error| error.to_string())?;
-    if matches!(line.trim(), "y" | "yes") {
+    if super::prompt::confirm("Grant it?", false)? {
         Ok(())
     } else {
         Err(format!(
