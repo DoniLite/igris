@@ -15,7 +15,24 @@ pub struct Plan {
     pub fragments: Vec<PathBuf>,
 }
 
-/// Every fragment of `changes/`, `README.md` aside, by name. Each problem
+/// The release note's file name in `changes/`.
+pub const RELEASE_NOTE: &str = "release.md";
+
+/// The release note of `changes/`, when there is one.
+pub fn read_release(dir: &Path) -> Result<Option<changes::Release>, String> {
+    let path = dir.join(RELEASE_NOTE);
+    if !path.exists() {
+        return Ok(None);
+    }
+    if path.is_symlink() || !path.is_file() {
+        return Err("changes/release.md: not a plain file".to_owned());
+    }
+    let text = std::fs::read_to_string(&path)
+        .map_err(|error| format!("cannot read changes/release.md: {error}"))?;
+    changes::parse_release(&text).map(Some)
+}
+
+/// Every fragment of `changes/`, `README.md` and the release note aside, by name. Each problem
 /// is reported at once.
 pub fn read_fragments(dir: &Path) -> Result<Vec<(PathBuf, Fragment)>, String> {
     let mut found = Vec::new();
@@ -36,7 +53,7 @@ pub fn read_fragments(dir: &Path) -> Result<Vec<(PathBuf, Fragment)>, String> {
             .file_name()
             .and_then(|n| n.to_str())
             .unwrap_or_default();
-        if file == "README.md" || file == ".gitkeep" {
+        if file == "README.md" || file == ".gitkeep" || file == RELEASE_NOTE {
             continue;
         }
         let Some(name) = file.strip_suffix(".md") else {
@@ -80,10 +97,20 @@ pub fn plan(root: &Path, date: &str) -> Result<Plan, String> {
         })
         .ok_or("Cargo.toml has no version in [workspace.package]")?
         .to_owned();
+    let note = read_release(&root.join("changes"))?;
     let kinds: Vec<&str> = fragments.iter().map(|(_, f)| f.kind.as_str()).collect();
-    let version = changes::next_version(&current, &kinds)?;
+    let version = changes::next_version_with(
+        &current,
+        &kinds,
+        note.as_ref().is_some_and(|note| note.minor),
+    )?;
     let list: Vec<Fragment> = fragments.iter().map(|(_, f)| f.clone()).collect();
-    let section = changes::section(&version, date, &list);
+    let section = changes::section_with(
+        &version,
+        date,
+        note.as_ref().map(|note| note.intro.as_str()),
+        &list,
+    );
     let changelog =
         changes::insert_section(&read("CHANGELOG.md")?.replace("\r\n", "\n"), &section)?;
     let cargo_toml = changes::bump_workspace_version(&cargo, &version)?;
@@ -92,7 +119,11 @@ pub fn plan(root: &Path, date: &str) -> Result<Plan, String> {
         section,
         changelog,
         cargo_toml,
-        fragments: fragments.into_iter().map(|(path, _)| path).collect(),
+        fragments: fragments
+            .into_iter()
+            .map(|(path, _)| path)
+            .chain(note.map(|_| root.join("changes").join(RELEASE_NOTE)))
+            .collect(),
     })
 }
 
@@ -144,10 +175,99 @@ fn top_level() -> Result<PathBuf, String> {
     )?))
 }
 
-/// `cargo xtask release preview`: the next version and its section.
+/// `cargo xtask release preview`: the next version, its section, and its
+/// release page with the authors since the latest tag.
 pub fn preview() -> Result<(), String> {
-    let plan = plan(&top_level()?, &today())?;
-    println!("next version: {}\n\n{}", plan.version, plan.section);
+    let root = top_level()?;
+    let plan = plan(&root, &today())?;
+    let tag = format!("v{}", plan.version);
+    let previous = run("git", &["describe", "--tags", "--abbrev=0"], &root).ok();
+    let body = crate::notes::section_body(&plan.section, &plan.version).unwrap_or_default();
+    let page = crate::notes::Page {
+        repo: REPO.to_owned(),
+        contributors: authors(&root, previous.as_deref(), "HEAD")?,
+        tag,
+        previous,
+        body,
+    };
+    println!(
+        "next version: {}\n\n{}\n--- release page ---\n\n{}",
+        plan.version,
+        plan.section,
+        crate::notes::page(&page)
+    );
+    Ok(())
+}
+
+/// The repository releases are published from, unless `--repo` says.
+pub const REPO: &str = "DoniLite/igris";
+
+/// Commit author names from `previous` (exclusive) to `head`, for a page
+/// built without GitHub logins.
+fn authors(root: &Path, previous: Option<&str>, head: &str) -> Result<Vec<String>, String> {
+    let range = match previous {
+        Some(previous) => format!("{previous}..{head}"),
+        None => head.to_owned(),
+    };
+    let names: Vec<String> = run("git", &["log", "--format=%an", &range], root)?
+        .lines()
+        .map(str::to_owned)
+        .collect();
+    Ok(crate::notes::contributors(&names))
+}
+
+/// `cargo xtask release notes VERSION [--repo OWNER/NAME] [--previous TAG]
+/// [--contributors a,b]`: the release page of a version already in
+/// `CHANGELOG.md`. Contributors are given as GitHub logins (release.yml
+/// asks GitHub for them); without them, commit author names are used.
+pub fn notes(
+    version: &str,
+    repo: Option<&str>,
+    previous: Option<&str>,
+    logins: Option<&str>,
+) -> Result<(), String> {
+    let root = top_level()?;
+    let version = version.trim_start_matches('v');
+    let tag = format!("v{version}");
+    let changelog = std::fs::read_to_string(root.join("CHANGELOG.md"))
+        .map_err(|error| format!("cannot read CHANGELOG.md: {error}"))?;
+    let body = crate::notes::section_body(&changelog, version)
+        .ok_or_else(|| format!("CHANGELOG.md has no section for {version}"))?;
+    let previous = match previous {
+        Some(previous) => Some(previous.to_owned()),
+        None => run(
+            "git",
+            &["describe", "--tags", "--abbrev=0", &format!("{tag}^")],
+            &root,
+        )
+        .ok(),
+    };
+    let contributors = match logins {
+        Some(logins) => crate::notes::contributors(
+            &logins
+                .split([',', ' ', '\n'])
+                .map(|login| format!("@{}", login.trim().trim_start_matches('@')))
+                .collect::<Vec<_>>(),
+        ),
+        None => {
+            let head = if run("git", &["rev-parse", "--verify", "--quiet", &tag], &root).is_ok() {
+                tag.as_str()
+            } else {
+                "HEAD"
+            };
+            authors(&root, previous.as_deref(), head)?
+        }
+    };
+    print!(
+        "{}",
+        crate::notes::page(&crate::notes::Page {
+            repo: repo.unwrap_or(REPO).to_owned(),
+            tag,
+            previous,
+            body,
+            contributors,
+        })
+    );
     Ok(())
 }
 
@@ -279,6 +399,7 @@ fn publish_branch(root: &Path, plan: &Plan, tag: &str, branch: &str) -> Result<(
 pub fn check(base: Option<&str>, head_ref: &str, body: &str) -> Result<(), String> {
     let root = top_level()?;
     read_fragments(&root.join("changes"))?;
+    read_release(&root.join("changes"))?;
     if let Some(base) = base {
         let changed: Vec<changes::Change> = run(
             "git",
@@ -336,6 +457,48 @@ mod tests {
         assert!(plan.changelog.starts_with("# Changelog\n\n## 0.1.1 (2027-01-02)\n\n### Added\n\n- New.\n\n### Fixed\n\n- Fix.\n\n## 0.1.0"), "{}", plan.changelog);
         assert!(plan.cargo_toml.contains("version = \"0.1.1\""));
         assert_eq!(plan.fragments.len(), 2, "README.md is not a fragment");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn the_release_note_leads_the_section_and_is_removed() {
+        let root = scratch("note");
+        std::fs::write(
+            root.join("Cargo.toml"),
+            "[workspace.package]\nversion = \"0.1.2\"\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("CHANGELOG.md"),
+            "# Changelog\n\n## 0.1.2 (2026-12-24)\n\nX.\n",
+        )
+        .unwrap();
+        std::fs::write(root.join("changes/a.md"), "---\ntype: added\n---\nNew.\n").unwrap();
+        std::fs::write(
+            root.join("changes/release.md"),
+            "---\nbump: minor\n---\nThe CLI.\n",
+        )
+        .unwrap();
+        let planned = plan(&root, "2027-01-02").unwrap();
+        assert_eq!(planned.version, "0.2.0");
+        assert!(
+            planned
+                .section
+                .starts_with("## 0.2.0 (2027-01-02)\n\nThe CLI.\n\n### Added"),
+            "{}",
+            planned.section
+        );
+        assert_eq!(planned.fragments.len(), 2, "release.md goes too");
+        std::fs::write(
+            root.join("changes/release.md"),
+            "---\nbump: huge\n---\nX.\n",
+        )
+        .unwrap();
+        assert!(
+            plan(&root, "2027-01-02")
+                .unwrap_err()
+                .contains("release.md")
+        );
         std::fs::remove_dir_all(&root).unwrap();
     }
 

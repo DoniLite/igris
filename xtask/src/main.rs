@@ -7,6 +7,7 @@
 
 mod brand;
 mod changes;
+mod notes;
 mod release;
 
 use serde_json::Value;
@@ -23,6 +24,7 @@ fn main() {
         ["release", "preview"] => Some(release::preview()),
         ["release", "prepare"] => Some(release::prepare(false)),
         ["release", "prepare", "--local"] => Some(release::prepare(true)),
+        ["release", "notes", version, rest @ ..] => Some(release_notes(version, rest)),
         ["changes", "check", rest @ ..] => Some(changes_check(rest)),
         _ => {
             eprintln!("{USAGE}");
@@ -58,7 +60,25 @@ fn main() {
     }
 }
 
-const USAGE: &str = "usage: cargo xtask docs [--check] | release preview | release prepare [--local] | changes check [--base REF --head-ref NAME --body-file FILE]";
+const USAGE: &str = "usage: cargo xtask docs [--check] | release preview | release prepare [--local] | release notes VERSION [--repo OWNER/NAME] [--previous TAG] [--contributors LOGINS] | changes check [--base REF --head-ref NAME --body-file FILE]";
+
+/// `release notes` with its optional arguments.
+fn release_notes(version: &str, rest: &[&str]) -> Result<(), String> {
+    let (mut repo, mut previous, mut logins) = (None, None, None);
+    let mut words = rest.iter();
+    while let Some(word) = words.next() {
+        let value = words
+            .next()
+            .ok_or_else(|| format!("{word} needs a value\n{USAGE}"))?;
+        match *word {
+            "--repo" => repo = Some(*value),
+            "--previous" => previous = Some(*value),
+            "--contributors" => logins = Some(*value),
+            _ => return Err(USAGE.to_owned()),
+        }
+    }
+    release::notes(version, repo, previous, logins)
+}
 
 /// `changes check` with its optional pull request arguments.
 fn changes_check(rest: &[&str]) -> Result<(), String> {
