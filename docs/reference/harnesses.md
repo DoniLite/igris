@@ -21,6 +21,20 @@ On a machine that already has Igris, setup first lists what it finds (the regist
 
 Harness directories follow `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, and `HERMES_HOME`, then the user's home; on Windows, Hermes's default home is `%LOCALAPPDATA%\hermes`. Harnesses whose directory does not exist are skipped unless named with `--harness`; the daemon target is always set up, alone with `--harness daemon`. Igris owns a unit or agent file whole: it replaces or removes the file only while it still holds what Igris wrote, and leaves an edited file alone. Igris registers the Claude Code MCP server only when `claude mcp get igris` finds none, records that it did, and removes it on `--remove` only if it is still its own; a server you registered yourself is reported and left alone. `--home DIR` replaces the home directory and ignores those variables, to try setup in a throwaway directory; with `--home`, Igris never runs a harness CLI, because that CLI would change your real configuration, and only shows the command; `--exe PATH` sets the executable the entries call (default: the running `igris`).
 
+### Skill folders
+
+`igris setup` and `igris skill sync` install workspace skills (see [the skills guide](../guides/skills.md)). Igris records each copy with a digest of its files under `state/setup/skills.json` and changes or removes only copies that still match.
+
+| Harness | User folder (under its configuration directory) | Project folder (in a checkout) |
+|---|---|---|
+| Claude Code | `skills/` | `.claude/skills/` |
+| Codex | `skills/` | `.agents/skills/` |
+| OpenCode | `skills/` | `.agents/skills/` (it also reads `.claude/skills/`) |
+| Hermes | `skills/igris/` | none: scoped skills do not reach it |
+| Antigravity CLI | `config/skills/`, or `antigravity/skills/` when only that one exists | `.agents/skills/` |
+
+A project folder several harnesses share is written once. In a checkout, Igris writes only where the repository tracks nothing, never follows a link, and skips a checkout that is not a Git repository.
+
 The MVP exposes Igris through a local MCP stdio process. Configure the executable path for each machine. The process resolves the registered project that contains the harness's active directory, or `--root` when supplied, and keeps that session's record in Igris memory. Each harness session starts its own server process.
 
 ## Codex
