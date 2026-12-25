@@ -1,7 +1,7 @@
 //! Keeps `docs/reference/cli.md` in step with the CLI's usage text: every
 //! command and flag the CLI knows has its place in the reference.
 
-use super::USAGE;
+use super::commands::usage;
 
 /// Each alternative of the usage text: its command words (subcommands
 /// written `a|b` give one entry each) and its flags, in order. The
@@ -120,7 +120,7 @@ fn usage_commands_split_alternatives() {
 fn every_cli_command_and_flag_is_in_the_reference() {
     let reference = include_str!("../../../docs/reference/cli.md");
     let mut missing = Vec::new();
-    for (command, flags) in usage_commands(USAGE) {
+    for (command, flags) in usage_commands(&usage()) {
         if !reference.contains(&format!("igris {command}")) {
             missing.push(format!("`igris {command}`"));
         }

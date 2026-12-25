@@ -1,5 +1,6 @@
 mod activation;
 mod autostart;
+mod commands;
 mod context;
 mod daemon;
 mod doctor;
@@ -9,6 +10,7 @@ mod fleet;
 mod focus;
 mod group;
 mod harnesses;
+mod help;
 mod hook;
 mod idea;
 mod kit;
@@ -30,6 +32,7 @@ mod skill;
 mod skill_install;
 mod space;
 mod start;
+mod style;
 mod task;
 mod trust;
 mod update;
@@ -37,11 +40,9 @@ mod update;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-/// Every command and flag, the single list the CLI reference is checked
-/// against (`docs/reference/cli.md`).
-pub(crate) const USAGE: &str = "usage: igris --version | registry init [--apply] [--path PATH] | registry validate [--path PATH] | models show --harness ID [--path PATH] | context resolve [--cwd PATH] [--json] [--path PATH] [--policies DIR] | setup [--harness claude-code|codex|opencode|hermes|antigravity|daemon]... [--apply] [--remove] [--home DIR] [--exe PATH] [--path PATH] [--state DIR] | setup --headless [--listen HOST:PORT] [--apply] [--path REGISTRY] [--home DIR] [--exe PATH] | daemon run|start|stop|status [--path PATH] [--state DIR] [--policies DIR] [--port PORT] | memory reindex [--json] [--path PATH] | memory search QUERY [--organization ORG] [--limit N] [--json] [--path PATH] | node init [--id ID] [--listen HOST:PORT] | node show | node pair [CODE] [--replace] [--address HOST:PORT] | node peers | node grant PEER --organization ORG|all --capability NAMES|all|admin [--project IDS] [--session ID] [--expires 7d|DATE] | node revoke PEER [--organization ORG] [--capability NAMES] | node grant|revoke PEER --organization ORG [--capability NAMES] --on NODE | node peers|executors|audit [--on NODE] | node secrets --on NODE | node revoke PEER --session ID | node pending | node confirm ID [--refuse] | node unpair PEER | trust SESSION --ceiling ORG:CAPS [--ceiling ...] [--until 4h] | trust list | trust off SESSION | node rotate --yes [--address HOST:PORT] | node audit [--peer PEER] [--limit N] | task spawn --harness ID --project ID --title TEXT [--instruction TEXT | --instruction-file FILE] [--base REF] [--protected] [--node PEER|auto]... [--nodes A,B] [--group NAME] | fleet [--group NAME] [--json] [--follow] | task list [--node PEER] | task show ID [--node PEER] | task cancel ID [--confirm | --node PEER] | task resume ID | task protect ID | task message ID TEXT [--node PEER] | group notes GROUP [--organization ORG] | group note GROUP [TEXT] [--area AREA]... [--organization ORG] | --version --verbose | update [--check] [--source URL] [--path PATH] | doctor [--path PATH] [--policies DIR] [--state DIR] | hook pre-tool-use --harness claude-code|codex|hermes|antigravity [--path PATH] [--policies DIR] | hook session-start --harness claude-code|codex|antigravity [--path PATH] [--policies DIR] | hook observe --harness claude-code|codex|antigravity [--path PATH] | policy apply --harness claude-code|opencode|codex --project ID [--apply] [--path PATH] [--policies DIR] [--state DIR] | evolve start [--name NAME] [--base REVISION] [--upstream URL] | evolve save | evolve apply | evolve status [--json] | evolve channel stable|evolved | evolve check [--candidate PATH] | evolve activate --candidate PATH | evolve confirm ID [--refuse] | evolve rollback | evolve export --source PATH --sync-root PATH --base REVISION [--apply] | evolve prepare --source PATH --sync-root PATH --set PATH --upstream REVISION --candidate PATH [--apply] [--build] | evolve continue --candidate PATH [--build] | evolve skip --candidate PATH | evolve abort --candidate PATH | evolve build --candidate PATH | mcp serve [--root PATH] [--harness NAME] [--path PATH] | mcp add ID [--scope SCOPE] [--secret ID]... [--env NAME=VALUE]... -- COMMAND ARGS... | mcp add ID --url URL [--scope SCOPE] | mcp list [--json] | mcp remove ID | mcp run ID [--project ID] | kit new NAME [--runtime mise|none|docker] [--dir DIR] | kit list [--json] [--dir DIR] | kit show NAME [--json] [--dir DIR] | kit call NAME FUNCTION [--args JSON] [--json] | kit publish NAME | kit revoke NAME [--version V] | kit accept NAME | kit clean [NAME] | kit add URL NAME [--version V] [--as ALIAS] | kit remove NAME | space start [--join URL | --owner NAME [--kind personal|organization] [--remote URL | --create github --name NAME | --local]] [--context NAME[:KIND]]... [--organization NAME]... [--projects DIR]... [--import DIR]... [--yes] [--dir DIR] | space init --owner NAME [--kind personal|organization] [--dir DIR] [--remote URL] | space attach DIR [--remote URL] | space show|check [--dir DIR] [--json] | space import DIR [--label NAME] | space import --apply PLAN | space import --undo LABEL | space add FILE [--id ID] [--note TEXT] [--location WHERE | --recipe -- COMMAND ARGS...] | space resolve ID | project init [DIR] [--id ID] [--organization ORG] [--node ID --address HOST:PORT [--fingerprint F]] [--share] | project check [DIR] | project clone ID [--dir DIR] | project node accept|refuse [DIR] | org init --id ORG | org invite --project IDS [--share IDS] [--expires 7d] [--uses N] [--grant-expires 90d] [--address HOST:PORT] | org requests | org approve NODE [--share IDS] [--grant-expires 90d] | org refuse NODE | org revoke NODE | org join CODE [--project ID] [--name NAME] [--address HOST:PORT] | org request [DIR] [--name NAME] [--address HOST:PORT] | org shares [DIR] | space migrate [--apply] | space sync [--json] | space clone URL [--dir DIR] | space fetch PATH... | space remote URL | extensions [--path PATH] | focus [--session ID [PROJECT | --clear]] [--path PATH] | secret set ID [--scope SCOPE] [--env NAME] [--description TEXT] [--stdin] | secret list [--json] | secret remove ID [--description] | secret run [--project ID] -- COMMAND ARGS... | skill add PATH [--scope SCOPE] | skill add URL [--folder DIR] [--ref REF] [--scope SCOPE] | skill update NAME [--apply] [--force] | skill scope NAME SCOPE | skill list [--json] | skill remove NAME | skill sync [--apply] [--force] [--harness NAME]... [--home DIR] [--path PATH] [--state DIR] | skill sync --hide|--unhide CHECKOUT | idea add TITLE [--text TEXT] [--scope SCOPE] | idea list [--all] [--json] | idea show ID | idea review|ripe ID | idea promote ID --to SPEC | idea drop ID --reason TEXT | NAME [ARGS] (runs the extension igris-NAME)";
-
 pub fn run(args: Vec<String>) -> ExitCode {
+    let (args, no_color) = style::take_no_color(args);
+    style::init(no_color);
     let kit = std::env::var("IGRIS_KIT").ok();
     let uses = std::env::var("IGRIS_USES").unwrap_or_default();
     if let Err(error) = kit_guard(&args, kit.as_deref(), &uses) {
@@ -51,10 +52,81 @@ pub fn run(args: Vec<String>) -> ExitCode {
     if let Some(code) = extension::dispatch(&args) {
         return code;
     }
+    if let Some(code) = help_or_unknown(&args) {
+        return code;
+    }
     match dispatch(&args) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("igris: {error}");
+            match help::unknown_flag(&args) {
+                Some(hint) if error.starts_with("usage:") => eprintln!("igris: {hint}"),
+                Some(hint) => eprintln!("igris: {error}\nigris: {hint}"),
+                None => eprintln!("igris: {error}"),
+            }
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// Help asked for (`igris help`, `--help`, `-h`), no command at all, or
+/// words that name no command: answered here, before any command runs.
+fn help_or_unknown(args: &[String]) -> Option<ExitCode> {
+    let style = style::current();
+    let end = args
+        .iter()
+        .position(|arg| arg == "--")
+        .unwrap_or(args.len());
+    let asked = args[..end].iter().any(|arg| arg == "--help" || arg == "-h");
+    match args.first().map(String::as_str) {
+        None => {
+            // Today's exit status, with the short help instead of the
+            // whole usage.
+            eprint!("{}", help::short(&style::Style::plain()));
+            Some(ExitCode::FAILURE)
+        }
+        Some("help") => {
+            let rest: Vec<&str> = args[1..].iter().map(String::as_str).collect();
+            let topic = commands::Topic::ALL
+                .into_iter()
+                .find(|topic| rest.len() == 1 && rest[0] == topic.word());
+            let text = match (rest.is_empty(), topic) {
+                (true, _) => Some(help::short(&style)),
+                (false, Some(topic)) => Some(help::topic(&style, topic)),
+                (false, None) => help::command(&style, &rest),
+            };
+            Some(answer(text, &args[1..]))
+        }
+        Some(_) if asked => {
+            let words: Vec<&str> = args[..end]
+                .iter()
+                .map(String::as_str)
+                .take_while(|word| !word.starts_with('-'))
+                .collect();
+            let text = if words.is_empty() {
+                Some(help::short(&style))
+            } else {
+                help::command(&style, &words)
+            };
+            Some(answer(text, args))
+        }
+        Some(_) => help::unknown_command(args).map(|message| {
+            eprintln!("igris: {message}");
+            ExitCode::FAILURE
+        }),
+    }
+}
+
+/// Prints help text, or says the words name no command.
+fn answer(text: Option<String>, words: &[String]) -> ExitCode {
+    match text {
+        Some(text) => {
+            print!("{text}");
+            ExitCode::SUCCESS
+        }
+        None => {
+            let message = help::unknown_command(words)
+                .unwrap_or_else(|| "no help for these words; see `igris help`".to_owned());
+            eprintln!("igris: {message}");
             ExitCode::FAILURE
         }
     }
@@ -121,7 +193,14 @@ pub fn version_text() -> String {
 fn dispatch(args: &[String]) -> Result<(), String> {
     match args {
         [flag] if flag == "--version" || flag == "-V" => {
-            println!("{}", version_text());
+            if style::terminal() {
+                print!(
+                    "{}",
+                    style::banner(&style::current(), env!("CARGO_PKG_VERSION"))
+                );
+            } else {
+                println!("{}", version_text());
+            }
             Ok(())
         }
         [flag, rest @ ..]
@@ -232,7 +311,11 @@ fn dispatch(args: &[String]) -> Result<(), String> {
         }
         [group, command, rest @ ..] if group == "mcp" && command == "serve" => mcp::serve(rest),
         [group, command, rest @ ..] if group == "mcp" => mcp_servers::run(command, rest),
-        _ => Err(USAGE.to_owned()),
+        _ => Err(format!(
+            "`igris {}` is not complete; see `igris {} --help`",
+            args.join(" "),
+            args.first().map(String::as_str).unwrap_or("")
+        )),
     }
 }
 

@@ -23,7 +23,7 @@ A person releases. The `release` kit (`.igris/kits/release`) previews the next v
 
 ## Generated files
 
-`docs/reference/mcp.md`, `llms.txt`, `llms-full.txt`, and the SVGs in `assets/brand/` are generated: change the MCP tool definitions, the pages, or the pixel grids in `xtask/src/brand.rs`, then run `cargo xtask docs`. `docs/reference/cli.md` is written by hand and a test keeps it in step with the CLI's usage text.
+`docs/reference/mcp.md`, `llms.txt`, `llms-full.txt`, the SVGs in `assets/brand/`, and the terminal banner `crates/cli/src/banner.txt` are generated: change the MCP tool definitions, the pages, or the pixel grids in `xtask/src/brand.rs`, then run `cargo xtask docs`. `docs/reference/cli.md` is written by hand and a test keeps it in step with the CLI's command table (`crates/cli/src/commands.rs`), which also writes `igris help`; a new command needs its line there, with a topic and a summary.
 
 ## Terminal output and brand
 
