@@ -68,6 +68,10 @@ The version comes from the fragments: `breaking` or `removed` makes the next `0.
 
 GitHub sometimes cannot find a macOS runner. Both macOS binaries therefore build in one job on one Apple silicon runner, the Intel one cross-compiled. Publishing waits for every build, so nothing is released half-built; re-running the failed jobs (`gh run rerun <run> --failed`) completes it.
 
+## Website
+
+The static site is built from `docs/` into `target/site/` by `cargo xtask site` (`cargo xtask site --check` validates it in a temporary directory) and published to https://igris.donilite.me on each release.
+
 ## If you evolve Igris locally
 
 Your changes are a patch series replayed on each release (see [source evolution](guides/updating-and-evolving.md#evolving-igris-itself)):

@@ -3,7 +3,7 @@
 
 /// The wordmark `igris` on a 12-row grid: the ember dot (`h` corner, `a`),
 /// the x-height of 6, the descender of 3. Letters are 2-pixel stems.
-const WORDMARK: [&str; 12] = [
+pub const WORDMARK: [&str; 12] = [
     "ha..............ha......",
     "aa..............aa......",
     "........................",
