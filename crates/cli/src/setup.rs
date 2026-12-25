@@ -24,6 +24,7 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
     }
     let apply = args.iter().any(|arg| arg == "--apply");
     let remove = args.iter().any(|arg| arg == "--remove");
+    let verbose = args.iter().any(|arg| arg == "--verbose");
     let places = locations(args)?;
     let places_policies = places.policies.clone();
     let (registry_path, state_dir) = (places.registry, places.state);
@@ -63,7 +64,8 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
             } else {
                 Registrations::Run
             };
-            if let Err(error) = report(&setup, &state_dir, apply, remove, registrations) {
+            if let Err(error) = report(&setup, &state_dir, (apply, remove, verbose), registrations)
+            {
                 println!("   error: {error}");
                 failed = true;
             }
@@ -85,7 +87,7 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
         } else {
             Registrations::Run
         };
-        if let Err(error) = report(&setup, &state_dir, apply, remove, registrations) {
+        if let Err(error) = report(&setup, &state_dir, (apply, remove, verbose), registrations) {
             println!("   error: {error}");
             failed = true;
         }
@@ -99,7 +101,21 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
         failed = true;
     }
     if !apply {
-        println!("\nPreview only. Run again with --apply to write these changes.");
+        let style = super::style::current();
+        let again = if remove {
+            "igris setup --remove --apply"
+        } else {
+            "igris setup --apply"
+        };
+        println!(
+            "\nPreview only{}. Run {} to write this.",
+            if verbose {
+                ""
+            } else {
+                " (--verbose shows each entry)"
+            },
+            style.act(&format!("`{again}`"))
+        );
     }
     if failed {
         Err("setup did not complete for every harness".to_owned())
@@ -155,7 +171,7 @@ fn run_headless(args: &[String]) -> Result<(), String> {
     } else {
         Registrations::Run
     };
-    report(&daemon, &places.state, true, false, registrations)?;
+    report(&daemon, &places.state, (true, false, false), registrations)?;
     if autostart::current_os() == "linux" {
         println!(
             "   to do by hand: loginctl enable-linger $USER (keeps the user service running after logout)"
@@ -373,10 +389,10 @@ enum Registrations {
 fn report(
     setup: &Setup,
     state_dir: &Path,
-    apply: bool,
-    remove: bool,
+    (apply, remove, verbose): (bool, bool, bool),
     registrations: Registrations,
 ) -> Result<(), String> {
+    let style = super::style::current();
     let files = setup::prepare(setup, state_dir, remove)?;
     // Taking out: unregister first, while the files it names still exist.
     if remove {
@@ -384,15 +400,32 @@ fn report(
     }
     for file in &files {
         let plan = &file.plan;
+        let path = style.muted(&file.path.display().to_string());
         if plan.changes_nothing() {
-            println!("   {}: up to date", file.path.display());
-        } else {
-            println!("   {}:", file.path.display());
+            println!("   {} {path}: up to date", style.good(style.done()));
+        } else if verbose {
+            println!("   {path}:");
             for entry in &plan.added {
                 println!("     + {entry}");
             }
             for entry in &plan.removed {
                 println!("     - {entry}");
+            }
+        } else {
+            println!("   {path}:");
+            if !plan.added.is_empty() {
+                println!(
+                    "     {} adds {}",
+                    style.act(style.arrow()),
+                    describe(&plan.added)
+                );
+            }
+            if !plan.removed.is_empty() {
+                println!(
+                    "     {} removes {}",
+                    style.act(style.arrow()),
+                    describe(&plan.removed)
+                );
             }
         }
         for key in &plan.kept {
@@ -414,6 +447,69 @@ fn report(
         }
     }
     Ok(())
+}
+
+/// What a list of raw setup entries does, in words a person reads
+/// (spec 0021 U3): hooks by role, Igris's MCP server, the tools that ask
+/// first, and a count of anything else.
+fn describe(entries: &[serde_json::Value]) -> String {
+    let texts: Vec<String> = entries.iter().map(ToString::to_string).collect();
+    describe_text(&texts)
+}
+
+fn describe_text(entries: &[String]) -> String {
+    let mut parts = Vec::new();
+    let count = |needle: &str| entries.iter().filter(|e| e.contains(needle)).count();
+    if count("hook pre-tool-use") + count(r#""pre-tool-use""#) > 0 {
+        parts.push("policy before each tool".to_owned());
+    }
+    if count("hook session-start") + count(r#""session-start""#) > 0 {
+        parts.push("context at session start".to_owned());
+    }
+    let observed = count("hook observe") + count(r#""observe""#);
+    if observed > 0 {
+        parts.push(format!(
+            "session tracking ({observed} event{})",
+            if observed == 1 { "" } else { "s" }
+        ));
+    }
+    if entries.iter().any(|e| {
+        e.contains(r#""mcp","serve""#) || e.contains(r#""mcp", "serve""#) || e.contains("mcp serve")
+    }) {
+        parts.push("Igris's MCP server".to_owned());
+    }
+    let asking: Vec<&str> = ["node_grant", "trust_session", "evolve_activate"]
+        .into_iter()
+        .filter(|tool| {
+            entries
+                .iter()
+                .any(|e| e.contains(tool) && !e.contains("hook "))
+        })
+        .collect();
+    if !asking.is_empty() {
+        parts.push(format!(
+            "{} ask{} first",
+            asking.join(", "),
+            if asking.len() == 1 { "s" } else { "" }
+        ));
+    }
+    let known = |e: &&String| {
+        e.contains("hook ")
+            || e.contains(r#""hook""#)
+            || e.contains("mcp serve")
+            || e.contains(r#""mcp","serve""#)
+            || ["node_grant", "trust_session", "evolve_activate"]
+                .iter()
+                .any(|t| e.contains(t))
+    };
+    let other = entries.iter().filter(|e| !known(e)).count();
+    if other > 0 {
+        parts.push(format!(
+            "{other} other entr{}",
+            if other == 1 { "y" } else { "ies" }
+        ));
+    }
+    parts.join(", ")
 }
 
 fn report_registrations(
@@ -552,6 +648,31 @@ fn existing(places: &super::Locations) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn setup_entries_are_described_by_role() {
+        let entries: Vec<String> = [
+            r#"{"matcher":"*","hooks":[{"type":"command","command":"igris","args":["hook","pre-tool-use","--harness","claude-code"]}]}"#,
+            r#"{"hooks":[{"type":"command","command":"igris hook session-start --harness codex"}]}"#,
+            r#"{"hooks":[{"type":"command","command":"igris hook observe --harness codex"}]}"#,
+            r#"{"hooks":[{"type":"command","command":"igris hook observe --harness codex"}]}"#,
+            r#""mcp__igris__igris_node_grant""#,
+            r#"{"action":"igris_igris_trust_session","resource":"*","effect":"ask"}"#,
+            r#"{"command":"igris","args":["mcp","serve"]}"#,
+            r#"{"command":"db-mcp","args":[]}"#,
+        ]
+        .map(str::to_owned)
+        .to_vec();
+        assert_eq!(
+            describe_text(&entries),
+            "policy before each tool, context at session start, session tracking (2 events), Igris's MCP server, node_grant, trust_session ask first, 1 other entry"
+        );
+        assert_eq!(describe(&[]), "");
+        assert_eq!(
+            describe(&[serde_json::json!("mcp__igris__igris_node_grant")]),
+            "node_grant asks first"
+        );
+    }
+
     use super::*;
 
     #[test]

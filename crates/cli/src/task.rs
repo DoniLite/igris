@@ -311,7 +311,12 @@ pub(crate) fn line(task: &Value) -> String {
     };
     // A task from a peer is shown without the control characters it
     // could carry.
-    igris::domain::task::printable(&format!(
+    let style = super::style::current();
+    let mark = style.mark(
+        super::style::task_mark(text(task, "status")),
+        super::style::terminal(),
+    );
+    mark + &igris::domain::task::printable(&format!(
         "{}  {}  {}  {}  {}",
         id,
         text(task, "status"),

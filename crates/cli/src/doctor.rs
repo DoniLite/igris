@@ -41,9 +41,18 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
             Severity::Gap => "not enforced",
             severity => label(severity),
         };
+        let style = super::style::current();
+        let mark = style.mark(
+            match finding.severity {
+                Severity::Problem => super::style::Mark::Fail,
+                Severity::Ok => super::style::Mark::Done,
+                _ => super::style::Mark::Wait,
+            },
+            super::style::terminal(),
+        );
         match finding.harness {
-            Some(harness) => println!("  [{harness}] {label}: {}", finding.message),
-            None => println!("  {label}: {}", finding.message),
+            Some(harness) => println!("  {mark}[{harness}] {label}: {}", finding.message),
+            None => println!("  {mark}{label}: {}", finding.message),
         }
     }
     let problems = findings
@@ -53,7 +62,11 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
     if problems > 0 {
         return Err(format!("{problems} problem(s) found"));
     }
-    println!("no problems found");
+    let style = super::style::current();
+    println!(
+        "{}no problems found",
+        style.mark(super::style::Mark::Done, super::style::terminal())
+    );
     Ok(())
 }
 

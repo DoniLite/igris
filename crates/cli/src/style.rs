@@ -20,7 +20,6 @@ pub(crate) struct Style {
 /// The Braise palette (spec 0019).
 const AMBER: (u8, u8, u8) = (0xF0, 0xA6, 0x40);
 const MUTED: (u8, u8, u8) = (0xA8, 0x95, 0x7D);
-#[allow(dead_code)] // used by the welcome and the readable output (spec 0021 U2, U3)
 const GREEN: (u8, u8, u8) = (0xA9, 0xC4, 0x6F);
 const EMBER: (u8, u8, u8) = (0xD8, 0x66, 0x3F);
 
@@ -55,7 +54,6 @@ impl Style {
         self.paint(MUTED, text)
     }
 
-    #[allow(dead_code)] // used by the welcome and the readable output (spec 0021 U2, U3)
     /// Success.
     pub(crate) fn good(&self, text: &str) -> String {
         self.paint(GREEN, text)
@@ -66,13 +64,11 @@ impl Style {
         self.paint(EMBER, text)
     }
 
-    #[allow(dead_code)] // used by the welcome and the readable output (spec 0021 U2, U3)
     /// Done or healthy.
     pub(crate) fn done(&self) -> &'static str {
         self.symbol("◆", "*")
     }
 
-    #[allow(dead_code)] // used by the welcome and the readable output (spec 0021 U2, U3)
     /// Waiting or needs attention.
     pub(crate) fn wait(&self) -> &'static str {
         self.symbol("◇", "o")
@@ -83,7 +79,6 @@ impl Style {
         self.symbol("✕", "x")
     }
 
-    #[allow(dead_code)] // used by the welcome and the readable output (spec 0021 U2, U3)
     /// A change from one value to another.
     pub(crate) fn arrow(&self) -> &'static str {
         self.symbol("→", "->")
@@ -113,6 +108,39 @@ pub(crate) fn init(no_color: bool) {
 /// welcome screens only then.
 pub(crate) fn terminal() -> bool {
     TERMINAL.get().copied().unwrap_or(false)
+}
+
+/// How a state reads at a glance.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Mark {
+    Done,
+    Wait,
+    Fail,
+}
+
+impl Style {
+    /// The symbol of a state, colored, and a space; empty when `terminal`
+    /// is false, so output that is not a terminal stays as it was.
+    pub(crate) fn mark(&self, mark: Mark, terminal: bool) -> String {
+        if !terminal {
+            return String::new();
+        }
+        let symbol = match mark {
+            Mark::Done => self.good(self.done()),
+            Mark::Wait => self.act(self.wait()),
+            Mark::Fail => self.bad(self.fail()),
+        };
+        format!("{symbol} ")
+    }
+}
+
+/// The mark of a task status.
+pub(crate) fn task_mark(status: &str) -> Mark {
+    match status {
+        "succeeded" | "running" => Mark::Done,
+        "failed" | "cancelled" | "timed-out" | "lost" => Mark::Fail,
+        _ => Mark::Wait,
+    }
 }
 
 /// `args` without `--no-color` (before any `--`), and whether it was there.
@@ -424,6 +452,18 @@ mod tests {
     #[ignore = "prints the banner for a person to look at"]
     fn show_banner() {
         print!("{}", banner(&styled(Color::None, true), "0.2.0"));
+    }
+
+    #[test]
+    fn marks_appear_only_in_a_terminal() {
+        let style = styled(Color::None, true);
+        assert_eq!(style.mark(Mark::Done, false), "");
+        assert_eq!(style.mark(Mark::Done, true), "◆ ");
+        assert_eq!(style.mark(Mark::Fail, true), "✕ ");
+        assert_eq!(Style::plain().mark(Mark::Wait, true), "o ");
+        assert_eq!(task_mark("failed"), Mark::Fail);
+        assert_eq!(task_mark("queued"), Mark::Wait);
+        assert_eq!(task_mark("succeeded"), Mark::Done);
     }
 
     #[test]
