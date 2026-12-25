@@ -136,7 +136,7 @@ pub fn resolve(inputs: &Inputs<'_>) -> Result<ContextPackage, String> {
 
 /// How narrow a scope is for `project`, or `None` when it does not apply:
 /// another project's or another context's files never reach the package.
-fn rank(scope: &Scope, project: &Project) -> Option<(u8, String)> {
+pub(crate) fn rank(scope: &Scope, project: &Project) -> Option<(u8, String)> {
     match scope {
         Scope::Project(id) if *id == project.id => Some((0, format!("project {id}"))),
         Scope::Context(id) if *id == project.organization => Some((1, format!("context {id}"))),

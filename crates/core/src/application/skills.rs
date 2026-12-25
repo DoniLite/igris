@@ -283,6 +283,57 @@ pub fn list(root: &Path) -> Result<Vec<Skill>, String> {
     Ok(skills)
 }
 
+/// Where a skill is installed: the harnesses' user folders, or one
+/// checkout's project folders.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Target {
+    User,
+    Checkout { project: String, path: PathBuf },
+}
+
+/// One skill and one place it belongs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Placement {
+    pub name: String,
+    /// The skill's folder in the workspace.
+    pub source: PathBuf,
+    pub target: Target,
+}
+
+/// Where each workspace skill belongs, scoped exactly like rules: `all`
+/// goes to the user folders only, a narrower scope to the checkouts of the
+/// `projects` it covers. A project without a checkout here gets nothing.
+pub fn placements(
+    root: &Path,
+    projects: &[crate::domain::registry::Project],
+) -> Result<Vec<Placement>, String> {
+    let mut found = Vec::new();
+    for skill in list(root)? {
+        let source = root.join(&skill.path);
+        if skill.scope == Scope::All {
+            found.push(Placement {
+                name: skill.name,
+                source,
+                target: Target::User,
+            });
+            continue;
+        }
+        for project in projects {
+            if crate::application::context::rank(&skill.scope, project).is_some() {
+                found.push(Placement {
+                    name: skill.name.clone(),
+                    source: source.clone(),
+                    target: Target::Checkout {
+                        project: project.id.clone(),
+                        path: PathBuf::from(&project.path),
+                    },
+                });
+            }
+        }
+    }
+    Ok(found)
+}
+
 /// Removes skill `name`'s folder from the workspace and commits it;
 /// returns the folder.
 pub fn remove(root: &Path, name: &str, machine: &str) -> Result<String, String> {
@@ -440,6 +491,80 @@ mod tests {
     }
 
     const PDF: &str = "name: pdf\ndescription: Fills PDF forms";
+
+    fn project(id: &str, context: &str, path: &Path) -> crate::domain::registry::Project {
+        crate::domain::registry::Project {
+            id: id.to_owned(),
+            organization: context.to_owned(),
+            remote: String::new(),
+            revision: String::new(),
+            path: path.display().to_string(),
+            active: false,
+        }
+    }
+
+    /// Writes skill `name` in the workspace, scoped by its `skill.toml`.
+    fn stored(root: &Path, name: &str, scope: &str) {
+        let dir = root.join("skills").join(name);
+        fs::create_dir_all(&dir).expect("dir");
+        fs::write(
+            dir.join("SKILL.md"),
+            format!("---\nname: {name}\ndescription: Does {name}\n---\n"),
+        )
+        .expect("SKILL.md");
+        if scope != "all" {
+            fs::write(
+                dir.join("skill.toml"),
+                format!("type = \"skill\"\nschema = 1\nscope = \"{scope}\"\n"),
+            )
+            .expect("settings");
+        }
+    }
+
+    #[test]
+    fn placements_follow_scopes_like_rules() {
+        let s = setup("placements");
+        stored(&s.root, "pdf", "all");
+        stored(&s.root, "release", "context:acme");
+        stored(&s.root, "post", "project:blog");
+        stored(&s.root, "orphan", "project:gone");
+        let app = s.dir.join("app");
+        let blog = s.dir.join("blog");
+        let projects = [
+            project("app", "acme", &app),
+            project("blog", "personal", &blog),
+        ];
+        let mut found: Vec<(String, Target)> = placements(&s.root, &projects)
+            .expect("placements")
+            .into_iter()
+            .map(|placement| {
+                assert!(placement.source.is_absolute());
+                assert!(placement.source.join("SKILL.md").is_file());
+                (placement.name, placement.target)
+            })
+            .collect();
+        found.sort_by(|a, b| a.0.cmp(&b.0));
+        assert_eq!(
+            found,
+            vec![
+                ("pdf".to_owned(), Target::User),
+                (
+                    "post".to_owned(),
+                    Target::Checkout {
+                        project: "blog".to_owned(),
+                        path: blog.clone()
+                    }
+                ),
+                (
+                    "release".to_owned(),
+                    Target::Checkout {
+                        project: "app".to_owned(),
+                        path: app.clone()
+                    }
+                ),
+            ]
+        );
+    }
 
     #[test]
     fn add_copies_the_folder_under_skills_and_commits_it() {
