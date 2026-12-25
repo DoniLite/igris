@@ -81,7 +81,10 @@ jobs:
             release_dir="$(cygpath -u "$RUNNER_TEMP")/igris-release"
           fi
           mkdir -p "$release_dir"
-          gh release download v0.1.0 --repo DoniLite/igris --pattern "igris-$TARGET*" --dir "$release_dir"
+          gh release download v0.1.0 --repo DoniLite/igris --pattern "igris-$TARGET*" --pattern SHA256SUMS --dir "$release_dir"
+          cd "$release_dir"
+          grep " igris-$TARGET" SHA256SUMS | sed 's/ \*/  /' | sha256sum -c -
+          chmod +x igris-$TARGET*
       - name: Run isolated upgrade scenario
         shell: bash
         env:
