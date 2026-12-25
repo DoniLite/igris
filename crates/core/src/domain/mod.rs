@@ -5,6 +5,7 @@ pub mod mcp;
 pub mod model_profile;
 pub mod path;
 pub mod peer;
+pub mod peer_version;
 pub mod policy;
 pub mod redact;
 pub mod registry;
