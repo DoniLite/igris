@@ -7,22 +7,39 @@ description: Memory, shared context, parallel tasks, and safety rules for the co
 
 ## Hero
 
-**Your coding agents, coordinated.**
+**Why use one coding agent when you can use _them all_?**
 
-Igris gives Claude Code, Codex, and the other harnesses you use a shared memory of your projects, tasks that run in parallel on any of your machines, and rules that keep them out of what they should not touch, without replacing any of them.
+Igris gives Claude Code, Codex, Hermes, OpenCode, and Antigravity one shared memory of your projects. They pick up each other's work, hand tasks across your machines, and stay inside your rules.
 
 ```sh
 curl -fsSL https://github.com/DoniLite/igris/releases/latest/download/install.sh | sh
 ```
 
-## What it adds
+## What it does
 
-- **Context that follows the project.** Every harness starts with the project's instructions, your rules, its documents, and where the last session stopped.
-- **Sessions any harness can resume.** A living record of goals, decisions, and next steps, kept current as work goes, so Codex picks up what Claude Code started.
-- **Tasks in parallel, on any machine.** Hand work to a harness that runs in its own worktree, here, on a second machine, or on a server, and follow everything in one view.
-- **Kits.** Your scripts, with their tools, follow you to every machine and run where they are needed; share them with your team, one accepted version at a time.
-- **Rules without overrides.** Igris adds deny and ask rules through each harness's own configuration and never silences the harness's or the repository's rules.
-- **Secrets that stay put.** Keys you give Igris stay on the machine, are never synced or shown to a model, and reach only the processes Igris starts for them.
+### Pick up where another agent stopped
+
+Every session keeps a living record of goals, decisions, and next steps, kept current as work goes. Open Codex tomorrow and it continues what Claude Code started tonight. [Context and memory](guides/context-and-memory.md)
+
+### Run tasks in parallel, on any machine
+
+Hand work to a harness that runs in its own worktree, here, on your mini PC, or on a server, with the model profile you choose, and follow everything in one view. [Tasks and fleet](guides/tasks-and-fleet.md)
+
+### Every agent knows the project
+
+Each harness starts with the project's instructions, your rules, its documents, and where the last session stopped, from a workspace you keep in Git. [Workspace](guides/workspace.md)
+
+### Your rules, in every harness
+
+Igris adds deny and ask rules through each harness's own configuration. It never silences a harness's or a repository's rules, and never reads a harness's credentials. [Security](security.md)
+
+### Your tools follow you
+
+Kits package your scripts with their runtime, so any agent on any of your machines can call them; share them with your team, one accepted version at a time. [Kits](guides/kits.md)
+
+### Secrets that stay put
+
+Keys you give Igris stay on the machine, are never synced or shown to a model, and reach only the processes Igris starts for them. [Secrets](guides/secrets.md)
 
 ## How it works
 
@@ -48,4 +65,4 @@ curl -fsSL https://github.com/DoniLite/igris/releases/latest/download/install.sh
 
 ## Get started
 
-Install Igris and reach a first result in a few minutes: [Getting started](getting-started.md).
+Install Igris, then follow [Getting started](getting-started.md) to reach a first result in a few minutes.
