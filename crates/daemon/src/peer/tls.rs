@@ -441,6 +441,7 @@ fn exchange_with(
         None,
         session,
         version,
+        identity.workspace.as_deref(),
         body,
     )
     .map_err(|error| format!("peer {}: {error}", peer.id))

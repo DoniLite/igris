@@ -356,7 +356,12 @@ impl Relation {
 /// Mine when the peer's key is listed in this node's workspace
 /// (`listed`, only writable by the owner) and the peer says the same
 /// workspace identity as this node's `own`; foreign otherwise.
-pub fn relation(own: Option<&str>, listed: &[String], fingerprint: &str, said: Option<&str>) -> Relation {
+pub fn relation(
+    own: Option<&str>,
+    listed: &[String],
+    fingerprint: &str,
+    said: Option<&str>,
+) -> Relation {
     match (own, said) {
         (Some(own), Some(said)) if own == said && listed.iter().any(|key| key == fingerprint) => {
             Relation::Mine
@@ -606,11 +611,30 @@ mod tests {
         let listed = vec![format!("sha256:{}", "a".repeat(64))];
         let key = listed[0].as_str();
         let other = format!("sha256:{}", "b".repeat(64));
-        assert_eq!(relation(Some("root1"), &listed, key, Some("root1")), Relation::Mine);
-        assert_eq!(relation(Some("root1"), &listed, key, Some("root2")), Relation::Foreign, "another workspace");
-        assert_eq!(relation(Some("root1"), &listed, key, None), Relation::Foreign, "no identity said");
-        assert_eq!(relation(Some("root1"), &listed, &other, Some("root1")), Relation::Foreign, "not listed");
-        assert_eq!(relation(None, &listed, key, None), Relation::Foreign, "this node has no workspace");
+        assert_eq!(
+            relation(Some("root1"), &listed, key, Some("root1")),
+            Relation::Mine
+        );
+        assert_eq!(
+            relation(Some("root1"), &listed, key, Some("root2")),
+            Relation::Foreign,
+            "another workspace"
+        );
+        assert_eq!(
+            relation(Some("root1"), &listed, key, None),
+            Relation::Foreign,
+            "no identity said"
+        );
+        assert_eq!(
+            relation(Some("root1"), &listed, &other, Some("root1")),
+            Relation::Foreign,
+            "not listed"
+        );
+        assert_eq!(
+            relation(None, &listed, key, None),
+            Relation::Foreign,
+            "this node has no workspace"
+        );
         assert_eq!(Relation::Mine.as_str(), "mine");
         assert_eq!(Relation::Foreign.as_str(), "foreign");
     }
@@ -625,12 +649,27 @@ mod tests {
         };
         let mine = peer.as_mine(&["Gurren", "personal"]);
         let now = "2026-12-25T00:00:00Z";
-        for capability in [Capability::Context, Capability::Workspace, Capability::Tasks, Capability::Control, Capability::Shares] {
-            assert!(mine.allows("Gurren", "app", capability, now), "{capability:?}");
-            assert!(mine.allows("personal", "x", capability, now), "{capability:?}");
+        for capability in [
+            Capability::Context,
+            Capability::Workspace,
+            Capability::Tasks,
+            Capability::Control,
+            Capability::Shares,
+        ] {
+            assert!(
+                mine.allows("Gurren", "app", capability, now),
+                "{capability:?}"
+            );
+            assert!(
+                mine.allows("personal", "x", capability, now),
+                "{capability:?}"
+            );
         }
         assert!(mine.administers_all(now));
-        assert!(!mine.allows("Elsewhere", "app", Capability::Tasks, now), "only this node's organizations");
+        assert!(
+            !mine.allows("Elsewhere", "app", Capability::Tasks, now),
+            "only this node's organizations"
+        );
         assert!(peer.grants.is_empty(), "nothing is stored");
     }
 

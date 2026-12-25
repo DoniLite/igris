@@ -345,9 +345,7 @@ fn contact(
         );
         return Some((organization, Err(note)));
     };
-    let Ok(identity) =
-        super::Identity::dir(registry_path).and_then(|dir| super::Identity::load(&dir))
-    else {
+    let Ok(identity) = super::Identity::of_registry(registry_path) else {
         let note = "this machine has no node identity: run `igris node init`".to_owned();
         return Some((organization, Err(note)));
     };

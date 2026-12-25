@@ -73,9 +73,7 @@ pub(crate) fn exchange(registry_path: &Path, organization: &str, group: &str) ->
     let Ok(Some(registry)) = registry::load_if_exists(registry_path) else {
         return false;
     };
-    let Ok(identity) =
-        crate::peer::Identity::dir(registry_path).and_then(|dir| crate::peer::Identity::load(&dir))
-    else {
+    let Ok(identity) = crate::peer::Identity::of_registry(registry_path) else {
         return false;
     };
     let mut active = false;

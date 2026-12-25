@@ -41,10 +41,7 @@ pub(super) fn shared_sessions(state: &AppState, id: &str) -> (Vec<PeerSession>, 
         .flatten()
         .map(|registry| registry.peers)
         .unwrap_or_default();
-    let Some(identity) = Identity::dir(&state.config.registry_path)
-        .and_then(|dir| Identity::load(&dir))
-        .ok()
-    else {
+    let Some(identity) = Identity::of_registry(&state.config.registry_path).ok() else {
         return (Vec::new(), Vec::new());
     };
     let (sender, receiver) = std::sync::mpsc::channel();
@@ -139,8 +136,7 @@ fn peer_and_identity(state: &AppState, node: &str) -> Result<(Identity, Peer), R
         .peer(node)
         .cloned()
         .ok_or_else(|| error(StatusCode::NOT_FOUND, &format!("no peer `{node}`")))?;
-    let identity = Identity::dir(&state.config.registry_path)
-        .and_then(|dir| Identity::load(&dir))
+    let identity = Identity::of_registry(&state.config.registry_path)
         .map_err(|message| error(StatusCode::CONFLICT, &message))?;
     Ok((identity, peer))
 }
@@ -217,9 +213,7 @@ async fn list(
         let registry = registry::load_if_exists(&state.config.registry_path)
             .map_err(|message| error(StatusCode::INTERNAL_SERVER_ERROR, &message))?;
         let peers = registry.map(|registry| registry.peers).unwrap_or_default();
-        let identity = Identity::dir(&state.config.registry_path)
-            .and_then(|dir| Identity::load(&dir))
-            .ok();
+        let identity = Identity::of_registry(&state.config.registry_path).ok();
         let checks: Vec<_> = peers
             .into_iter()
             .map(|peer| {

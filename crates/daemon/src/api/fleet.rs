@@ -50,9 +50,7 @@ pub(super) fn peer_views(
     registry: &Registry,
     organization: Option<&str>,
 ) -> Vec<PeerView> {
-    let identity = crate::peer::Identity::dir(&state.config.registry_path)
-        .and_then(|dir| crate::peer::Identity::load(&dir))
-        .ok();
+    let identity = crate::peer::Identity::of_registry(&state.config.registry_path).ok();
     let path = match organization {
         Some(organization) => format!(
             "/peer/v1/tasks?organization={}",
@@ -346,8 +344,7 @@ pub(super) async fn spawn_auto(
             let Some(peer) = registry.peer(id).cloned() else {
                 continue;
             };
-            let identity = crate::peer::Identity::dir(&state.config.registry_path)
-                .and_then(|dir| crate::peer::Identity::load(&dir))
+            let identity = crate::peer::Identity::of_registry(&state.config.registry_path)
                 .map_err(|message| error(StatusCode::CONFLICT, &message))?;
             let body = serde_json::to_string(&attempt).map_err(|problem| {
                 error(StatusCode::INTERNAL_SERVER_ERROR, &problem.to_string())

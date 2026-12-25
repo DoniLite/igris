@@ -68,12 +68,13 @@ pub(crate) fn exchange_as(
     session: Option<&str>,
     body: Option<&str>,
 ) -> Result<(u16, String), String> {
-    exchange_versioned(stream, host, method, path, token, session, None, body)
+    exchange_versioned(stream, host, method, path, token, session, None, None, body)
         .map(|(status, body, _)| (status, body))
 }
 
-/// [`exchange_as`] that says `version` in the version header, when given,
-/// and returns the version the answer said, if any (spec 0020).
+/// [`exchange_as`] that says `version` in the version header and
+/// `workspace` in the workspace header, when given, and returns the version
+/// the answer said, if any (specs 0020, 0022).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn exchange_versioned(
     stream: &mut (impl Read + Write),
@@ -83,6 +84,7 @@ pub(crate) fn exchange_versioned(
     token: Option<&str>,
     session: Option<&str>,
     version: Option<&str>,
+    workspace: Option<&str>,
     body: Option<&str>,
 ) -> Result<(u16, String, Option<String>), String> {
     if let Some(session) = session
@@ -104,6 +106,10 @@ pub(crate) fn exchange_versioned(
     if let Some(version) = version {
         let header = igris::domain::peer_version::HEADER;
         text.push_str(&format!("{header}: {version}\r\n"));
+    }
+    if let Some(workspace) = workspace {
+        let header = igris::domain::peer::WORKSPACE_HEADER;
+        text.push_str(&format!("{header}: {workspace}\r\n"));
     }
     text.push_str("\r\n");
     text.push_str(body);
