@@ -356,6 +356,44 @@ pub fn placements(
     Ok(found)
 }
 
+/// The copies of this project's scoped workspace skills in its checkout
+/// that Git shows as new (neither tracked nor ignored) and that still hold
+/// exactly the workspace's skill: folders Igris added that the person has
+/// not decided about yet. Relative to the checkout, with `/`.
+pub fn untracked_copies(root: &Path, project: &crate::domain::registry::Project) -> Vec<String> {
+    let checkout = Path::new(&project.path);
+    let mut found = Vec::new();
+    for placement in placements(root, std::slice::from_ref(project)).unwrap_or_default() {
+        let suffix = format!("skills/{}", placement.name);
+        let out = std::process::Command::new("git")
+            .arg("-C")
+            .arg(checkout)
+            .args(["ls-files", "--others", "--exclude-standard", "--"])
+            .arg(format!("*{suffix}/*"))
+            .output();
+        let Ok(out) = out else { continue };
+        if !out.status.success() {
+            continue;
+        }
+        let digest = skill_digest(&placement.source);
+        for line in String::from_utf8_lossy(&out.stdout).lines() {
+            let Some(end) = line.find(&format!("{suffix}/")) else {
+                continue;
+            };
+            let dir = &line[..end + suffix.len()];
+            if found.iter().any(|known: &String| known == dir) {
+                continue;
+            }
+            if folder_digest(&checkout.join(dir)) == digest {
+                found.push(dir.to_owned());
+            }
+        }
+    }
+    found.sort();
+    found.dedup();
+    found
+}
+
 /// Removes skill `name`'s folder from the workspace and commits it;
 /// returns the folder.
 pub fn remove(root: &Path, name: &str, machine: &str) -> Result<String, String> {
@@ -541,6 +579,46 @@ mod tests {
             )
             .expect("settings");
         }
+    }
+
+    #[test]
+    fn untracked_copies_lists_only_unchanged_uncommitted_workspace_skills() {
+        let s = setup("untracked");
+        stored(&s.root, "release", "context:acme");
+        let checkout = s.dir.join("app");
+        fs::create_dir_all(&checkout).expect("checkout");
+        let git = |args: &[&str]| {
+            assert!(
+                Command::new("git")
+                    .arg("-C")
+                    .arg(&checkout)
+                    .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+                    .args(args)
+                    .status()
+                    .expect("git")
+                    .success()
+            )
+        };
+        git(&["init", "-q"]);
+        let app = project("app", "acme", &checkout);
+        assert!(untracked_copies(&s.root, &app).is_empty());
+        copy_folder_except(
+            &s.root.join("skills/release"),
+            &checkout.join(".claude/skills/release"),
+            &[SKILL_SETTINGS],
+        )
+        .expect("copy");
+        fs::create_dir_all(checkout.join(".agents/skills/release")).expect("other");
+        fs::write(checkout.join(".agents/skills/release/SKILL.md"), "theirs").expect("other");
+        assert_eq!(
+            untracked_copies(&s.root, &app),
+            vec![".claude/skills/release".to_owned()]
+        );
+        let other = project("blog", "personal", &checkout);
+        assert!(untracked_copies(&s.root, &other).is_empty());
+        git(&["add", "."]);
+        git(&["commit", "-q", "-m", "keep"]);
+        assert!(untracked_copies(&s.root, &app).is_empty());
     }
 
     #[test]

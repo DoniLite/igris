@@ -136,7 +136,10 @@ pub fn serve(listener: TcpListener, config: Config) -> Result<(), String> {
         if state.config.reindex_on_start {
             crate::api::start_job(&state, crate::api::MEMORY_REINDEX)?;
         }
-        tokio::spawn(follow_workspace(state.config.registry_path.clone()));
+        tokio::spawn(follow_workspace(
+            state.config.registry_path.clone(),
+            state.config.state_dir.clone(),
+        ));
         tokio::spawn(keep_boards(state.clone()));
         axum::serve(listener, router(state))
             .with_graceful_shutdown(async move {
@@ -158,9 +161,12 @@ const WORKSPACE_FETCH: std::time::Duration = std::time::Duration::from_secs(15 *
 /// Keeps the workspace up to date with its remote (spec 0008 W3): commits
 /// and trees only, documents stay on the remote until asked for, and a
 /// local change waits for `igris space sync`. Never prompts; failures wait
-/// for the next round.
-async fn follow_workspace(registry_path: std::path::PathBuf) {
+/// for the next round. Whenever the workspace's commit changes, and once
+/// at start, it has the CLI install the workspace's skills again (spec
+/// 0018 S2); the installing itself is the CLI's.
+async fn follow_workspace(registry_path: std::path::PathBuf, state_dir: std::path::PathBuf) {
     let mut first = true;
+    let mut installed_for: Option<String> = None;
     loop {
         let wait = if first {
             std::time::Duration::from_secs(60)
@@ -169,16 +175,53 @@ async fn follow_workspace(registry_path: std::path::PathBuf) {
         };
         first = false;
         tokio::time::sleep(wait).await;
-        let path = registry_path.clone();
-        let _ = tokio::task::spawn_blocking(move || {
+        let (path, state) = (registry_path.clone(), state_dir.clone());
+        let last = installed_for.clone();
+        let done = tokio::task::spawn_blocking(move || {
             let root = igris::application::registry::load_if_exists(&path)
                 .ok()
                 .flatten()
                 .and_then(|registry| registry.space_root().map(std::path::Path::to_path_buf))?;
-            igris::application::space_sync::background_fetch(&root).ok()
+            let _ = igris::application::space_sync::background_fetch(&root);
+            let head = igris::adapters::git::head(&root);
+            if !needs_skill_sync(last.as_deref(), head.as_deref()) {
+                return None;
+            }
+            let exe = std::env::current_exe().ok()?;
+            let installed = skill_sync_command(&exe, &path, &state)
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status()
+                .is_ok_and(|status| status.success());
+            // A failed install is tried again next round.
+            installed.then_some(head).flatten()
         })
         .await;
+        if let Ok(Some(head)) = done {
+            installed_for = Some(head);
+        }
     }
+}
+
+/// Skills are installed again when the workspace has a commit they were
+/// not installed for.
+fn needs_skill_sync(installed_for: Option<&str>, head: Option<&str>) -> bool {
+    head.is_some() && head != installed_for
+}
+
+fn skill_sync_command(
+    exe: &std::path::Path,
+    registry_path: &std::path::Path,
+    state_dir: &std::path::Path,
+) -> std::process::Command {
+    let mut command = std::process::Command::new(exe);
+    command
+        .args(["skill", "sync", "--apply", "--path"])
+        .arg(registry_path)
+        .arg("--state")
+        .arg(state_dir);
+    command
 }
 
 /// Keeps the boards of groups this node launched on peers in step with
@@ -277,6 +320,33 @@ mod tests {
     use std::time::Duration;
 
     const TOKEN: &str = "test-token";
+
+    #[test]
+    fn skills_are_installed_again_only_when_the_workspace_moved() {
+        assert!(needs_skill_sync(None, Some("abc")));
+        assert!(!needs_skill_sync(Some("abc"), Some("abc")));
+        assert!(needs_skill_sync(Some("abc"), Some("def")));
+        assert!(!needs_skill_sync(None, None));
+    }
+
+    #[test]
+    fn the_skill_sync_command_names_the_registry_and_state() {
+        let command = skill_sync_command(
+            std::path::Path::new("igris"),
+            std::path::Path::new("r.toml"),
+            std::path::Path::new("st"),
+        );
+        let args: Vec<String> = command
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            args,
+            [
+                "skill", "sync", "--apply", "--path", "r.toml", "--state", "st"
+            ]
+        );
+    }
 
     struct Server {
         address: SocketAddr,

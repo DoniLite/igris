@@ -96,5 +96,27 @@ fn skill_sync_installs_per_scope() {
             .all(|item| item.step == harness::skills::Step::Keep),
         "{planned:?}"
     );
+    let found = findings(&args).expect("findings");
+    assert!(
+        found.iter().any(|item| item
+            .message
+            .contains("4 skill copies installed and current")),
+        "{found:?}"
+    );
+    assert!(
+        found
+            .iter()
+            .any(|item| item.message.contains(".claude/skills/release")),
+        "untracked additions are reported: {found:?}"
+    );
+    fs::write(home.join(".claude/skills/pdf/SKILL.md"), "edited").expect("edit");
+    let found = findings(&args).expect("findings");
+    assert!(
+        found
+            .iter()
+            .any(|item| item.severity == harness::doctor::Severity::Notice
+                && item.message.contains("edited")),
+        "{found:?}"
+    );
     let _ = fs::remove_dir_all(&dir);
 }

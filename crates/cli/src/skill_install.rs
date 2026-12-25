@@ -3,6 +3,7 @@
 //! folder, a narrower scope into the project folders of the checkouts it
 //! covers. `igris setup` runs the same step.
 
+use harness::doctor::{Finding, Severity};
 use harness::skills::{self, Planned, Step, Wanted};
 use igris::application::registry;
 use igris::application::skills::{Target, placements};
@@ -97,8 +98,11 @@ fn plan_for(args: &[String]) -> Result<Vec<Planned>, String> {
 }
 
 /// The copies the workspace's skills call for on this machine, notes on
-/// what cannot be installed, and the workspace root.
-fn wanted(args: &[String]) -> Result<(Vec<Wanted>, Vec<String>, Option<PathBuf>), String> {
+/// what cannot be installed, and the workspace root (none without a
+/// workspace).
+type Found = (Vec<Wanted>, Vec<String>, Option<PathBuf>);
+
+fn wanted(args: &[String]) -> Result<Found, String> {
     let places = locations(args)?;
     let Some(loaded) = registry::load_if_exists(&places.registry)? else {
         return Ok((Vec::new(), Vec::new(), None));
@@ -167,6 +171,84 @@ fn wanted(args: &[String]) -> Result<(Vec<Wanted>, Vec<String>, Option<PathBuf>)
     }
     notes.dedup();
     Ok((wanted, notes, Some(root)))
+}
+
+/// The doctor group of skill installs.
+pub(super) const DOCTOR_GROUP: &str = "skills";
+
+/// What `igris doctor` reports about skill installs: copies current,
+/// missing, out of date, or edited, untracked additions in checkouts, and
+/// whether the last install followed the workspace's latest commit. Never
+/// a problem: Igris installs again at the next sync.
+pub(super) fn findings(args: &[String]) -> Result<Vec<Finding>, String> {
+    let places = locations(args)?;
+    let (wanted, _, root) = wanted(args)?;
+    let Some(root) = root else {
+        return Ok(Vec::new());
+    };
+    let finding = |severity, message: String| Finding {
+        severity,
+        project: DOCTOR_GROUP.to_owned(),
+        harness: None,
+        message,
+    };
+    let planned = skills::plan(&wanted, &places.state, false)?;
+    let count = |step: &Step| planned.iter().filter(|item| item.step == *step).count();
+    let mut found = vec![finding(
+        Severity::Ok,
+        format!("{} skill copies installed and current", count(&Step::Keep)),
+    )];
+    for (step, what) in [
+        (Step::Install, "not installed yet"),
+        (Step::Update, "behind the workspace"),
+        (Step::Remove, "no longer wanted"),
+    ] {
+        let n = count(&step);
+        if n > 0 {
+            found.push(finding(
+                Severity::Notice,
+                format!("{n} skill copies {what}: run igris skill sync --apply"),
+            ));
+        }
+    }
+    for item in &planned {
+        if item.step == Step::Edited {
+            found.push(finding(
+                Severity::Notice,
+                format!(
+                    "{}: edited here; move the change into the workspace, or igris skill sync --apply --force",
+                    item.dir.display()
+                ),
+            ));
+        }
+    }
+    let state = skills::load(&places.state)?;
+    if !state.installed.is_empty() && state.synced != workspace_head(&root) {
+        found.push(finding(
+            Severity::Notice,
+            "the workspace changed since skills were last installed: run igris skill sync --apply"
+                .to_owned(),
+        ));
+    }
+    let mut checkouts: Vec<&Path> = state
+        .installed
+        .iter()
+        .filter_map(|known| known.checkout.as_deref())
+        .collect();
+    checkouts.sort();
+    checkouts.dedup();
+    for checkout in checkouts {
+        let added = skills::untracked(checkout, &places.state);
+        if !added.is_empty() {
+            found.push(finding(
+                Severity::Notice,
+                announcement(checkout, &added)
+                    .trim()
+                    .replace("\n     ", "; "),
+            ));
+        }
+    }
+    Ok(found)
 }
 
 fn workspace_head(root: &Path) -> Option<String> {

@@ -28,6 +28,8 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
                 println!("daemon");
             } else if finding.project == INSTALL {
                 println!("install");
+            } else if finding.project == super::skill_install::DOCTOR_GROUP {
+                println!("skills");
             } else if harnesses::find(&finding.project).is_some() {
                 println!("setup {}", finding.project);
             } else {
@@ -67,6 +69,7 @@ fn findings(args: &[String]) -> Result<(PathBuf, Vec<doctor::Finding>), String> 
     );
     findings.extend(setup_findings(args, &state_dir)?);
     findings.extend(daemon_findings(args, &registry_path, &state_dir)?);
+    findings.extend(super::skill_install::findings(args)?);
     findings.push(install_finding());
     Ok((registry_path, findings))
 }
