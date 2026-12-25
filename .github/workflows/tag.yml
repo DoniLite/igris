@@ -4,6 +4,10 @@ name: Tag release
 # repository's release kit) tags its merge commit and publishes the release
 # through release.yml in the same run, so no extra token is needed. A person
 # merges; nothing here runs before that (spec 0016 §7).
+#
+# A release published with the workflow token starts no other workflow, so
+# the last job dispatches pages.yml to deploy the site from main; dispatch is
+# the one event that token may start.
 
 on:
   pull_request:
@@ -70,3 +74,15 @@ jobs:
       contents: write
       id-token: write
       attestations: write
+
+  site:
+    name: Deploy the site
+    needs: release
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    steps:
+      - name: Dispatch pages.yml on main
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run pages.yml --ref main -R "$GITHUB_REPOSITORY"
