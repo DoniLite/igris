@@ -1,0 +1,277 @@
+//! MCP servers kept in the workspace (spec 0018 S3): declaring one,
+//! listing and removing them, and what `igris mcp run` starts: the
+//! server's command with its listed secrets, only where its scope applies.
+
+use crate::application::secrets::{self, Keystore};
+use crate::application::skills::checked_scope;
+use crate::application::{space, space_sync};
+use crate::domain::mcp::{self, McpFile};
+use crate::domain::registry::Project;
+use crate::domain::space::{CATALOG, Entry, FileType, Scope};
+use serde::Serialize;
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::Path;
+
+/// Where `igris mcp add` puts declarations; the person may move them.
+const FOLDER: &str = "mcp";
+
+/// A server of the workspace, as `igris mcp list` shows it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Server {
+    pub id: String,
+    pub scope: String,
+    /// The command line or the URL.
+    pub target: String,
+    /// Each listed secret, and whether this machine holds its value.
+    pub secrets: Vec<(String, bool)>,
+    /// The declaration, relative to the workspace.
+    pub path: String,
+}
+
+/// What `igris mcp run` starts. Its `Debug` never shows values.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Launch {
+    pub program: String,
+    pub args: Vec<String>,
+    pub env: Vec<(String, String)>,
+}
+
+impl std::fmt::Debug for Launch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let names: Vec<&str> = self.env.iter().map(|(name, _)| name.as_str()).collect();
+        f.debug_struct("Launch")
+            .field("program", &self.program)
+            .field("args", &self.args)
+            .field("env", &names)
+            .finish()
+    }
+}
+
+/// Writes `server` to `mcp/<id>.toml` and commits it; returns its path.
+/// Its scope must name a defined target and its secrets declared ones.
+pub fn add(root: &Path, server: &McpFile, machine: &str) -> Result<String, String> {
+    let text = render(server);
+    mcp::validate(&text)?;
+    let entries = space::scan(root)?.entries;
+    if find(&entries, &server.id).is_some() {
+        return Err(format!("an mcp server `{}` is already declared", server.id));
+    }
+    if let Some(scope) = &server.scope {
+        checked_scope(&entries, scope).map_err(|error| format!("scope `{scope}`: {error}"))?;
+    }
+    for id in &server.secrets {
+        if !entries
+            .iter()
+            .any(|entry| entry.file_type == FileType::Secret && entry.id.as_deref() == Some(id))
+        {
+            return Err(format!(
+                "secret `{id}` is not declared: declare it with `igris secret set {id} --env NAME`"
+            ));
+        }
+    }
+    let relative = format!("{FOLDER}/{}.toml", server.id);
+    let file = root.join(&relative);
+    if fs::symlink_metadata(&file).is_ok() {
+        return Err(format!("{relative} already exists"));
+    }
+    fs::create_dir_all(root.join(FOLDER))
+        .map_err(|error| format!("cannot create {FOLDER}/: {error}"))?;
+    fs::write(&file, &text).map_err(|error| format!("cannot write {relative}: {error}"))?;
+    let problems: Vec<String> = space::check(root)?
+        .problems
+        .into_iter()
+        .filter(|problem| problem.path == relative)
+        .map(|problem| problem.message)
+        .collect();
+    if !problems.is_empty() {
+        let _ = fs::remove_file(&file);
+        space::check(root)?;
+        return Err(problems.join("\n"));
+    }
+    space_sync::commit_paths(
+        root,
+        machine,
+        &[relative.clone(), CATALOG.to_owned()],
+        &format!("igris: add mcp server {}", server.id),
+    )?;
+    Ok(relative)
+}
+
+fn render(server: &McpFile) -> String {
+    let mut table = toml::Table::new();
+    let text = |value: &str| toml::Value::String(value.to_owned());
+    table.insert("type".to_owned(), text("mcp"));
+    table.insert("schema".to_owned(), toml::Value::Integer(1));
+    table.insert("id".to_owned(), text(&server.id));
+    if let Some(command) = &server.command {
+        table.insert(
+            "command".to_owned(),
+            toml::Value::Array(command.iter().map(|word| text(word)).collect()),
+        );
+    }
+    if let Some(url) = &server.url {
+        table.insert("url".to_owned(), text(url));
+    }
+    if !server.secrets.is_empty() {
+        table.insert(
+            "secrets".to_owned(),
+            toml::Value::Array(server.secrets.iter().map(|id| text(id)).collect()),
+        );
+    }
+    if !server.env.is_empty() {
+        let env: toml::Table = server
+            .env
+            .iter()
+            .map(|(name, value)| (name.clone(), text(value)))
+            .collect();
+        table.insert("env".to_owned(), toml::Value::Table(env));
+    }
+    if let Some(scope) = &server.scope {
+        table.insert("scope".to_owned(), text(scope));
+    }
+    toml::to_string(&table).unwrap_or_default()
+}
+
+fn find<'a>(entries: &'a [Entry], id: &str) -> Option<&'a Entry> {
+    entries
+        .iter()
+        .find(|entry| entry.file_type == FileType::Mcp && entry.id.as_deref() == Some(id))
+}
+
+/// The workspace's valid servers, sorted by id.
+pub fn servers(root: &Path) -> Result<Vec<(Entry, McpFile)>, String> {
+    let mut found = Vec::new();
+    for entry in space::scan(root)?.entries {
+        if entry.file_type != FileType::Mcp {
+            continue;
+        }
+        let Ok(text) = fs::read_to_string(root.join(&entry.path)) else {
+            continue;
+        };
+        if let Ok(file) = mcp::validate(&text) {
+            found.push((entry, file));
+        }
+    }
+    found.sort_by(|a, b| a.1.id.cmp(&b.1.id));
+    Ok(found)
+}
+
+/// The servers with their scope, target, and which listed secrets this
+/// machine holds.
+pub fn list(root: &Path, state: &Path, os: &dyn Keystore) -> Result<Vec<Server>, String> {
+    let held: Vec<String> = secrets::list(root, state, os)?
+        .into_iter()
+        .filter(|listed| listed.state != secrets::State::Missing)
+        .map(|listed| listed.id)
+        .collect();
+    Ok(servers(root)?
+        .into_iter()
+        .map(|(entry, file)| Server {
+            scope: String::from(entry.scope.clone().unwrap_or(Scope::All)),
+            target: match (&file.command, &file.url) {
+                (Some(command), _) => command.join(" "),
+                (None, Some(url)) => url.clone(),
+                (None, None) => String::new(),
+            },
+            secrets: file
+                .secrets
+                .iter()
+                .map(|id| (id.clone(), held.contains(id)))
+                .collect(),
+            path: entry.path,
+            id: file.id,
+        })
+        .collect())
+}
+
+/// Removes server `id`'s declaration and commits it; returns its path.
+pub fn remove(root: &Path, id: &str, machine: &str) -> Result<String, String> {
+    let entries = space::scan(root)?.entries;
+    let entry = find(&entries, id).ok_or_else(|| format!("no mcp server `{id}`"))?;
+    let path = entry.path.clone();
+    fs::remove_file(root.join(&path)).map_err(|error| format!("cannot remove {path}: {error}"))?;
+    space::check(root)?;
+    space_sync::commit_paths(
+        root,
+        machine,
+        &[path.clone(), CATALOG.to_owned()],
+        &format!("igris: remove mcp server {id}"),
+    )?;
+    Ok(path)
+}
+
+/// What `igris mcp run id` starts for `project` (none outside a project):
+/// refused when the server's scope does not cover it, or when a listed
+/// secret is not given there.
+pub fn launch(
+    root: &Path,
+    state: &Path,
+    os: &dyn Keystore,
+    id: &str,
+    project: Option<&Project>,
+) -> Result<Launch, String> {
+    let (entry, file) = servers(root)?
+        .into_iter()
+        .find(|(_, file)| file.id == id)
+        .ok_or_else(|| format!("no mcp server `{id}` in the workspace (igris mcp list)"))?;
+    let scope = entry.scope.clone().unwrap_or(Scope::All);
+    let covered = match project {
+        _ if scope == Scope::All => true,
+        Some(project) => crate::application::context::rank(&scope, project).is_some(),
+        None => false,
+    };
+    if !covered {
+        let place = project.map_or("outside any project".to_owned(), |project| {
+            format!("in project {}", project.id)
+        });
+        return Err(format!(
+            "mcp server `{id}` has scope {}: not started {place}",
+            String::from(scope)
+        ));
+    }
+    let Some(command) = &file.command else {
+        return Err(format!(
+            "mcp server `{id}` is remote ({}): the harness connects to it, nothing to start",
+            file.url.as_deref().unwrap_or_default()
+        ));
+    };
+    let program = &command[0];
+    if Path::new(program).components().count() > 1 && !Path::new(program).is_absolute() {
+        return Err(format!(
+            "`{program}`: name a program on PATH or an absolute path, never one inside the workspace"
+        ));
+    }
+    if Path::new(program).starts_with(root) {
+        return Err(format!(
+            "`{program}` is inside the workspace: Igris never runs it"
+        ));
+    }
+    let gift = secrets::for_place(root, state, os, project)?;
+    let mut env: BTreeMap<String, String> = file.env.clone();
+    let mut missing = Vec::new();
+    for wanted in &file.secrets {
+        match gift.given.iter().find(|given| &given.id == wanted) {
+            Some(given) => {
+                env.insert(given.env.clone(), given.value.clone());
+            }
+            None => missing.push(format!(
+                "secret `{wanted}` is not given here (no value on this machine, or its scope does not cover this place): igris secret set {wanted}"
+            )),
+        }
+    }
+    if !missing.is_empty() {
+        return Err(format!(
+            "mcp server `{id}` not started:\n{}",
+            missing.join("\n")
+        ));
+    }
+    Ok(Launch {
+        program: program.clone(),
+        args: command[1..].to_vec(),
+        env: env.into_iter().collect(),
+    })
+}
+
+#[cfg(test)]
+mod tests;

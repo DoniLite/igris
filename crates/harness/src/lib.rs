@@ -6,6 +6,7 @@
 
 pub mod apply;
 pub mod doctor;
+pub mod mcp;
 pub mod merge;
 pub mod setup;
 pub mod skills;
@@ -39,6 +40,8 @@ pub struct Harness {
     pub executor: Option<fn() -> Executor>,
     /// Where the harness reads skills, when it reads any.
     pub skills: Option<SkillFolders>,
+    /// How the harness keeps MCP servers, for the workspace's servers.
+    pub mcp: Option<mcp::McpFormat>,
 }
 
 /// The folders a harness reads skills from, with `/`.
@@ -157,8 +160,13 @@ pub struct ManagedList {
 /// when it is absent or holds the value Igris wrote before.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ManagedKey {
-    pub path: Vec<&'static str>,
+    pub path: Vec<String>,
     pub value: Value,
+}
+
+/// A key path from its parts.
+pub fn key_path(parts: &[&str]) -> Vec<String> {
+    parts.iter().map(|part| (*part).to_owned()).collect()
 }
 
 /// A command line for harnesses that run hook commands through a shell or
@@ -197,6 +205,7 @@ mod tests {
             adapter: None,
             executor: None,
             skills,
+            mcp: None,
         }
     }
 

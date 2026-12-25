@@ -159,13 +159,7 @@ pub fn plan_with_keys(
         let previous = owned.keys.get(&key);
         let wanted = managed_keys
             .iter()
-            .find(|wanted| {
-                wanted
-                    .path
-                    .iter()
-                    .copied()
-                    .eq(path.iter().map(String::as_str))
-            })
+            .find(|wanted| wanted.path == path)
             .map(|wanted| &wanted.value);
         let current = read_key(&document, &path).cloned();
         let ours = current.is_some() && current.as_ref() == previous;
@@ -297,7 +291,7 @@ mod tests {
 
     fn server(command: &str) -> ManagedKey {
         ManagedKey {
-            path: vec!["mcp", "servers", "igris"],
+            path: crate::key_path(&["mcp", "servers", "igris"]),
             value: json!({"type": "local", "command": [command, "mcp", "serve"]}),
         }
     }

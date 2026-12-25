@@ -37,6 +37,7 @@ pub enum FileType {
     Idea,
     Secret,
     Skill,
+    Mcp,
 }
 
 /// The statuses of an idea (decision 0001 §12): captured and waiting for
@@ -64,6 +65,7 @@ impl FileType {
             "idea" => FileType::Idea,
             "secret" => FileType::Secret,
             "skill" => FileType::Skill,
+            "mcp" => FileType::Mcp,
             _ => return None,
         })
     }
@@ -85,6 +87,7 @@ impl FileType {
             FileType::Idea => "idea",
             FileType::Secret => "secret",
             FileType::Skill => "skill",
+            FileType::Mcp => "mcp",
         }
     }
 
@@ -102,6 +105,7 @@ impl FileType {
                 | FileType::Idea
                 | FileType::Secret
                 | FileType::Skill
+                | FileType::Mcp
         )
     }
 
@@ -115,6 +119,7 @@ impl FileType {
                 | FileType::Idea
                 | FileType::Secret
                 | FileType::Skill
+                | FileType::Mcp
         )
     }
 }
@@ -228,6 +233,12 @@ pub const SCHEMAS: &[Schema] = &[
         "a folder: SKILL.md (Agent Skills: name, description) and its files; optional skill.toml beside it",
         "SKILL.md with name (equal to the folder name) and description",
         "skill.toml: scope (default all), imported_from",
+    ),
+    schema(
+        FileType::Mcp,
+        "TOML",
+        "id, command (a list) or url (https://)",
+        "secrets (ids of declared secrets), env (plain values), scope (default all); never a secret value",
     ),
 ];
 
@@ -639,6 +650,7 @@ fn check_fields(
             )),
             None => Err("an idea file needs `status`".to_owned()),
         },
+        FileType::Mcp => crate::domain::mcp::validate(text).map(|_| ()),
         FileType::Secret => {
             let env = text_of("env")
                 .filter(|value| !value.trim().is_empty())
@@ -704,7 +716,7 @@ pub fn reserved_env(name: &str) -> bool {
         )
 }
 
-pub(crate) fn valid_env_name(name: &str) -> bool {
+pub fn valid_env_name(name: &str) -> bool {
     let mut chars = name.chars();
     let Some(first) = chars.next() else {
         return false;
@@ -868,6 +880,57 @@ mod tests {
         .expect("project");
         assert_eq!(project.owner(), "gurren");
         assert_eq!(project.branch, "main");
+    }
+
+    #[test]
+    fn an_mcp_file_declares_one_server_without_secret_values() {
+        let stdio = typed(
+            "mcp/github.toml",
+            "type = \"mcp\"\nschema = 1\nid = \"github\"\ncommand = [\"npx\", \"-y\", \"server-github\"]\nsecrets = [\"acme.github\"]\nenv = { LOG_LEVEL = \"info\" }\nscope = \"context:acme\"\n",
+        );
+        assert_eq!(stdio.file_type, FileType::Mcp);
+        assert_eq!(stdio.id.as_deref(), Some("github"));
+        assert_eq!(stdio.scope, Some(Scope::Context("acme".to_owned())));
+        let remote = typed(
+            "mcp/docs.toml",
+            "type = \"mcp\"\nschema = 1\nid = \"docs\"\nurl = \"https://mcp.example.com/mcp\"\n",
+        );
+        assert_eq!(remote.scope, Some(Scope::All));
+        for (text, expected) in [
+            ("id = \"x\"\n", "command"),
+            (
+                "id = \"x\"\ncommand = [\"a\"]\nurl = \"https://x\"\n",
+                "not both",
+            ),
+            ("id = \"x\"\ncommand = []\n", "command"),
+            ("id = \"x\"\nurl = \"ftp://x\"\n", "http"),
+            (
+                "id = \"x\"\nurl = \"https://x\"\nsecrets = [\"t\"]\n",
+                "token",
+            ),
+            (
+                "id = \"x\"\ncommand = [\"a\"]\nenv = { PATH = \"/x\" }\n",
+                "PATH",
+            ),
+            (
+                "id = \"x\"\ncommand = [\"a\"]\nenv = { \"1X\" = \"v\" }\n",
+                "variable",
+            ),
+            (
+                "id = \"x\"\ncommand = [\"a\"]\nsecrets = [\"../t\"]\n",
+                "secret",
+            ),
+            ("id = \"igris\"\ncommand = [\"a\"]\n", "Igris's own"),
+        ] {
+            let found = problem("m.toml", &format!("type = \"mcp\"\nschema = 1\n{text}"));
+            assert!(found.message.contains(expected), "{text}: {found:?}");
+        }
+        let leaked = problem(
+            "m.toml",
+            "type = \"mcp\"\nschema = 1\nid = \"x\"\ncommand = [\"a\"]\nenv = { TOKEN = \"ghp_abcdefghijklmnopqrstuvwxyz0123456789\" }\n",
+        );
+        assert!(leaked.message.contains("secret"), "{leaked:?}");
+        assert!(!leaked.message.contains("ghp_"), "{leaked:?}");
     }
 
     #[test]

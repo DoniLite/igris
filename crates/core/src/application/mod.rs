@@ -5,6 +5,7 @@ pub mod imports;
 pub mod kit_sources;
 pub mod kit_versions;
 pub mod kits;
+pub mod mcp;
 pub mod memory;
 pub mod model_profile;
 pub mod node;

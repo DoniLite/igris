@@ -24,6 +24,12 @@ pub const HARNESS: Harness = Harness {
         legacy_user: None,
         project: None,
     }),
+    mcp: Some(harness::mcp::McpFormat {
+        style: harness::mcp::McpStyle::Hermes,
+        user_file: None,
+        project_file: None,
+        key: &["mcp_servers"],
+    }),
 };
 
 /// User-level setup: the snippet to add to `config.yaml`.

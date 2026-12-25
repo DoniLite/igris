@@ -30,6 +30,12 @@ pub const HARNESS: Harness = Harness {
         legacy_user: None,
         project: Some(".agents/skills"),
     }),
+    mcp: Some(harness::mcp::McpFormat {
+        style: harness::mcp::McpStyle::OpenCode,
+        user_file: Some("opencode.json"),
+        project_file: Some("opencode.json"),
+        key: &["mcp", "servers"],
+    }),
 };
 
 pub const ADAPTER: Adapter = Adapter {
@@ -143,7 +149,7 @@ pub fn setup(exe: &str, home: &Path) -> Setup {
                 ],
             }],
             keys: vec![ManagedKey {
-                path: vec!["mcp", "servers", "igris"],
+                path: harness::key_path(&["mcp", "servers", "igris"]),
                 value: json!({"type": "local", "command": [exe, "mcp", "serve"], "codemode": false}),
             }],
         }],

@@ -138,6 +138,84 @@ fn project(
     }
 }
 
+/// The project `mcp run` starts a server for, as for `secret run`, or none
+/// when the current folder is in no registered project and none is named.
+pub(super) fn project_here(
+    registry_path: &std::path::Path,
+    args: &[String],
+) -> Result<Option<igris::domain::registry::Project>, String> {
+    let named = chosen(
+        option_value(args, "--project"),
+        std::env::var("IGRIS_TASK_ID")
+            .ok()
+            .filter(|id| !id.is_empty()),
+        std::env::var("IGRIS_PROJECT")
+            .ok()
+            .filter(|id| !id.is_empty()),
+    )?;
+    let Some(registry) = registry::load_if_exists(registry_path)? else {
+        return match named {
+            Some(id) => Err(format!("no project `{id}`: there is no registry")),
+            None => Ok(None),
+        };
+    };
+    match named {
+        Some(id) => registry
+            .projects
+            .iter()
+            .find(|project| project.id == id)
+            .cloned()
+            .map(Some)
+            .ok_or_else(|| format!("no project `{id}` in the registry")),
+        None => {
+            let cwd = std::env::current_dir().map_err(|error| error.to_string())?;
+            Ok(registry
+                .project_containing(&cwd.display().to_string())
+                .cloned())
+        }
+    }
+}
+
+/// Starts `program` with the standard streams inherited and `env` added,
+/// contained so it ends with Igris; returns its exit code. Igris is not in
+/// its data path.
+pub(super) fn launch_inherited(
+    program: &str,
+    args: &[String],
+    env: &[(String, String)],
+) -> Result<i32, String> {
+    use std::process::{Command, Stdio};
+    let mut command = Command::new(program);
+    command
+        .args(args)
+        .stdin(Stdio::inherit())
+        .stdout(Stdio::inherit())
+        .stderr(Stdio::inherit());
+    for (name, value) in env {
+        command.env(name, value);
+    }
+    process_tree::prepare(&mut command);
+    let mut signals = process_tree::Signals::install()?;
+    let mut child = command
+        .spawn()
+        .map_err(|error| format!("cannot start `{program}`: {error}"))?;
+    let tree = process_tree::ProcessTree::contain(&mut child)?;
+    signals.activate(&tree);
+    let status = child
+        .wait()
+        .map_err(|error| format!("`{program}` did not finish: {error}"))?;
+    drop(tree);
+    drop(signals);
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt;
+        if let Some(signal) = status.signal() {
+            return Ok(128 + signal);
+        }
+    }
+    Ok(status.code().unwrap_or(1))
+}
+
 /// The project named for `secret run`. Inside an Igris task it is the
 /// task's own project: another one is refused, so a task's agent does not
 /// reach the secrets of a scope it was not launched for by mistake. (Igris

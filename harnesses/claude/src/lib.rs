@@ -30,6 +30,12 @@ pub const HARNESS: Harness = Harness {
         legacy_user: None,
         project: Some(".claude/skills"),
     }),
+    mcp: Some(harness::mcp::McpFormat {
+        style: harness::mcp::McpStyle::Claude,
+        user_file: None,
+        project_file: Some(".mcp.json"),
+        key: &["mcpServers"],
+    }),
 };
 
 pub const ADAPTER: Adapter = Adapter {
@@ -122,7 +128,7 @@ pub fn setup(exe: &str, home: &Path) -> Setup {
         // User-scope MCP servers live in ~/.claude.json, which Claude Code
         // rewrites itself; its CLI is the documented way to add one.
         registrations: vec![Registration {
-            name: "mcp-server",
+            name: "mcp-server".to_owned(),
             program: "claude",
             check: words(&["mcp", "get", "igris"]),
             add: words(&[
@@ -135,6 +141,7 @@ pub fn setup(exe: &str, home: &Path) -> Setup {
             ]),
             remove: words(&["mcp", "remove", "--scope", "user", "igris"]),
             value: server,
+            retired: false,
         }],
         manual: Vec::new(),
         notes: Vec::new(),

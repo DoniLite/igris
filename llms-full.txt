@@ -508,6 +508,63 @@ A skill travels with your workspace. A machine that joined with `igris space sta
 
 ---
 
+Source: docs/guides/mcp.md
+
+# MCP servers
+
+An MCP server gives an agent tools: a forge, a database, a documentation search. Igris keeps your servers in your workspace, once, and registers each one in your harnesses where its scope applies, the way each harness reads servers natively. A server's secrets never leave the machine's store: the entry Igris writes runs `igris mcp run`, which starts the server with them.
+
+## Before you start
+
+- A workspace (see [the workspace guide](workspace.md)).
+- For a server that needs a token, the secret declared on this machine (see [the secrets guide](secrets.md)): `igris secret set github --env GITHUB_PERSONAL_ACCESS_TOKEN`.
+
+## Declare a server
+
+```powershell
+igris mcp add github --secret github -- npx -y @modelcontextprotocol/server-github     # everywhere (scope all)
+igris mcp add acme-db --scope context:acme --env LOG_LEVEL=info -- acme-db-mcp          # only in Acme's projects
+igris mcp add docs --url https://mcp.example.com/mcp                                    # a remote server
+```
+
+Igris writes `mcp/<id>.toml` in your workspace and commits it:
+
+```toml
+type = "mcp"
+schema = 1
+id = "github"
+command = ["npx", "-y", "@modelcontextprotocol/server-github"]
+secrets = ["github"]
+```
+
+`env` takes plain values only: Igris refuses a value that looks like a secret, so declare it as a secret instead. A remote server that needs a static token header is not supported yet; the harness handles a remote server's sign-in itself.
+
+```powershell
+igris mcp list          # scope, command or URL, and whether each secret is present on this machine
+igris mcp remove docs
+```
+
+## Register them in your harnesses
+
+```powershell
+igris setup             # preview
+igris setup --apply
+```
+
+- A server scoped `all` joins each harness's user configuration, beside Igris's own entry: Codex's `config.toml`, OpenCode's `opencode.json`, Antigravity's `mcp_config.json`, and Claude Code through `claude mcp add-json --scope user`. Hermes gets a snippet to paste in its `config.yaml`.
+- A narrower scope goes to the project MCP files of the checkouts it covers, and nowhere else: `.mcp.json` (Claude Code), `.codex/config.toml` (Codex), `opencode.json` (OpenCode), `.agents/mcp_config.json` (Antigravity). Hermes reads no project file, so it gets only `all` servers; setup says so.
+- Each harness keeps its own approvals: Claude Code asks you to approve a project's servers, Codex reads a project's configuration only in projects you trust, Antigravity only in trusted workspaces. Igris never approves or trusts on your behalf.
+
+Igris changes only the entries it wrote. An entry with the same name that you wrote is reported and left alone. A project MCP file your repository tracks is never written: add the server there yourself if every contributor should get it. A file Igris created in a checkout is announced, like skills: commit it, add it to `.gitignore`, or hide it with `igris skill sync --hide CHECKOUT`. It goes away when Igris's last entry in it does. `igris setup --remove --apply` takes out every entry Igris owns.
+
+After you add, change, or remove a server, run `igris setup --apply` again.
+
+## How a server starts
+
+The harness runs `igris mcp run ID` (with `--project ID` in a project file). Igris reads the declaration, checks that the server's scope covers the project, adds each listed secret whose scope matches, and starts the command with the standard streams inherited: Igris is not between the harness and the server. When the scope does not cover the project, or a listed secret has no value here, it stops before starting and says which `igris secret set` to run.
+
+---
+
 Source: docs/guides/kits.md
 
 # Kits
@@ -1348,6 +1405,29 @@ igris skill sync --unhide CHECKOUT   # take those lines out again
 
 A skill scoped `all` goes to each set-up harness's user skills folder. A narrower scope goes to the project skills folders (`.claude/skills/`, `.agents/skills/`) of the checkouts it covers, never to the user folders. A copy is replaced or removed only while it still holds what Igris wrote: an edited copy waits for `--force`, a folder Igris did not write and a folder the repository tracks are left alone, and a copy you commit becomes yours. New folders in a checkout are announced; commit them, add them to `.gitignore`, or hide them with `--hide`, which writes `.git/info/exclude`, never `.gitignore`.
 
+## MCP servers
+
+MCP servers declared once in the workspace, with a scope, and registered in your harnesses by `igris setup`. See [the MCP servers guide](../guides/mcp.md).
+
+### igris mcp add / igris mcp list / igris mcp remove
+
+```sh
+igris mcp add ID [--scope SCOPE] [--secret ID]... [--env NAME=VALUE]... -- COMMAND ARGS...   # a stdio server
+igris mcp add ID --url URL [--scope SCOPE]                                                   # a remote server
+igris mcp list [--json]     # scope, command or URL, and whether each secret is present here
+igris mcp remove ID
+```
+
+`--secret` names a secret declared with `igris secret set`; its value never enters the workspace or a harness file. `--env` takes plain values only: a value that looks like a secret is refused. A remote server that needs a static token header is not supported yet.
+
+### igris mcp run
+
+```sh
+igris mcp run ID [--project ID]
+```
+
+What the harness entries Igris writes run. Starts server `ID` for the project of the current folder (or `--project`, or the Igris task's project) with its listed secrets and `env`, the standard streams inherited, and exits with the server's status. It refuses to start, with a message on stderr, when the server's scope does not cover the project or a listed secret is not given there.
+
 ## Kits
 
 ### igris kit new / igris kit list / igris kit show
@@ -2153,6 +2233,20 @@ Harness directories follow `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, and `HERMES_HOME`,
 
 A project folder several harnesses share is written once. In a checkout, Igris writes only where the repository tracks nothing, never follows a link, and skips a checkout that is not a Git repository.
 
+### MCP servers of the workspace
+
+`igris setup` registers the workspace's MCP servers (see [the MCP servers guide](../guides/mcp.md)) as entries Igris owns. A stdio server's entry runs `igris mcp run <id>` (plus `--project <id>` in a project file); no secret is ever written to these files.
+
+| Harness | `all` servers | Scoped servers (in a checkout) | Remote entry |
+|---|---|---|---|
+| Claude Code | `claude mcp add-json --scope user <id>` | `.mcp.json`, `mcpServers` | `{"type": "http", "url": ...}` |
+| Codex | `config.toml`, `[mcp_servers.<id>]` | `.codex/config.toml` | `url = ...` |
+| OpenCode | `opencode.json`, `mcp.servers` | `opencode.json` | `{"type": "remote", "url": ...}` |
+| Hermes | a `config.yaml` snippet to paste | none: scoped servers do not reach it | `url: ...` |
+| Antigravity CLI | `config/mcp_config.json`, `mcpServers` | `.agents/mcp_config.json` | `{"serverUrl": ...}` |
+
+Igris records each checkout file it writes under `state/setup/skills.json` and its entries under `state/projects/`. It never writes a file the repository tracks, removes a file it created once its last entry is gone, and honors `igris skill sync --hide`.
+
 The MVP exposes Igris through a local MCP stdio process. Configure the executable path for each machine. The process resolves the registered project that contains the harness's active directory, or `--root` when supplied, and keeps that session's record in Igris memory. Each harness session starts its own server process.
 
 ## Codex
@@ -2443,6 +2537,7 @@ Files without a type are ignored: READMEs, notes, and assets can sit next to typ
 | `idea` | Markdown | `id`, `status` (`review`, `ripe`, `promoted`, `dropped`) | `scope` (default `all`), `captured`, `from`, `promoted_to`, `reason` |
 | `secret` | TOML | `id`, `env` (a variable name) | `scope` (default `all`), `description`; never a value |
 | `skill` | a folder: `SKILL.md` and its files | `SKILL.md` with `name` and `description` | `skill.toml` beside it: `scope` (default `all`), `imported_from`, `[source]` |
+| `mcp` | TOML | `id`, `command` (a list) or `url` | `secrets` (ids of declared secrets), `env` (plain values), `scope` (default `all`); never a secret value |
 
 - Ids are plain names: letters, digits, `-`, `_`, `.`, at most 64 characters, not starting with a dot. An id is defined once per type.
 - A scope is `all`, `context:<id>`, `organization:<id>`, or `project:<id>`, and must name a file that exists.
@@ -2456,6 +2551,24 @@ A skill is a folder holding a `SKILL.md` in the open Agent Skills format, plus t
 - The catalog lists a skill with type `skill`, its name as id, its scope, and its `SKILL.md` path. Names are unique across the workspace.
 - A symbolic link anywhere in the folder makes the skill invalid; Igris never follows or copies it.
 - A machine with a partial clone holds each skill's whole folder, not only `SKILL.md`.
+
+## MCP servers
+
+An `mcp` file declares one MCP server. `igris mcp add` writes it to `mcp/<id>.toml`; you may move it anywhere in the workspace.
+
+```toml
+type = "mcp"
+schema = 1
+id = "github"
+command = ["npx", "-y", "@modelcontextprotocol/server-github"]   # or url = "https://..."
+secrets = ["github"]          # declared secrets; each gives its own variable
+env = { LOG_LEVEL = "info" }  # plain values only
+scope = "context:acme"        # default all
+```
+
+- `command` (a stdio server) or `url` (a remote one), never both. The id `igris` is Igris's own.
+- `secrets` names secrets declared with `igris secret set`; their values stay in each machine's store. A remote server takes no secrets: a static token header is not supported yet.
+- An `env` value or a `command` word that looks like a secret makes the file invalid, as does a variable Igris or the system relies on (`PATH`, `IGRIS_*`, `LD_*`, ...).
 
 ## Rules and documents in the context package
 
