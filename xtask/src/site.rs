@@ -10,7 +10,7 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-const SITE_URL: &str = "https://igris.donilite.me";
+pub(crate) const SITE_URL: &str = "https://igris.donilite.me";
 const SITE_HOST: &str = "igris.donilite.me";
 const REPO_URL: &str = "https://github.com/DoniLite/igris";
 const REPO_BLOB_URL: &str = "https://github.com/DoniLite/igris/blob/main/";
