@@ -40,6 +40,41 @@ scope = "context:acme"
 
 Nothing is copied when a file in the folder cannot enter a workspace: a link, a secret-like name or content (`.env`, a key), a file over 1 MB, a transcript or log. Igris names each one and why; remove them or keep them elsewhere, then add the skill again.
 
+## Add a skill from a repository
+
+Many skills are published in Git repositories. Give the address instead of a folder:
+
+```powershell
+igris skill add https://github.com/acme/skills --folder skills/pdf-forms
+igris skill add git@github.com:acme/skills.git --folder skills/acme-release --ref v2 --scope context:acme
+```
+
+`--folder` names the skill's folder in the repository; leave it out when the repository is one skill. When it holds several, Igris lists them. `--ref` follows a branch or tag; without it, the repository's default branch. Igris fetches over https, ssh, or `file://` only, never plain http, `git://`, or a Git remote helper, and does not ask for a password: use an address your Git credentials already reach.
+
+The skill is pinned to the commit it came from, recorded in its `skill.toml`:
+
+```toml
+type = "skill"
+schema = 1
+scope = "context:acme"
+
+[source]
+url = "git@github.com:acme/skills.git"
+path = "skills/acme-release"
+ref = "v2"
+commit = "f8154eb5b6c44d1dec2d9617e76e3490441fffe7"
+digest = "6a9554c0..."
+```
+
+Nothing changes until you ask:
+
+```powershell
+igris skill update acme-release           # fetch again and list the files that differ
+igris skill update acme-release --apply   # replace the skill and commit
+```
+
+The update keeps `skill.toml` (the scope stays yours) and the skill's name: a source that renames its skill is added again, as a new one. A skill you edited in the workspace since it was fetched is not replaced; move your change upstream, or pass `--force` to drop it.
+
 ## Scope, list, remove
 
 ```powershell

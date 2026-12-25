@@ -47,7 +47,7 @@ Files without a type are ignored: READMEs, notes, and assets can sit next to typ
 | `kit` | TOML | `id` (or `name`) | see spec 0009 |
 | `idea` | Markdown | `id`, `status` (`review`, `ripe`, `promoted`, `dropped`) | `scope` (default `all`), `captured`, `from`, `promoted_to`, `reason` |
 | `secret` | TOML | `id`, `env` (a variable name) | `scope` (default `all`), `description`; never a value |
-| `skill` | a folder: `SKILL.md` and its files | `SKILL.md` with `name` and `description` | `skill.toml` beside it: `scope` (default `all`), `imported_from` |
+| `skill` | a folder: `SKILL.md` and its files | `SKILL.md` with `name` and `description` | `skill.toml` beside it: `scope` (default `all`), `imported_from`, `[source]` |
 
 - Ids are plain names: letters, digits, `-`, `_`, `.`, at most 64 characters, not starting with a dot. An id is defined once per type.
 - A scope is `all`, `context:<id>`, `organization:<id>`, or `project:<id>`, and must name a file that exists.
@@ -57,7 +57,7 @@ Files without a type are ignored: READMEs, notes, and assets can sit next to typ
 A skill is a folder holding a `SKILL.md` in the open Agent Skills format, plus the scripts, references, and assets it uses. It needs no `type` line: Igris recognizes a `SKILL.md` wherever it sits.
 
 - `SKILL.md` front matter (YAML): `name`, lowercase letters, digits, and `-`, at most 64 characters, equal to the folder's name; `description`, at most 1024 characters. Other keys are left to the harnesses. Igris never changes this file.
-- `skill.toml` beside it, optional: `type = "skill"`, `schema = 1`, `scope` (default `all`), and `imported_from` for an imported skill. A `skill.toml` without a `SKILL.md` beside it is reported.
+- `skill.toml` beside it, optional: `type = "skill"`, `schema = 1`, `scope` (default `all`), `imported_from` for an imported skill, and a `[source]` table for a skill added from a Git repository (`url`, `path`, `ref`, `commit`, and `digest`, the skill's content when fetched; `igris skill update` reads it). A `skill.toml` without a `SKILL.md` beside it is reported.
 - The catalog lists a skill with type `skill`, its name as id, its scope, and its `SKILL.md` path. Names are unique across the workspace.
 - A symbolic link anywhere in the folder makes the skill invalid; Igris never follows or copies it.
 - A machine with a partial clone holds each skill's whole folder, not only `SKILL.md`.

@@ -1,6 +1,8 @@
-//! `igris skill add|scope|list|remove|sync`: skills kept in the workspace
-//! (spec 0018 S1) and installed into harnesses (S2).
+//! `igris skill add|update|scope|list|remove|sync`: skills kept in the
+//! workspace (spec 0018 S1), installed into harnesses (S2), and followed
+//! from a Git repository (S4).
 
+use igris::application::skill_sources;
 use igris::application::skills::{self, Skill};
 use std::path::Path;
 
@@ -28,13 +30,41 @@ pub(crate) fn run(command: &str, args: &[String]) -> Result<(), String> {
                         .to_owned(),
                 );
             }
-            let skill = skills::add(&root, Path::new(folder), scope.as_deref(), &machine)?;
+            let folder_in = value_of(args, "--folder")?;
+            let git_ref = value_of(args, "--ref")?;
+            let skill = if skill_sources::is_url(folder) {
+                skill_sources::add(
+                    &root,
+                    folder,
+                    folder_in.as_deref(),
+                    git_ref.as_deref(),
+                    scope.as_deref(),
+                    &machine,
+                )?
+            } else if folder_in.is_some() || git_ref.is_some() {
+                return Err(
+                    "--folder and --ref apply to a repository address, not to a local folder"
+                        .to_owned(),
+                );
+            } else {
+                skills::add(&root, Path::new(folder), scope.as_deref(), &machine)?
+            };
             println!(
                 "skill {} added: {} (scope {})",
                 skill.name,
                 skill.path,
                 String::from(skill.scope)
             );
+            Ok(())
+        }
+        "update" => {
+            let name = words.first().ok_or(
+                "skill update needs the skill's name: igris skill update NAME [--apply] [--force]",
+            )?;
+            let apply = args.iter().any(|arg| arg == "--apply");
+            let force = args.iter().any(|arg| arg == "--force");
+            let update = skill_sources::update(&root, name, apply, force, &machine)?;
+            print!("{}", update_text(&update, apply));
             Ok(())
         }
         "scope" => {
@@ -73,7 +103,7 @@ pub(crate) fn run(command: &str, args: &[String]) -> Result<(), String> {
             Ok(())
         }
         other => Err(format!(
-            "unknown command `skill {other}`: use skill add, scope, list, remove, or sync"
+            "unknown command `skill {other}`: use skill add, update, scope, list, remove, or sync"
         )),
     }
 }
@@ -85,13 +115,57 @@ fn positionals(args: &[String]) -> Vec<String> {
     for arg in args {
         if skip {
             skip = false;
-        } else if matches!(arg.as_str(), "--scope" | "--dir" | "--path") {
+        } else if matches!(
+            arg.as_str(),
+            "--scope" | "--dir" | "--path" | "--folder" | "--ref"
+        ) {
             skip = true;
         } else if !arg.starts_with("--") {
             words.push(arg.clone());
         }
     }
     words
+}
+
+/// The value of `option`, refusing the option without one.
+fn value_of(args: &[String], option: &str) -> Result<Option<String>, String> {
+    let value = option_value(args, option);
+    if args.iter().any(|arg| arg == option)
+        && value.as_deref().is_none_or(|value| value.starts_with("--"))
+    {
+        return Err(format!("{option} needs a value"));
+    }
+    Ok(value)
+}
+
+/// What `skill update` found, and what it did or would do.
+fn update_text(update: &skill_sources::Update, apply: bool) -> String {
+    let short = |commit: &str| commit.chars().take(12).collect::<String>();
+    if update.from == update.to && update.changed.is_empty() {
+        return format!(
+            "skill {} is up to date ({})\n",
+            update.name,
+            short(&update.to)
+        );
+    }
+    let mut text = format!(
+        "skill {}: {} -> {}\n",
+        update.name,
+        short(&update.from),
+        short(&update.to)
+    );
+    for line in &update.changed {
+        text.push_str(&format!("  {line}\n"));
+    }
+    if apply {
+        text.push_str(&format!("skill {} updated\n", update.name));
+    } else {
+        text.push_str(&format!(
+            "nothing changed yet; run `igris skill update {} --apply` to update it\n",
+            update.name
+        ));
+    }
+    text
 }
 
 /// One line per skill: name, scope, folder, then its description.
@@ -163,6 +237,74 @@ mod tests {
         assert!(run("nope", &strings(&["--dir", &at])).is_err());
         let error = run("add", &strings(&[&path, "--dir", &at, "--scope"])).unwrap_err();
         assert!(error.contains("--scope needs"), "{error}");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_skill_is_added_from_a_repository_and_updated_on_request() {
+        let dir = std::env::temp_dir().join(format!("igris-cli-skill-git-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let root = dir.join("space");
+        space::init(&root, WorkspaceKind::Personal, "Doni").expect("init");
+        space_sync::init_repo(&root).expect("repo");
+        let upstream = dir.join("upstream");
+        let folder = upstream.join("skills/pdf");
+        fs::create_dir_all(&folder).expect("upstream");
+        let write = |body: &str| {
+            fs::write(
+                folder.join("SKILL.md"),
+                format!("---\nname: pdf\ndescription: Fills forms\n---\n{body}\n"),
+            )
+            .expect("skill");
+        };
+        let git = |args: &[&str]| {
+            let status = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&upstream)
+                .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+                .args(args)
+                .status()
+                .expect("git");
+            assert!(status.success());
+        };
+        write("v1");
+        git(&["init", "-q", "-b", "main"]);
+        git(&["add", "."]);
+        git(&["commit", "-q", "-m", "v1"]);
+        let url = format!(
+            "file:///{}",
+            upstream
+                .display()
+                .to_string()
+                .replace('\\', "/")
+                .trim_start_matches('/')
+        );
+        let at = root.display().to_string();
+        run(
+            "add",
+            &strings(&[
+                &url,
+                "--folder",
+                "skills/pdf",
+                "--ref",
+                "main",
+                "--dir",
+                &at,
+            ]),
+        )
+        .expect("add from git");
+        let skill = root.join("skills/pdf/SKILL.md");
+        assert!(fs::read_to_string(&skill).expect("added").contains("v1"));
+        write("v2");
+        git(&["commit", "-q", "-am", "v2"]);
+        run("update", &strings(&["pdf", "--dir", &at])).expect("preview");
+        assert!(fs::read_to_string(&skill).expect("kept").contains("v1"));
+        run("update", &strings(&["pdf", "--apply", "--dir", &at])).expect("apply");
+        assert!(fs::read_to_string(&skill).expect("updated").contains("v2"));
+        let error = run("update", &strings(&["--dir", &at])).unwrap_err();
+        assert!(error.contains("skill update needs"), "{error}");
+        let error = run("add", &strings(&[&at, "--folder", "x", "--dir", &at])).unwrap_err();
+        assert!(error.contains("--folder"), "{error}");
         let _ = fs::remove_dir_all(&dir);
     }
 

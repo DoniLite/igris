@@ -412,6 +412,41 @@ scope = "context:acme"
 
 Nothing is copied when a file in the folder cannot enter a workspace: a link, a secret-like name or content (`.env`, a key), a file over 1 MB, a transcript or log. Igris names each one and why; remove them or keep them elsewhere, then add the skill again.
 
+## Add a skill from a repository
+
+Many skills are published in Git repositories. Give the address instead of a folder:
+
+```powershell
+igris skill add https://github.com/acme/skills --folder skills/pdf-forms
+igris skill add git@github.com:acme/skills.git --folder skills/acme-release --ref v2 --scope context:acme
+```
+
+`--folder` names the skill's folder in the repository; leave it out when the repository is one skill. When it holds several, Igris lists them. `--ref` follows a branch or tag; without it, the repository's default branch. Igris fetches over https, ssh, or `file://` only, never plain http, `git://`, or a Git remote helper, and does not ask for a password: use an address your Git credentials already reach.
+
+The skill is pinned to the commit it came from, recorded in its `skill.toml`:
+
+```toml
+type = "skill"
+schema = 1
+scope = "context:acme"
+
+[source]
+url = "git@github.com:acme/skills.git"
+path = "skills/acme-release"
+ref = "v2"
+commit = "f8154eb5b6c44d1dec2d9617e76e3490441fffe7"
+digest = "6a9554c0..."
+```
+
+Nothing changes until you ask:
+
+```powershell
+igris skill update acme-release           # fetch again and list the files that differ
+igris skill update acme-release --apply   # replace the skill and commit
+```
+
+The update keeps `skill.toml` (the scope stays yours) and the skill's name: a source that renames its skill is added again, as a new one. A skill you edited in the workspace since it was fetched is not replaced; move your change upstream, or pass `--force` to drop it.
+
 ## Scope, list, remove
 
 ```powershell
@@ -1288,16 +1323,18 @@ igris project node accept|refuse [DIR]
 
 Skills in the open Agent Skills format (a folder with a `SKILL.md`), kept in the workspace with a scope. See [the skills guide](../guides/skills.md).
 
-### igris skill add / igris skill scope / igris skill list / igris skill remove
+### igris skill add / igris skill update / igris skill scope / igris skill list / igris skill remove
 
 ```sh
 igris skill add PATH [--scope SCOPE]   # copy a skill folder to skills/<name>/ and commit it
+igris skill add URL [--folder DIR] [--ref REF] [--scope SCOPE]  # from a Git repository, pinned to its commit
+igris skill update NAME [--apply] [--force]                     # fetch the source again; --apply replaces and commits
 igris skill scope NAME SCOPE           # all, context:ID, organization:ID, or project:ID
 igris skill list [--json]
 igris skill remove NAME
 ```
 
-`skill add` copies nothing when a file in the folder cannot enter a workspace (a link, a secret-like name or content, over 1 MB, a transcript or log) and names each one.
+`skill add` copies nothing when a file in the folder cannot enter a workspace (a link, a secret-like name or content, over 1 MB, a transcript or log) and names each one. From a repository, `--folder` names the skill's folder in it and `--ref` a branch or tag; only https, ssh, and `file://` addresses are fetched. `skill update` lists the files that differ; it refuses a skill edited in the workspace since it was fetched unless `--force`, and a source that renamed its skill.
 
 ### igris skill sync
 
@@ -2405,7 +2442,7 @@ Files without a type are ignored: READMEs, notes, and assets can sit next to typ
 | `kit` | TOML | `id` (or `name`) | see spec 0009 |
 | `idea` | Markdown | `id`, `status` (`review`, `ripe`, `promoted`, `dropped`) | `scope` (default `all`), `captured`, `from`, `promoted_to`, `reason` |
 | `secret` | TOML | `id`, `env` (a variable name) | `scope` (default `all`), `description`; never a value |
-| `skill` | a folder: `SKILL.md` and its files | `SKILL.md` with `name` and `description` | `skill.toml` beside it: `scope` (default `all`), `imported_from` |
+| `skill` | a folder: `SKILL.md` and its files | `SKILL.md` with `name` and `description` | `skill.toml` beside it: `scope` (default `all`), `imported_from`, `[source]` |
 
 - Ids are plain names: letters, digits, `-`, `_`, `.`, at most 64 characters, not starting with a dot. An id is defined once per type.
 - A scope is `all`, `context:<id>`, `organization:<id>`, or `project:<id>`, and must name a file that exists.
@@ -2415,7 +2452,7 @@ Files without a type are ignored: READMEs, notes, and assets can sit next to typ
 A skill is a folder holding a `SKILL.md` in the open Agent Skills format, plus the scripts, references, and assets it uses. It needs no `type` line: Igris recognizes a `SKILL.md` wherever it sits.
 
 - `SKILL.md` front matter (YAML): `name`, lowercase letters, digits, and `-`, at most 64 characters, equal to the folder's name; `description`, at most 1024 characters. Other keys are left to the harnesses. Igris never changes this file.
-- `skill.toml` beside it, optional: `type = "skill"`, `schema = 1`, `scope` (default `all`), and `imported_from` for an imported skill. A `skill.toml` without a `SKILL.md` beside it is reported.
+- `skill.toml` beside it, optional: `type = "skill"`, `schema = 1`, `scope` (default `all`), `imported_from` for an imported skill, and a `[source]` table for a skill added from a Git repository (`url`, `path`, `ref`, `commit`, and `digest`, the skill's content when fetched; `igris skill update` reads it). A `skill.toml` without a `SKILL.md` beside it is reported.
 - The catalog lists a skill with type `skill`, its name as id, its scope, and its `SKILL.md` path. Names are unique across the workspace.
 - A symbolic link anywhere in the folder makes the skill invalid; Igris never follows or copies it.
 - A machine with a partial clone holds each skill's whole folder, not only `SKILL.md`.

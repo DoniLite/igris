@@ -212,16 +212,18 @@ igris project node accept|refuse [DIR]
 
 Skills in the open Agent Skills format (a folder with a `SKILL.md`), kept in the workspace with a scope. See [the skills guide](../guides/skills.md).
 
-### igris skill add / igris skill scope / igris skill list / igris skill remove
+### igris skill add / igris skill update / igris skill scope / igris skill list / igris skill remove
 
 ```sh
 igris skill add PATH [--scope SCOPE]   # copy a skill folder to skills/<name>/ and commit it
+igris skill add URL [--folder DIR] [--ref REF] [--scope SCOPE]  # from a Git repository, pinned to its commit
+igris skill update NAME [--apply] [--force]                     # fetch the source again; --apply replaces and commits
 igris skill scope NAME SCOPE           # all, context:ID, organization:ID, or project:ID
 igris skill list [--json]
 igris skill remove NAME
 ```
 
-`skill add` copies nothing when a file in the folder cannot enter a workspace (a link, a secret-like name or content, over 1 MB, a transcript or log) and names each one.
+`skill add` copies nothing when a file in the folder cannot enter a workspace (a link, a secret-like name or content, over 1 MB, a transcript or log) and names each one. From a repository, `--folder` names the skill's folder in it and `--ref` a branch or tag; only https, ssh, and `file://` addresses are fetched. `skill update` lists the files that differ; it refuses a skill edited in the workspace since it was fetched unless `--force`, and a source that renamed its skill.
 
 ### igris skill sync
 
