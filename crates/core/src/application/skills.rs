@@ -279,6 +279,18 @@ pub fn remove(root: &Path, name: &str, machine: &str) -> Result<String, String> 
             "skill `{name}`: {folder} is not a folder Igris removes"
         ));
     }
+    let prefix = format!("{folder}/");
+    let others: Vec<&str> = entries
+        .iter()
+        .filter(|other| other.path.starts_with(&prefix) && other.path != entry.path)
+        .map(|other| other.path.as_str())
+        .collect();
+    if !others.is_empty() {
+        return Err(format!(
+            "skill `{name}`: {folder} also holds other workspace files ({}); move the skill to a folder of its own first",
+            others.join(", ")
+        ));
+    }
     fs::remove_dir_all(&full).map_err(|error| format!("cannot remove {folder}: {error}"))?;
     space::check(root)?;
     space_sync::commit_paths(
@@ -497,6 +509,20 @@ mod tests {
         .expect_err("unknown scope");
         assert!(error.contains("nope"), "{error}");
         assert!(!s.root.join("skills/scoped").exists());
+    }
+
+    #[test]
+    fn remove_refuses_a_folder_holding_other_workspace_files() {
+        let s = setup("remove-shared");
+        let dir = s.root.join("contexts/personal");
+        fs::write(
+            dir.join("SKILL.md"),
+            "---\nname: personal\ndescription: d\n---\n",
+        )
+        .expect("skill in a context folder");
+        let error = remove(&s.root, "personal", "m").expect_err("refused");
+        assert!(error.contains("other workspace files"), "{error}");
+        assert!(dir.join("context.toml").is_file(), "nothing removed");
     }
 
     #[test]

@@ -517,6 +517,33 @@ pub fn apply(
                 }
                 let scope = types::Scope::parse(item.scope.as_deref().unwrap_or("all"))
                     .map_err(|error| format!("`{}`: {error}", item.source))?;
+                let existing = root.join(&destination);
+                if fs::symlink_metadata(&existing).is_ok() {
+                    if item.action == "add" {
+                        return Err(format!(
+                            "`{}`: {destination} already exists; set action = \"take\" to replace it, or choose another destination",
+                            item.source
+                        ));
+                    }
+                    let name = item
+                        .source
+                        .trim_end_matches('/')
+                        .rsplit('/')
+                        .next()
+                        .unwrap_or_default();
+                    let same = fs::symlink_metadata(&existing)
+                        .is_ok_and(|metadata| metadata.is_dir())
+                        && fs::read_to_string(existing.join(SKILL_FILE))
+                            .ok()
+                            .and_then(|text| skill::header(&text).ok())
+                            .is_some_and(|header| header.name == name);
+                    if !same {
+                        return Err(format!(
+                            "`{}`: {destination} is not the skill `{name}`: Igris replaces only that skill's folder",
+                            item.source
+                        ));
+                    }
+                }
                 skill_writes.push((index, destination, source_path, scope));
             }
             "add" | "update" | "take" | "both" | "merge" => {
@@ -1038,6 +1065,32 @@ mod tests {
             scan.entries
                 .iter()
                 .any(|entry| entry.id.as_deref() == Some("pdf"))
+        );
+    }
+
+    #[test]
+    fn a_skill_never_replaces_a_folder_that_is_not_that_skill() {
+        let s = setup("skill-overwrite");
+        skill_source(&s);
+        let mut plan = plan(&s.root, &s.source, "claude", &s.state).expect("plan");
+        let index = plan
+            .items
+            .iter()
+            .position(|item| item.kind == "skill")
+            .expect("skill item");
+        plan.items[index].destination = Some("contexts/personal".to_owned());
+        let error = apply(&s.root, &s.registry, &s.state, &plan, "m").expect_err("refused");
+        assert!(error.contains("contexts/personal"), "{error}");
+        assert!(
+            s.root.join("contexts/personal/context.toml").is_file(),
+            "nothing removed"
+        );
+        plan.items[index].action = "take".to_owned();
+        let error = apply(&s.root, &s.registry, &s.state, &plan, "m").expect_err("refused");
+        assert!(error.contains("not the skill"), "{error}");
+        assert!(
+            s.root.join("contexts/personal/context.toml").is_file(),
+            "nothing removed"
         );
     }
 
