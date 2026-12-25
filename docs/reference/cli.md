@@ -443,6 +443,8 @@ Every node's tasks in one view.
 igris fleet [--group NAME] [--json] [--follow]
 ```
 
+Each node line is followed by what it runs: its harnesses, each with the model profiles it offers (`runs: claude-code, opencode (kimi, sonnet)`).
+
 ### igris group notes / igris group note
 
 Read or add to a group's board.

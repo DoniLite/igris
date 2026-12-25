@@ -480,7 +480,26 @@ async fn health(
         "grants": grants,
         "relation": relation.map_or("foreign", |axum::Extension(relation)| relation.as_str()),
         "workspace": state.ownership().identity,
+        "offers": offers_for(&state, &peer, &now),
     }))
+}
+
+/// What this node runs, for a peer that may launch tasks somewhere here
+/// (spec 0023): harnesses and the model profiles each offers; `null`
+/// otherwise, so a peer without `tasks` learns nothing of it.
+fn offers_for(state: &PeerState, peer: &Peer, now: &str) -> Value {
+    let launches = peer
+        .grants
+        .iter()
+        .any(|grant| grant.active(now) && grant.capabilities.contains(&Capability::Tasks));
+    if !launches {
+        return Value::Null;
+    }
+    let Ok(registry) = registry::load(&state.registry_path) else {
+        return Value::Null;
+    };
+    let found = |program: &str| igris::adapters::program::find(program).is_some();
+    json!(crate::tasks::offers(&registry, &state.executors, &found))
 }
 
 fn error(status: StatusCode, message: &str) -> Response {
@@ -1396,9 +1415,17 @@ mod tests {
         assert_eq!(plain["relation"], "foreign", "no workspace said: {plain}");
         assert_eq!(plain["grants"], json!([]));
         assert_eq!(plain["workspace"], identity.as_str());
+        assert!(
+            plain["offers"].is_null(),
+            "no tasks grant, nothing of what runs here: {plain}"
+        );
         client.identity.workspace = Some(identity.clone());
         let mine = health(&client.identity);
         assert_eq!(mine["relation"], "mine", "{mine}");
+        assert!(
+            mine["offers"].is_object(),
+            "my machine may launch tasks: {mine}"
+        );
         let organizations: Vec<&str> = mine["grants"]
             .as_array()
             .expect("grants")

@@ -221,6 +221,9 @@ fn render_raw(fleet: &Value) -> String {
                 "  listed in your workspace but follows another workspace: check it, or `igris node disown {id}`\n"
             ));
         }
+        if let Some(runs) = runs(&node["offers"]) {
+            out.push_str(&format!("  runs: {runs}\n"));
+        }
         if let Some(problem) = node["error"].as_str() {
             if node["compatible"] == false {
                 out.push_str(&format!("  update needed: {problem}\n"));
@@ -247,6 +250,26 @@ fn render_raw(fleet: &Value) -> String {
         }
     }
     out
+}
+
+/// The harnesses a node runs, each with the model profiles it offers.
+fn runs(offers: &Value) -> Option<String> {
+    let offers = offers.as_object()?;
+    let each: Vec<String> = offers
+        .iter()
+        .map(|(harness, profiles)| {
+            let profiles: Vec<&str> = profiles
+                .as_array()
+                .map(|list| list.iter().filter_map(Value::as_str).collect())
+                .unwrap_or_default();
+            if profiles.is_empty() {
+                harness.clone()
+            } else {
+                format!("{harness} ({})", profiles.join(", "))
+            }
+        })
+        .collect();
+    Some(igris::domain::task::printable(&each.join(", ")))
 }
 
 #[cfg(test)]
@@ -290,6 +313,19 @@ mod tests {
         assert!(lines.contains(&"m/t-1: done".to_owned()), "{lines:?}");
         assert!(changes(&snapshot(&second), &snapshot(&second), &second, &second).is_empty());
         assert!(render(&second).contains("cloud: unreachable (refused)"));
+    }
+
+    #[test]
+    fn each_node_says_which_harnesses_it_runs_and_with_which_profiles() {
+        let mut fleet = view("running", "x", true);
+        fleet["nodes"][1]["offers"] = json!({"claude-code": [], "opencode": ["kimi", "sonnet"]});
+        let text = render(&fleet);
+        assert!(
+            text.contains("  runs: claude-code, opencode (kimi, sonnet)\n"),
+            "{text}"
+        );
+        fleet["nodes"][1]["offers"] = json!(null);
+        assert!(!render(&fleet).contains("runs:"), "{}", render(&fleet));
     }
 
     #[test]

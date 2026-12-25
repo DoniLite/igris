@@ -106,6 +106,26 @@ fn text_of<'a>(value: &'a Value, key: &str) -> &'a str {
     value[key].as_str().unwrap_or("-")
 }
 
+/// The harnesses a node runs, each with the model profiles it offers.
+fn runs_text(offers: &Value) -> Option<String> {
+    let offers = offers.as_object()?;
+    let each: Vec<String> = offers
+        .iter()
+        .map(|(harness, profiles)| {
+            let profiles: Vec<&str> = profiles
+                .as_array()
+                .map(|list| list.iter().filter_map(Value::as_str).collect())
+                .unwrap_or_default();
+            if profiles.is_empty() {
+                harness.clone()
+            } else {
+                format!("{harness} (model profiles: {})", profiles.join(", "))
+            }
+        })
+        .collect();
+    Some(format!("runs {}", each.join(", ")))
+}
+
 fn task_line(task: &Value) -> String {
     format!(
         "{} [{}] {} on {}: {}",
@@ -366,8 +386,11 @@ impl Server {
                     })
                     .filter_map(|capability| capability.as_str().map(str::to_owned))
                     .collect();
+                let runs = runs_text(&peer["offers"])
+                    .map(|runs| format!("; {runs}"))
+                    .unwrap_or_default();
                 format!(
-                    "{}{}: {}; this organization may use: {}",
+                    "{}{}: {}; this organization may use: {}{runs}",
                     text_of(peer, "id"),
                     if peer["relation"] == "mine" {
                         " (one of your machines)"
@@ -468,6 +491,16 @@ impl Server {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_agent_learns_which_profiles_each_node_offers() {
+        let offers = json!({"claude-code": [], "opencode": ["kimi", "sonnet"]});
+        assert_eq!(
+            runs_text(&offers).as_deref(),
+            Some("runs claude-code, opencode (model profiles: kimi, sonnet)")
+        );
+        assert_eq!(runs_text(&json!(null)), None);
+    }
 
     #[test]
     fn an_agent_sees_the_model_profile_of_a_task() {
