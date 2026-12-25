@@ -8,5 +8,6 @@ pub mod policy;
 pub mod redact;
 pub mod registry;
 pub mod session;
+pub mod skill;
 pub mod space;
 pub mod task;
