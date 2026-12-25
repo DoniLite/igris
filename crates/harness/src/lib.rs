@@ -8,6 +8,7 @@ pub mod apply;
 pub mod doctor;
 pub mod merge;
 pub mod setup;
+pub mod skills;
 
 use igris::domain::policy::PolicyRules;
 use igris::domain::task::Executor;
@@ -36,9 +37,35 @@ pub struct Harness {
     /// How Igris launches the harness for a task, without a person at the
     /// keyboard.
     pub executor: Option<fn() -> Executor>,
+    /// Where the harness reads skills, when it reads any.
+    pub skills: Option<SkillFolders>,
+}
+
+/// The folders a harness reads skills from, with `/`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SkillFolders {
+    /// Under the user configuration directory.
+    pub user: &'static str,
+    /// An older user folder, used when it exists and `user` does not.
+    pub legacy_user: Option<&'static str>,
+    /// Under a project checkout, when the harness reads one.
+    pub project: Option<&'static str>,
 }
 
 impl Harness {
+    /// The user skills folder under `config_dir`, if the harness reads one.
+    pub fn user_skills_dir(&self, config_dir: &Path) -> Option<PathBuf> {
+        let folders = self.skills?;
+        let main = config_dir.join(folders.user);
+        if let Some(legacy) = folders.legacy_user.map(|folder| config_dir.join(folder))
+            && legacy.is_dir()
+            && !main.is_dir()
+        {
+            return Some(legacy);
+        }
+        Some(main)
+    }
+
     /// The user configuration directory: the harness's own variable, else
     /// its folder under the home directory. An explicit `home` ignores the
     /// variable, for disposable setups.
@@ -150,6 +177,56 @@ pub fn command_line(exe: &str, args: &[&str]) -> String {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    fn harness(skills: Option<SkillFolders>) -> Harness {
+        Harness {
+            name: "test",
+            aliases: &[],
+            config_var: None,
+            config_home: &[".test"],
+            windows_local_data: None,
+            setup: |_, _| setup::Setup {
+                harness: "test",
+                files: Vec::new(),
+                registrations: Vec::new(),
+                manual: Vec::new(),
+                gaps: Vec::new(),
+                notes: Vec::new(),
+            },
+            adapter: None,
+            executor: None,
+            skills,
+        }
+    }
+
+    #[test]
+    fn the_user_skills_folder_falls_back_to_a_legacy_one_only_when_alone() {
+        let dir = std::env::temp_dir().join(format!("igris-skill-dirs-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let folders = harness(Some(SkillFolders {
+            user: "config/skills",
+            legacy_user: Some("antigravity/skills"),
+            project: Some(".agents/skills"),
+        }));
+        assert_eq!(
+            folders.user_skills_dir(&dir),
+            Some(dir.join("config/skills"))
+        );
+        std::fs::create_dir_all(dir.join("antigravity/skills")).expect("legacy");
+        assert_eq!(
+            folders.user_skills_dir(&dir),
+            Some(dir.join("antigravity/skills"))
+        );
+        std::fs::create_dir_all(dir.join("config/skills")).expect("main");
+        assert_eq!(
+            folders.user_skills_dir(&dir),
+            Some(dir.join("config/skills"))
+        );
+        assert_eq!(harness(None).user_skills_dir(&dir), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn command_lines_quote_an_executable_with_spaces() {
         assert_eq!(

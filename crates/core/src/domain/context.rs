@@ -272,6 +272,9 @@ pub struct Sources<'a> {
     /// One line about Igris itself on this machine, such as a release that
     /// could not be rebuilt with the owner's evolutions.
     pub evolution: Option<&'a str>,
+    /// One line about skill folders Igris added to this checkout that Git
+    /// does not track yet, for the person to decide about.
+    pub skills: Option<&'a str>,
     /// The package size, in bytes; see `PACKAGE_LIMIT`.
     pub limit: usize,
     /// Records of this project, newest first.
@@ -355,6 +358,9 @@ pub fn package(sources: &Sources<'_>) -> ContextPackage {
     }
     kits.extend(INTEGRATIONS.map(str::to_owned));
     sections.push(section("Kits", kits, 3, 700));
+    if let Some(line) = sources.skills {
+        sections.push(section("Skills", vec![line.to_owned()], 1, 600));
+    }
     if let Some(line) = sources.evolution {
         sections.push(section("Igris", vec![line.to_owned()], 1, 600));
     }
@@ -617,6 +623,7 @@ mod tests {
                 ideas_waiting: 0,
                 kits: 0,
                 evolution: None,
+                skills: None,
                 records: &[],
                 limit,
             })
@@ -695,6 +702,7 @@ mod tests {
             ideas_waiting: 0,
             kits: 0,
             evolution: None,
+            skills: None,
             records: &[],
             limit: PACKAGE_LIMIT,
         });
@@ -711,6 +719,32 @@ mod tests {
             text.contains("AGENTS.md") && text.contains("1 uncommitted"),
             "{text}"
         );
+    }
+
+    #[test]
+    fn untracked_skill_copies_are_announced() {
+        let package = package(&Sources {
+            project: &project(),
+            checkout: &Checkout::default(),
+            policy: None,
+            instructions: &[],
+            workspace_rules: &[],
+            documents: &[],
+            project_files: &[],
+            workspace: None,
+            ideas_waiting: 0,
+            kits: 0,
+            evolution: None,
+            skills: Some("Igris added skills: .claude/skills/pdf"),
+            records: &[],
+            limit: PACKAGE_LIMIT,
+        });
+        assert!(
+            titles(&package).contains(&"Skills"),
+            "{:?}",
+            titles(&package)
+        );
+        assert!(package.render().contains(".claude/skills/pdf"));
     }
 
     #[test]
@@ -740,6 +774,7 @@ mod tests {
             ideas_waiting: 0,
             kits: 0,
             evolution: None,
+            skills: None,
             records: &records,
             limit: PACKAGE_LIMIT,
         });
@@ -841,6 +876,7 @@ mod tests {
                 ideas_waiting: 99,
                 kits: 3,
                 evolution: None,
+                skills: None,
                 records: &records,
                 limit,
             });
@@ -892,6 +928,7 @@ mod tests {
             ideas_waiting: 0,
             kits: 0,
             evolution: None,
+            skills: None,
             records: &[],
             limit: PACKAGE_LIMIT,
         });
@@ -935,6 +972,7 @@ mod tests {
             ideas_waiting: 0,
             kits: 0,
             evolution: None,
+            skills: None,
             records: &[],
             limit: PACKAGE_LIMIT,
         });
@@ -983,6 +1021,7 @@ mod tests {
             ideas_waiting: 0,
             kits: 0,
             evolution: None,
+            skills: None,
             records: &[],
             limit: PACKAGE_LIMIT,
         });
@@ -1018,6 +1057,7 @@ mod tests {
                 ideas_waiting: 0,
                 kits: 0,
                 evolution,
+                skills: None,
                 records: &[],
                 limit: PACKAGE_LIMIT,
             })

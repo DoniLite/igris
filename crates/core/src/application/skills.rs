@@ -130,6 +130,12 @@ pub fn read_skill_file(file: &Path) -> Result<String, String> {
 /// a secret-like name or content, over 1 MB, a transcript or log), nothing
 /// is copied and every such file is named with its reason.
 pub fn copy_folder(source: &Path, destination: &Path) -> Result<(), String> {
+    copy_folder_except(source, destination, &[])
+}
+
+/// [`copy_folder`], leaving out the files at the top of `source` named in
+/// `skip`.
+pub fn copy_folder_except(source: &Path, destination: &Path, skip: &[&str]) -> Result<(), String> {
     if fs::symlink_metadata(destination).is_ok() {
         return Err(format!("{} already exists", destination.display()));
     }
@@ -141,6 +147,9 @@ pub fn copy_folder(source: &Path, destination: &Path) -> Result<(), String> {
         ));
     }
     for relative in files {
+        if skip.iter().any(|name| relative.as_os_str() == *name) {
+            continue;
+        }
         let target = destination.join(&relative);
         if let Some(parent) = target.parent() {
             fs::create_dir_all(parent)
@@ -191,6 +200,16 @@ pub fn contents(source: &Path) -> Result<(Vec<PathBuf>, Vec<String>), String> {
 /// A digest of a folder's files: their relative paths and bytes, sorted;
 /// links are not followed. Empty for a missing folder.
 pub fn folder_digest(folder: &Path) -> String {
+    folder_digest_except(folder, &[])
+}
+
+/// [`folder_digest`] of what an installed copy holds: without the skill's
+/// `skill.toml`.
+pub fn skill_digest(folder: &Path) -> String {
+    folder_digest_except(folder, &[SKILL_SETTINGS])
+}
+
+fn folder_digest_except(folder: &Path, skip: &[&str]) -> String {
     use sha2::{Digest, Sha256};
     let mut hasher = Sha256::new();
     let walker = ignore::WalkBuilder::new(folder)
@@ -206,6 +225,9 @@ pub fn folder_digest(folder: &Path) -> String {
         let Ok(relative) = item.path().strip_prefix(folder) else {
             continue;
         };
+        if skip.iter().any(|name| relative.as_os_str() == *name) {
+            continue;
+        }
         hasher.update(relative.to_string_lossy().replace('\\', "/").as_bytes());
         hasher.update([0]);
         hasher.update(Sha256::digest(fs::read(item.path()).unwrap_or_default()));
@@ -281,6 +303,95 @@ pub fn list(root: &Path) -> Result<Vec<Skill>, String> {
     }
     skills.sort_by(|a, b| a.name.cmp(&b.name));
     Ok(skills)
+}
+
+/// Where a skill is installed: the harnesses' user folders, or one
+/// checkout's project folders.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Target {
+    User,
+    Checkout { project: String, path: PathBuf },
+}
+
+/// One skill and one place it belongs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Placement {
+    pub name: String,
+    /// The skill's folder in the workspace.
+    pub source: PathBuf,
+    pub target: Target,
+}
+
+/// Where each workspace skill belongs, scoped exactly like rules: `all`
+/// goes to the user folders only, a narrower scope to the checkouts of the
+/// `projects` it covers. A project without a checkout here gets nothing.
+pub fn placements(
+    root: &Path,
+    projects: &[crate::domain::registry::Project],
+) -> Result<Vec<Placement>, String> {
+    let mut found = Vec::new();
+    for skill in list(root)? {
+        let source = root.join(&skill.path);
+        if skill.scope == Scope::All {
+            found.push(Placement {
+                name: skill.name,
+                source,
+                target: Target::User,
+            });
+            continue;
+        }
+        for project in projects {
+            if crate::application::context::rank(&skill.scope, project).is_some() {
+                found.push(Placement {
+                    name: skill.name.clone(),
+                    source: source.clone(),
+                    target: Target::Checkout {
+                        project: project.id.clone(),
+                        path: PathBuf::from(&project.path),
+                    },
+                });
+            }
+        }
+    }
+    Ok(found)
+}
+
+/// The copies of this project's scoped workspace skills in its checkout
+/// that Git shows as new (neither tracked nor ignored) and that still hold
+/// exactly the workspace's skill: folders Igris added that the person has
+/// not decided about yet. Relative to the checkout, with `/`.
+pub fn untracked_copies(root: &Path, project: &crate::domain::registry::Project) -> Vec<String> {
+    let checkout = Path::new(&project.path);
+    let mut found = Vec::new();
+    for placement in placements(root, std::slice::from_ref(project)).unwrap_or_default() {
+        let suffix = format!("skills/{}", placement.name);
+        let out = std::process::Command::new("git")
+            .arg("-C")
+            .arg(checkout)
+            .args(["ls-files", "--others", "--exclude-standard", "--"])
+            .arg(format!("*{suffix}/*"))
+            .output();
+        let Ok(out) = out else { continue };
+        if !out.status.success() {
+            continue;
+        }
+        let digest = skill_digest(&placement.source);
+        for line in String::from_utf8_lossy(&out.stdout).lines() {
+            let Some(end) = line.find(&format!("{suffix}/")) else {
+                continue;
+            };
+            let dir = &line[..end + suffix.len()];
+            if found.iter().any(|known: &String| known == dir) {
+                continue;
+            }
+            if folder_digest(&checkout.join(dir)) == digest {
+                found.push(dir.to_owned());
+            }
+        }
+    }
+    found.sort();
+    found.dedup();
+    found
 }
 
 /// Removes skill `name`'s folder from the workspace and commits it;
@@ -440,6 +551,120 @@ mod tests {
     }
 
     const PDF: &str = "name: pdf\ndescription: Fills PDF forms";
+
+    fn project(id: &str, context: &str, path: &Path) -> crate::domain::registry::Project {
+        crate::domain::registry::Project {
+            id: id.to_owned(),
+            organization: context.to_owned(),
+            remote: String::new(),
+            revision: String::new(),
+            path: path.display().to_string(),
+            active: false,
+        }
+    }
+
+    /// Writes skill `name` in the workspace, scoped by its `skill.toml`.
+    fn stored(root: &Path, name: &str, scope: &str) {
+        let dir = root.join("skills").join(name);
+        fs::create_dir_all(&dir).expect("dir");
+        fs::write(
+            dir.join("SKILL.md"),
+            format!("---\nname: {name}\ndescription: Does {name}\n---\n"),
+        )
+        .expect("SKILL.md");
+        if scope != "all" {
+            fs::write(
+                dir.join("skill.toml"),
+                format!("type = \"skill\"\nschema = 1\nscope = \"{scope}\"\n"),
+            )
+            .expect("settings");
+        }
+    }
+
+    #[test]
+    fn untracked_copies_lists_only_unchanged_uncommitted_workspace_skills() {
+        let s = setup("untracked");
+        stored(&s.root, "release", "context:acme");
+        let checkout = s.dir.join("app");
+        fs::create_dir_all(&checkout).expect("checkout");
+        let git = |args: &[&str]| {
+            assert!(
+                Command::new("git")
+                    .arg("-C")
+                    .arg(&checkout)
+                    .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+                    .args(args)
+                    .status()
+                    .expect("git")
+                    .success()
+            )
+        };
+        git(&["init", "-q"]);
+        let app = project("app", "acme", &checkout);
+        assert!(untracked_copies(&s.root, &app).is_empty());
+        copy_folder_except(
+            &s.root.join("skills/release"),
+            &checkout.join(".claude/skills/release"),
+            &[SKILL_SETTINGS],
+        )
+        .expect("copy");
+        fs::create_dir_all(checkout.join(".agents/skills/release")).expect("other");
+        fs::write(checkout.join(".agents/skills/release/SKILL.md"), "theirs").expect("other");
+        assert_eq!(
+            untracked_copies(&s.root, &app),
+            vec![".claude/skills/release".to_owned()]
+        );
+        let other = project("blog", "personal", &checkout);
+        assert!(untracked_copies(&s.root, &other).is_empty());
+        git(&["add", "."]);
+        git(&["commit", "-q", "-m", "keep"]);
+        assert!(untracked_copies(&s.root, &app).is_empty());
+    }
+
+    #[test]
+    fn placements_follow_scopes_like_rules() {
+        let s = setup("placements");
+        stored(&s.root, "pdf", "all");
+        stored(&s.root, "release", "context:acme");
+        stored(&s.root, "post", "project:blog");
+        stored(&s.root, "orphan", "project:gone");
+        let app = s.dir.join("app");
+        let blog = s.dir.join("blog");
+        let projects = [
+            project("app", "acme", &app),
+            project("blog", "personal", &blog),
+        ];
+        let mut found: Vec<(String, Target)> = placements(&s.root, &projects)
+            .expect("placements")
+            .into_iter()
+            .map(|placement| {
+                assert!(placement.source.is_absolute());
+                assert!(placement.source.join("SKILL.md").is_file());
+                (placement.name, placement.target)
+            })
+            .collect();
+        found.sort_by(|a, b| a.0.cmp(&b.0));
+        assert_eq!(
+            found,
+            vec![
+                ("pdf".to_owned(), Target::User),
+                (
+                    "post".to_owned(),
+                    Target::Checkout {
+                        project: "blog".to_owned(),
+                        path: blog.clone()
+                    }
+                ),
+                (
+                    "release".to_owned(),
+                    Target::Checkout {
+                        project: "app".to_owned(),
+                        path: app.clone()
+                    }
+                ),
+            ]
+        );
+    }
 
     #[test]
     fn add_copies_the_folder_under_skills_and_commits_it() {

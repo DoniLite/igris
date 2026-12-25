@@ -379,7 +379,7 @@ Source: docs/guides/skills.md
 
 A skill teaches an agent one way of working: when to use it, what to do, and the scripts or references it needs. Claude Code, Codex, OpenCode, Hermes, and Antigravity all read skills in the same open format, a folder holding a `SKILL.md`. Igris keeps your skills in your workspace, once, so every machine you use has them, and gives each one a scope, like your rules.
 
-Installing workspace skills into each harness, per scope, comes in the next release. For now Igris keeps, checks, and syncs them.
+Igris then installs each skill into your harnesses where its scope applies, the way each harness reads skills natively.
 
 ## Before you start
 
@@ -432,6 +432,40 @@ igris space import C:/Users/me/my-skills --label skills
 ```
 
 Each folder holding a valid `SKILL.md` becomes one item of the plan: copied whole, `SKILL.md` unchanged, with a scope guessed from a parent folder named like one of your contexts, organizations, or projects. Change any scope in the plan before you apply it. A skill folder holding a file that cannot enter a workspace is skipped, with the reasons. Importing again shows only skills that changed; a changed skill is replaced whole.
+
+## Install into your harnesses
+
+```powershell
+igris skill sync            # preview
+igris skill sync --apply    # install
+```
+
+`igris setup` runs the same step, and the daemon runs it again whenever your workspace changes, so a skill you add on one machine reaches the others' harnesses on its own.
+
+- A skill scoped `all` goes to the user skills folder of each harness you set up: `~/.claude/skills/`, Codex's `skills/`, OpenCode's `skills/`, Hermes's `skills/igris/`, Antigravity's `config/skills/`.
+- A narrower scope goes to the project skills folders of the checkouts it covers, and nowhere else: `.claude/skills/` (Claude Code, OpenCode) and `.agents/skills/` (Codex, OpenCode, Antigravity). Hermes reads no project folder, so it gets only `all` skills; sync says so.
+- `skill.toml` stays in the workspace; the copy holds the skill's files only.
+
+Igris replaces or removes a copy only while it still holds what Igris wrote:
+
+- A copy you edited in place is kept and reported. Move the change into the workspace, or replace the copy with `igris skill sync --apply --force`.
+- A folder Igris did not write, such as a skill you installed another way under the same name, is left alone and reported.
+- A folder the repository tracks is left alone. If you commit a copy Igris added, it becomes yours: Igris never updates or removes it again.
+
+### In your repositories
+
+A copy in a checkout is a new folder Git sees. Igris says so after each install, and `igris doctor` and your agent's session context remind you until you decide:
+
+- commit it, so everyone working on the project gets the skill;
+- add it to `.gitignore`;
+- or keep it out of Git on this machine only:
+
+```powershell
+igris skill sync --hide C:/code/app     # writes .git/info/exclude, never .gitignore
+igris skill sync --unhide C:/code/app   # takes those lines out again
+```
+
+Hidden checkouts stay hidden for skills installed later. `igris setup --remove --apply` takes out every copy Igris still owns.
 
 ## On every machine
 
@@ -1265,6 +1299,18 @@ igris skill remove NAME
 
 `skill add` copies nothing when a file in the folder cannot enter a workspace (a link, a secret-like name or content, over 1 MB, a transcript or log) and names each one.
 
+### igris skill sync
+
+Installs the workspace's skills into each harness, by scope. Preview by default; `--apply` writes. `igris setup` runs the same step, and the daemon runs it after the workspace changes.
+
+```sh
+igris skill sync [--apply] [--force] [--harness NAME]... [--home DIR]
+igris skill sync --hide CHECKOUT     # keep Igris's skill folders in CHECKOUT out of Git
+igris skill sync --unhide CHECKOUT   # take those lines out again
+```
+
+A skill scoped `all` goes to each set-up harness's user skills folder. A narrower scope goes to the project skills folders (`.claude/skills/`, `.agents/skills/`) of the checkouts it covers, never to the user folders. A copy is replaced or removed only while it still holds what Igris wrote: an edited copy waits for `--force`, a folder Igris did not write and a folder the repository tracks are left alone, and a copy you commit becomes yours. New folders in a checkout are announced; commit them, add them to `.gitignore`, or hide them with `--hide`, which writes `.git/info/exclude`, never `.gitignore`.
+
 ## Kits
 
 ### igris kit new / igris kit list / igris kit show
@@ -2055,6 +2101,20 @@ On a machine that already has Igris, setup first lists what it finds (the regist
 | Daemon (target `daemon`) | start at logon: the `Igris` value of `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` through `reg` (Windows), `~/.config/systemd/user/igris.service` enabled with `systemctl --user enable` (Linux), `~/Library/LaunchAgents/dev.igris.daemon.plist` (macOS) | starting it now with `igris daemon start` |
 
 Harness directories follow `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, and `HERMES_HOME`, then the user's home; on Windows, Hermes's default home is `%LOCALAPPDATA%\hermes`. Harnesses whose directory does not exist are skipped unless named with `--harness`; the daemon target is always set up, alone with `--harness daemon`. Igris owns a unit or agent file whole: it replaces or removes the file only while it still holds what Igris wrote, and leaves an edited file alone. Igris registers the Claude Code MCP server only when `claude mcp get igris` finds none, records that it did, and removes it on `--remove` only if it is still its own; a server you registered yourself is reported and left alone. `--home DIR` replaces the home directory and ignores those variables, to try setup in a throwaway directory; with `--home`, Igris never runs a harness CLI, because that CLI would change your real configuration, and only shows the command; `--exe PATH` sets the executable the entries call (default: the running `igris`).
+
+### Skill folders
+
+`igris setup` and `igris skill sync` install workspace skills (see [the skills guide](../guides/skills.md)). Igris records each copy with a digest of its files under `state/setup/skills.json` and changes or removes only copies that still match.
+
+| Harness | User folder (under its configuration directory) | Project folder (in a checkout) |
+|---|---|---|
+| Claude Code | `skills/` | `.claude/skills/` |
+| Codex | `skills/` | `.agents/skills/` |
+| OpenCode | `skills/` | `.agents/skills/` (it also reads `.claude/skills/`) |
+| Hermes | `skills/igris/` | none: scoped skills do not reach it |
+| Antigravity CLI | `config/skills/`, or `antigravity/skills/` when only that one exists | `.agents/skills/` |
+
+A project folder several harnesses share is written once. In a checkout, Igris writes only where the repository tracks nothing, never follows a link, and skips a checkout that is not a Git repository.
 
 The MVP exposes Igris through a local MCP stdio process. Configure the executable path for each machine. The process resolves the registered project that contains the harness's active directory, or `--root` when supplied, and keeps that session's record in Igris memory. Each harness session starts its own server process.
 

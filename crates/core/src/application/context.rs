@@ -114,6 +114,16 @@ pub fn resolve(inputs: &Inputs<'_>) -> Result<ContextPackage, String> {
             "- {message} (`igris project check` shows every problem)"
         )),
     }
+    let skills_line = inputs.space.and_then(|space_root| {
+        let copies = crate::application::skills::untracked_copies(space_root, project);
+        (!copies.is_empty()).then(|| {
+            format!(
+                "Igris added skills to this checkout that Git does not track yet: {}. Tell the person: they may commit them, add them to .gitignore, or run `igris skill sync --hide {}`.",
+                copies.join(", "),
+                project.path
+            )
+        })
+    });
     let notice = inputs
         .registry_path
         .and_then(crate::application::rebuild::notice);
@@ -129,6 +139,7 @@ pub fn resolve(inputs: &Inputs<'_>) -> Result<ContextPackage, String> {
         ideas_waiting,
         kits: crate::application::kits::list(inputs.space, Some(root)).len(),
         evolution: notice.as_deref(),
+        skills: skills_line.as_deref(),
         records: &records,
         limit: inputs.limit,
     }))
@@ -136,7 +147,7 @@ pub fn resolve(inputs: &Inputs<'_>) -> Result<ContextPackage, String> {
 
 /// How narrow a scope is for `project`, or `None` when it does not apply:
 /// another project's or another context's files never reach the package.
-fn rank(scope: &Scope, project: &Project) -> Option<(u8, String)> {
+pub(crate) fn rank(scope: &Scope, project: &Project) -> Option<(u8, String)> {
     match scope {
         Scope::Project(id) if *id == project.id => Some((0, format!("project {id}"))),
         Scope::Context(id) if *id == project.organization => Some((1, format!("context {id}"))),

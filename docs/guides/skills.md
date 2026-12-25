@@ -7,7 +7,7 @@ description: Keep the skills your agents use once, in your workspace, each with 
 
 A skill teaches an agent one way of working: when to use it, what to do, and the scripts or references it needs. Claude Code, Codex, OpenCode, Hermes, and Antigravity all read skills in the same open format, a folder holding a `SKILL.md`. Igris keeps your skills in your workspace, once, so every machine you use has them, and gives each one a scope, like your rules.
 
-Installing workspace skills into each harness, per scope, comes in the next release. For now Igris keeps, checks, and syncs them.
+Igris then installs each skill into your harnesses where its scope applies, the way each harness reads skills natively.
 
 ## Before you start
 
@@ -60,6 +60,40 @@ igris space import C:/Users/me/my-skills --label skills
 ```
 
 Each folder holding a valid `SKILL.md` becomes one item of the plan: copied whole, `SKILL.md` unchanged, with a scope guessed from a parent folder named like one of your contexts, organizations, or projects. Change any scope in the plan before you apply it. A skill folder holding a file that cannot enter a workspace is skipped, with the reasons. Importing again shows only skills that changed; a changed skill is replaced whole.
+
+## Install into your harnesses
+
+```powershell
+igris skill sync            # preview
+igris skill sync --apply    # install
+```
+
+`igris setup` runs the same step, and the daemon runs it again whenever your workspace changes, so a skill you add on one machine reaches the others' harnesses on its own.
+
+- A skill scoped `all` goes to the user skills folder of each harness you set up: `~/.claude/skills/`, Codex's `skills/`, OpenCode's `skills/`, Hermes's `skills/igris/`, Antigravity's `config/skills/`.
+- A narrower scope goes to the project skills folders of the checkouts it covers, and nowhere else: `.claude/skills/` (Claude Code, OpenCode) and `.agents/skills/` (Codex, OpenCode, Antigravity). Hermes reads no project folder, so it gets only `all` skills; sync says so.
+- `skill.toml` stays in the workspace; the copy holds the skill's files only.
+
+Igris replaces or removes a copy only while it still holds what Igris wrote:
+
+- A copy you edited in place is kept and reported. Move the change into the workspace, or replace the copy with `igris skill sync --apply --force`.
+- A folder Igris did not write, such as a skill you installed another way under the same name, is left alone and reported.
+- A folder the repository tracks is left alone. If you commit a copy Igris added, it becomes yours: Igris never updates or removes it again.
+
+### In your repositories
+
+A copy in a checkout is a new folder Git sees. Igris says so after each install, and `igris doctor` and your agent's session context remind you until you decide:
+
+- commit it, so everyone working on the project gets the skill;
+- add it to `.gitignore`;
+- or keep it out of Git on this machine only:
+
+```powershell
+igris skill sync --hide C:/code/app     # writes .git/info/exclude, never .gitignore
+igris skill sync --unhide C:/code/app   # takes those lines out again
+```
+
+Hidden checkouts stay hidden for skills installed later. `igris setup --remove --apply` takes out every copy Igris still owns.
 
 ## On every machine
 
