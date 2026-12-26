@@ -1790,16 +1790,10 @@ mod tests {
         );
 
         // A cache outliving the grant it came with is never used.
-        let folder = registry
+        let cache = registry
             .parent()
             .expect("dir")
-            .join("cache/organizations/acme");
-        let cache = std::fs::read_dir(&folder)
-            .expect("cache folder")
-            .flatten()
-            .next()
-            .expect("cache file")
-            .path();
+            .join("cache/organizations/acme/billing.json");
         let mut saved: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(&cache).expect("cache")).expect("json");
         saved["until"] = serde_json::json!("2020-01-01T00:00:00Z");
