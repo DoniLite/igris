@@ -482,6 +482,7 @@ mod tests {
             path: space.display().to_string(),
             remote: None,
             keep_days: None,
+            auto_sync: None,
         });
         let mut flagged = fake(&scratch.dir, "echo", "echo", Output::Text);
         flagged.model_flag = Some("--model".to_owned());
@@ -522,6 +523,7 @@ mod tests {
             path: space.display().to_string(),
             remote: None,
             keep_days: None,
+            auto_sync: None,
         });
         let mut flagged = fake(&scratch.dir, "echo", "echo", Output::Text);
         flagged.model_flag = Some("--model".to_owned());

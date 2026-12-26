@@ -155,64 +155,102 @@ pub fn serve(listener: TcpListener, config: Config) -> Result<(), String> {
     })
 }
 
-/// How often the daemon looks at the workspace's remote.
-const WORKSPACE_FETCH: std::time::Duration = std::time::Duration::from_secs(15 * 60);
-
-/// Keeps the workspace up to date with its remote (spec 0008 W3): commits
-/// and trees only, documents stay on the remote until asked for, and a
-/// local change waits for `igris space sync`. Never prompts; failures wait
-/// for the next round. Whenever the workspace's commit changes, and once
-/// at start, it has the CLI install the workspace's skills again (spec
-/// 0018 S2); the installing itself is the CLI's.
+/// Follows the owner's workspace (spec 0025 R1, after spec 0008 W3):
+/// local changes are committed and pushed once they settle, the remote's
+/// commits are taken every two minutes, and documents stay on the remote
+/// until asked for. `[workspace] auto_sync = false` leaves local changes to
+/// `igris space sync`. Never prompts; failures wait for the next round and
+/// are written to the activity log. Whenever the workspace's commit
+/// changes, and once at start, it has the CLI install the workspace's
+/// skills again (spec 0018 S2); the installing itself is the CLI's.
 async fn follow_workspace(registry_path: std::path::PathBuf, state_dir: std::path::PathBuf) {
-    let mut first = true;
+    use crate::workspace::{WATCH_EVERY, Watch};
+    let mut watch = Watch::new(std::time::Instant::now());
     let mut installed_for: Option<String> = None;
     loop {
-        let wait = if first {
-            std::time::Duration::from_secs(60)
-        } else {
-            WORKSPACE_FETCH
-        };
-        first = false;
-        tokio::time::sleep(wait).await;
+        tokio::time::sleep(WATCH_EVERY).await;
         let (path, state) = (registry_path.clone(), state_dir.clone());
-        let last = installed_for.clone();
         let done = tokio::task::spawn_blocking(move || {
-            let registry = igris::application::registry::load_if_exists(&path)
-                .ok()
-                .flatten()?;
-            let root = registry.space_root()?.to_path_buf();
-            let _ = igris::application::space_sync::background_fetch(&root);
-            // Files fetched on demand and left unread go back (spec 0025 R0).
-            let keep_days = registry
-                .workspace
-                .as_ref()
-                .and_then(|workspace| workspace.keep_days)
-                .unwrap_or(igris::domain::registry::KEEP_DAYS);
-            let _ = igris::application::space_sync::forget_unread(
-                &root,
-                keep_days,
-                igris::adapters::clock::unix_now(),
-            );
-            let head = igris::adapters::git::head(&root);
-            if !needs_skill_sync(last.as_deref(), head.as_deref()) {
-                return None;
-            }
-            let exe = std::env::current_exe().ok()?;
-            let installed = skill_sync_command(&exe, &path, &state)
-                .stdin(std::process::Stdio::null())
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .status()
-                .is_ok_and(|status| status.success());
-            // A failed install is tried again next round.
-            installed.then_some(head).flatten()
+            let installed = follow_step(&mut watch, &path, &state, installed_for);
+            (watch, installed)
         })
         .await;
-        if let Ok(Some(head)) = done {
-            installed_for = Some(head);
+        match done {
+            Ok((kept, installed)) => {
+                watch = kept;
+                installed_for = installed;
+            }
+            // A panicking step loses its memory; the next one starts over.
+            Err(_) => {
+                watch = Watch::new(std::time::Instant::now());
+                installed_for = None;
+            }
         }
     }
+}
+
+/// One look at the workspace; the commit skills are installed for.
+fn follow_step(
+    watch: &mut crate::workspace::Watch,
+    registry_path: &std::path::Path,
+    state_dir: &std::path::Path,
+    installed_for: Option<String>,
+) -> Option<String> {
+    use crate::workspace::{Action, note, round_lines};
+    use igris::application::space_sync;
+    let Some(registry) = igris::application::registry::load_if_exists(registry_path)
+        .ok()
+        .flatten()
+    else {
+        return installed_for;
+    };
+    let Some(root) = registry.space_root().map(std::path::Path::to_path_buf) else {
+        return installed_for;
+    };
+    let settings = registry.workspace.as_ref();
+    let auto = settings.and_then(|workspace| workspace.auto_sync) != Some(false);
+    let now = std::time::Instant::now();
+    if watch.decide(&space_sync::status(&root), now, auto) == Action::Wait {
+        return installed_for;
+    }
+    if auto {
+        match space_sync::auto_round(&root, &registry.machine.id) {
+            Ok(round) => round_lines(&round)
+                .iter()
+                .for_each(|line| note(state_dir, line)),
+            Err(error) => note(state_dir, &format!("workspace: the round failed: {error}")),
+        }
+    } else if space_sync::background_fetch(&root).unwrap_or(false) {
+        note(state_dir, "workspace: took the remote's changes");
+    }
+    // Files fetched on demand and left unread go back (spec 0025 R0).
+    let keep_days = settings
+        .and_then(|workspace| workspace.keep_days)
+        .unwrap_or(igris::domain::registry::KEEP_DAYS);
+    for path in space_sync::forget_unread(&root, keep_days, igris::adapters::clock::unix_now())
+        .unwrap_or_default()
+    {
+        note(
+            state_dir,
+            &format!("workspace: {path} went back to the remote, unread for {keep_days} days"),
+        );
+    }
+    watch.ran(&space_sync::status(&root), std::time::Instant::now());
+    let head = igris::adapters::git::head(&root);
+    if !needs_skill_sync(installed_for.as_deref(), head.as_deref()) {
+        return installed_for;
+    }
+    let Ok(exe) = std::env::current_exe() else {
+        return installed_for;
+    };
+    let installed = skill_sync_command(&exe, registry_path, state_dir)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success());
+    // A failed install is tried again next round.
+    if installed { head } else { installed_for }
 }
 
 /// Skills are installed again when the workspace has a commit they were
