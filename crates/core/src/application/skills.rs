@@ -23,6 +23,8 @@ pub struct Skill {
     pub scope: Scope,
     /// The skill's folder, relative to the workspace root, with `/`.
     pub path: String,
+    /// The `/` command it is offered as, if any (spec 0025 R5).
+    pub command: Option<String>,
 }
 
 /// Copies the skill in `folder` to `skills/<name>/` in the workspace, with
@@ -130,6 +132,7 @@ pub(crate) fn add_with_source(
         })
         .and_then(|entry| entry.scope.clone());
     Ok(Skill {
+        command: Some(header.name.clone()),
         name: header.name,
         description: header.description,
         scope: stored.or(scope).unwrap_or(Scope::All),
@@ -505,11 +508,17 @@ fn skill_of(root: &Path, entry: &Entry, scope: Scope) -> Result<Skill, String> {
     let text = fs::read_to_string(root.join(&entry.path))
         .map_err(|error| format!("cannot read {}: {error}", entry.path))?;
     let header = skill::header(&text).map_err(|(_, message)| message)?;
+    let settings = fs::read_to_string(root.join(&folder).join(SKILL_SETTINGS))
+        .ok()
+        .and_then(|text| text.parse::<toml::Table>().ok())
+        .unwrap_or_default();
+    let command = skill::command(&settings, &header.name)?;
     Ok(Skill {
         name: header.name,
         description: header.description,
         scope,
         path: folder,
+        command,
     })
 }
 

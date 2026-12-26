@@ -25,6 +25,15 @@ pub const HARNESS: Harness = Harness {
     setup,
     executor: Some(executor),
     adapter: Some(ADAPTER),
+    skill_commands: Some(harness::SkillCommands {
+        // OpenCode reads skills but offers commands from this folder
+        // (opencode.ai/docs/commands); MCP prompts reach it as `igris:...`.
+        folder: "commands",
+        builtin: &[
+            "compact", "connect", "details", "editor", "exit", "export", "help", "init", "models",
+            "new", "redo", "sessions", "share", "themes", "undo", "unshare",
+        ],
+    }),
     skills: Some(harness::SkillFolders {
         user: "skills",
         legacy_user: None,

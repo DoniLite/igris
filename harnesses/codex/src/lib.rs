@@ -26,6 +26,7 @@ pub const HARNESS: Harness = Harness {
     setup,
     executor: Some(executor),
     adapter: Some(ADAPTER),
+    skill_commands: None,
     skills: Some(harness::SkillFolders {
         user: "skills",
         legacy_user: None,

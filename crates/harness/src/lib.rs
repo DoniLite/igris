@@ -5,6 +5,7 @@
 //! replaces only those, so entries a person wrote are never changed.
 
 pub mod apply;
+pub mod commands;
 pub mod doctor;
 pub mod mcp;
 pub mod merge;
@@ -42,6 +43,18 @@ pub struct Harness {
     pub skills: Option<SkillFolders>,
     /// How the harness keeps MCP servers, for the workspace's servers.
     pub mcp: Option<mcp::McpFormat>,
+    /// Where Igris writes a `/` command per skill, for a harness that does
+    /// not offer skills as commands itself (spec 0025 R5).
+    pub skill_commands: Option<SkillCommands>,
+}
+
+/// A harness's own commands folder, for commands that load a skill.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SkillCommands {
+    /// Under the user configuration directory, with `/`.
+    pub folder: &'static str,
+    /// The harness's built-in commands, which a skill never shadows.
+    pub builtin: &'static [&'static str],
 }
 
 /// The folders a harness reads skills from, with `/`.
@@ -204,6 +217,7 @@ mod tests {
             },
             adapter: None,
             executor: None,
+            skill_commands: None,
             skills,
             mcp: None,
         }
