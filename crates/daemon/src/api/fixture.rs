@@ -117,6 +117,39 @@ impl Fixture {
         self.port
     }
 
+    /// The fixture's registry with a workspace that describes `app` as a
+    /// project of the organization Gurren.
+    pub(crate) fn with_workspace(&self) -> std::path::PathBuf {
+        let space = self.dir.join("space");
+        igris::application::space::init(
+            &space,
+            igris::domain::space::WorkspaceKind::Personal,
+            "Doni",
+        )
+        .expect("init");
+        fs::create_dir_all(space.join("organizations")).expect("orgs");
+        fs::write(
+            space.join("organizations/Gurren.toml"),
+            "type = \"organization\"\nschema = 1\nid = \"Gurren\"\n",
+        )
+        .expect("org");
+        fs::write(
+            space.join("organizations/app.toml"),
+            "type = \"project\"\nschema = 1\nid = \"app\"\nremote = \"r\"\norganization = \"Gurren\"\n",
+        )
+        .expect("project");
+        igris::application::space::check(&space).expect("check");
+        igris::application::space_sync::init_repo(&space).expect("git");
+        let registry = self.dir.join("registry.toml");
+        let mut text = fs::read_to_string(&registry).expect("registry");
+        text.push_str(&format!(
+            "[workspace]\npath = \"{}\"\n",
+            space.display().to_string().replace('\\', "/")
+        ));
+        fs::write(&registry, text).expect("registry");
+        space
+    }
+
     pub(crate) fn keystore_is_empty(&self) -> bool {
         self.keystore.0.lock().expect("memory").is_empty()
     }

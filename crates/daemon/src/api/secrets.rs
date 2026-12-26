@@ -163,37 +163,8 @@ mod tests {
 
     const VALUE: &str = "c00l1fy-api-v4lue-n0t-real";
 
-    /// The fixture's registry with a workspace that describes `app` as a
-    /// project of the organization Gurren.
     fn with_workspace(fixture: &Fixture) -> std::path::PathBuf {
-        let space = fixture.dir.join("space");
-        igris::application::space::init(
-            &space,
-            igris::domain::space::WorkspaceKind::Personal,
-            "Doni",
-        )
-        .expect("init");
-        fs::create_dir_all(space.join("organizations")).expect("orgs");
-        fs::write(
-            space.join("organizations/Gurren.toml"),
-            "type = \"organization\"\nschema = 1\nid = \"Gurren\"\n",
-        )
-        .expect("org");
-        fs::write(
-            space.join("organizations/app.toml"),
-            "type = \"project\"\nschema = 1\nid = \"app\"\nremote = \"r\"\norganization = \"Gurren\"\n",
-        )
-        .expect("project");
-        igris::application::space::check(&space).expect("check");
-        igris::application::space_sync::init_repo(&space).expect("git");
-        let registry = fixture.dir.join("registry.toml");
-        let mut text = fs::read_to_string(&registry).expect("registry");
-        text.push_str(&format!(
-            "[workspace]\npath = \"{}\"\n",
-            space.display().to_string().replace('\\', "/")
-        ));
-        fs::write(&registry, text).expect("registry");
-        space
+        fixture.with_workspace()
     }
 
     #[test]

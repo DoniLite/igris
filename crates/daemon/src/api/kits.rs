@@ -62,6 +62,13 @@ struct CallRequest {
     /// The calling kit's source when it is someone else's (spec 0009 K7).
     #[serde(default)]
     source: String,
+    /// The caller's project, such as a task's, when its working folder
+    /// does not say it; the secrets a kit lists follow it (spec 0028 A2).
+    #[serde(default)]
+    project: Option<String>,
+    /// The caller's context with no project, likewise.
+    #[serde(default)]
+    context: Option<String>,
 }
 
 fn empty() -> Value {
@@ -79,14 +86,28 @@ async fn call(
     let request: CallRequest = serde_json::from_slice(&body)
         .map_err(|problem| Failure(StatusCode::BAD_REQUEST, format!("invalid call: {problem}")))?;
     blocking(move || {
+        let place = call_place(
+            &state,
+            request.project.as_deref(),
+            request.context.as_deref(),
+        )
+        .map_err(|message| Failure(StatusCode::UNPROCESSABLE_ENTITY, message))?;
+        let secrets = daemon_kits::KitSecrets {
+            keystore: state.config.keystore.as_ref(),
+            state: &state.config.state_dir,
+            place,
+        };
         let answer = daemon_kits::invoke(
             &state.config.registry_path,
             &name,
             &request.function,
             &request.arguments,
-            std::path::Path::new(&request.cwd),
-            &request.chain,
-            &request.source,
+            &daemon_kits::Caller {
+                cwd: std::path::Path::new(&request.cwd),
+                chain: &request.chain,
+                source: &request.source,
+                secrets: Some(&secrets),
+            },
         )
         .map_err(|message| Failure(StatusCode::UNPROCESSABLE_ENTITY, message))?;
         Ok(Json(
@@ -97,6 +118,38 @@ async fn call(
 }
 
 use crate::kits as daemon_kits;
+
+/// The project or context a caller names, as the place of its call.
+fn call_place(
+    state: &AppState,
+    project: Option<&str>,
+    context: Option<&str>,
+) -> Result<Option<igris::domain::registry::Project>, String> {
+    if project.is_none() && context.is_none() {
+        return Ok(None);
+    }
+    let registry = igris::application::registry::load_if_exists(&state.config.registry_path)?
+        .ok_or("no registry")?;
+    match (project, context) {
+        (Some(id), None) => registry
+            .projects
+            .iter()
+            .find(|known| known.id == id)
+            .cloned()
+            .map(Some)
+            .ok_or_else(|| format!("no project `{id}`")),
+        (None, Some(id)) => registry
+            .space_root()
+            .and_then(|root| {
+                igris::application::context::context_place_named(root, id)
+                    .ok()
+                    .flatten()
+            })
+            .map(Some)
+            .ok_or_else(|| format!("no context `{id}` in the workspace")),
+        _ => Err("name a project or a context, not both".to_owned()),
+    }
+}
 
 #[derive(Deserialize, Default)]
 #[serde(deny_unknown_fields)]
@@ -228,6 +281,103 @@ mod tests {
         fs::write(dir.join("extra.txt"), "x").expect("change");
         let (status, _) = fixture.call("POST", "/v1/kits/echo/call", Some(&body));
         assert_eq!(status, 422);
+    }
+
+    #[test]
+    fn a_kit_receives_the_secrets_it_lists_where_their_scope_covers_the_call() {
+        const VALUE: &str = "d3ploy-api-v4lue-n0t-real";
+        let fixture = Fixture::start("kits-secrets", None);
+        fixture.with_workspace();
+        for (id, scope, env) in [
+            ("gurren.deploy", "organization:Gurren", "DEPLOY_TOKEN"),
+            ("personal.key", "context:personal", "PERSONAL_KEY"),
+        ] {
+            let body = json!({"value": VALUE, "scope": scope, "env": env});
+            let (status, created) = fixture.call(
+                "POST",
+                &format!("/v1/secrets/{id}"),
+                Some(&body.to_string()),
+            );
+            assert_eq!(status, 201, "{created}");
+        }
+        let registry_path = fixture.dir.join("registry.toml");
+        let registry = igris::application::registry::load(&registry_path).expect("registry");
+        let checkout = std::path::Path::new(&registry.projects[0].path).to_path_buf();
+        let accepted = igris::application::kits::accepted_path(&registry_path);
+        for (name, listed) in [("deploy", "gurren.deploy"), ("greedy", "personal.key")] {
+            let dir = fixture.dir.join(format!("app/.igris/kits/{name}"));
+            fs::create_dir_all(&dir).expect("kit");
+            let run = if cfg!(windows) {
+                fs::write(
+                    dir.join("main.cmd"),
+                    "@echo off\r\necho token=%DEPLOY_TOKEN%\r\n",
+                )
+                .expect("script");
+                r#"["cmd", "/d", "/c", "{kit}\\main.cmd"]"#
+            } else {
+                fs::write(dir.join("main.sh"), "echo \"token=$DEPLOY_TOKEN\"\n").expect("script");
+                r#"["sh", "{kit}/main.sh"]"#
+            };
+            fs::write(
+                dir.join("kit.toml"),
+                format!("type = \"kit\"\nschema = 1\nname = \"{name}\"\nversion = \"0.1.0\"\n[runtime]\nkind = \"none\"\n[[functions]]\nname = \"go\"\nrun = {run}\n[uses]\nsecrets = [\"{listed}\"]\n"),
+            )
+            .expect("manifest");
+            let digest = igris::application::kits::digest(&dir).expect("digest");
+            igris::application::kits::accept(&accepted, &checkout, name, &digest).expect("accept");
+        }
+        let cwd = fixture.dir.join("app").display().to_string();
+        let body = json!({"function": "go", "cwd": cwd}).to_string();
+        let (status, answer) = fixture.call("POST", "/v1/kits/deploy/call", Some(&body));
+        assert_eq!(status, 200, "{answer}");
+        let output = answer["output"].as_str().unwrap_or("");
+        assert!(output.contains("token=[secret gurren.deploy]"), "{answer}");
+        assert!(!answer.to_string().contains(VALUE), "{answer}");
+        let (status, refused) = fixture.call("POST", "/v1/kits/greedy/call", Some(&body));
+        assert_eq!(status, 422, "{refused}");
+        assert!(
+            refused.to_string().contains("personal.key")
+                && refused.to_string().contains("context:personal"),
+            "{refused}"
+        );
+        let with = |place: serde_json::Value| {
+            let mut body = json!({"function": "go", "cwd": cwd});
+            body.as_object_mut()
+                .expect("object")
+                .extend(place.as_object().expect("place").clone());
+            body.to_string()
+        };
+        let (status, refused) = fixture.call(
+            "POST",
+            "/v1/kits/deploy/call",
+            Some(&with(json!({"context": "nowhere"}))),
+        );
+        assert_eq!(status, 422, "{refused}");
+        assert!(
+            refused.to_string().contains("no context `nowhere`"),
+            "{refused}"
+        );
+        let (status, refused) = fixture.call(
+            "POST",
+            "/v1/kits/deploy/call",
+            Some(&with(json!({"project": "app", "context": "personal"}))),
+        );
+        assert_eq!(status, 422, "{refused}");
+        assert!(refused.to_string().contains("not both"), "{refused}");
+        // A named place wins over the folder: the context folder `personal`
+        // does not cover Gurren's secret.
+        let (status, refused) = fixture.call(
+            "POST",
+            "/v1/kits/deploy/call",
+            Some(&with(json!({"context": "personal"}))),
+        );
+        assert_eq!(status, 422, "{refused}");
+        assert!(
+            refused
+                .to_string()
+                .contains("not given in context personal"),
+            "{refused}"
+        );
     }
 
     #[test]

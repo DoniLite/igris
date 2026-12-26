@@ -6,7 +6,9 @@
 
 use crate::tasks::tree;
 use igris::adapters::program;
+use igris::application::secrets::Given;
 use igris::domain::kit::{self, Manifest, RuntimeKind};
+use igris::domain::redact::Redactor;
 use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -83,6 +85,31 @@ pub struct Call<'a> {
     /// Where the kit comes from when it is someone else's: the kits it
     /// calls are looked for there only (`IGRIS_KIT_SOURCE`).
     pub source: Option<String>,
+    /// The secrets the kit lists and receives for this call (spec 0028
+    /// A2), hidden from its output and `calls.log`.
+    pub secrets: &'a [Given],
+}
+
+/// Who calls a kit: its working folder, the kits already calling and
+/// their source (a kit from someone else), and what gives it secrets.
+#[derive(Clone, Copy)]
+pub struct Caller<'a> {
+    pub cwd: &'a Path,
+    /// The kits already in the call chain, `IGRIS_CALL`.
+    pub chain: &'a str,
+    /// The calling kit's source when it is someone else's.
+    pub source: &'a str,
+    pub secrets: Option<&'a KitSecrets<'a>>,
+}
+
+/// What a call needs to give a kit the secrets it lists (spec 0028 A2).
+pub struct KitSecrets<'a> {
+    pub keystore: &'a dyn igris::application::secrets::Keystore,
+    /// The machine's state folder, which indexes the secret values.
+    pub state: &'a Path,
+    /// The call's place when the caller knows it, such as a task's;
+    /// otherwise the project or context folder holding the working folder.
+    pub place: Option<igris::domain::registry::Project>,
 }
 
 /// What a call gave back.
@@ -130,11 +157,15 @@ pub fn invoke(
     name: &str,
     function: &str,
     arguments: &serde_json::Value,
-    cwd: &Path,
-    chain: &str,
-    source: &str,
+    caller: &Caller<'_>,
 ) -> Result<Answer, String> {
     use igris::application::{kit_versions, kits, registry, space_sync};
+    let Caller {
+        cwd,
+        chain,
+        source,
+        secrets,
+    } = *caller;
     if chain.split(',').any(|called| called == name) {
         return Err(format!(
             "kit `{name}` is already in this call chain ({chain})"
@@ -318,6 +349,31 @@ pub fn invoke(
             ));
         }
     }
+    let source_key = shared_by.as_ref().map(|key| key.display().to_string());
+    let given = if manifest.uses.secrets.is_empty() {
+        Vec::new()
+    } else {
+        let gift = secrets
+            .ok_or_else(|| format!("kit `{name}` lists secrets, which this caller cannot give"))?;
+        let root = workspace.as_deref().ok_or_else(|| {
+            format!("kit `{name}` lists secrets, and this machine has no workspace")
+        })?;
+        let place = gift.place.clone().or_else(|| project.clone()).or_else(|| {
+            igris::application::context::context_place(root, &cwd)
+                .ok()
+                .flatten()
+        });
+        let origin = origin_of(source_key.as_deref());
+        igris::application::secrets::for_kit(
+            root,
+            gift.state,
+            gift.keystore,
+            place.as_ref(),
+            &manifest.uses.secrets,
+            origin,
+        )
+        .map_err(|message| format!("kit `{name}` not run: {message}"))?
+    };
     let mut untrusted: Vec<PathBuf> = registry
         .projects
         .iter()
@@ -343,7 +399,8 @@ pub fn invoke(
             .as_ref()
             .map(|project| project.organization.as_str()),
         registry: Some(registry_path),
-        source: shared_by.as_ref().map(|key| key.display().to_string()),
+        source: source_key,
+        secrets: &given,
     })
 }
 
@@ -681,6 +738,7 @@ pub fn call(call: &Call<'_>) -> Result<Answer, String> {
     }
     let (argv, stdin) = kit::command(function, &copy.display().to_string(), call.arguments);
     let mut command = launcher(call, &env, &argv)?;
+    give(&mut command, call.secrets);
     command
         .current_dir(call.cwd)
         .stdin(if stdin.is_some() {
@@ -696,7 +754,37 @@ pub fn call(call: &Call<'_>) -> Result<Answer, String> {
         stdin,
         Duration::from_secs(function.time_limit),
         &log,
+        &hiding(call.secrets),
     )
+}
+
+/// Where a kit comes from, by the key of its source: none for the person's
+/// own, `organization:ID` for a share, anything else for another workspace.
+fn origin_of(source: Option<&str>) -> igris::application::secrets::KitOrigin<'_> {
+    use igris::application::secrets::KitOrigin;
+    match source {
+        None => KitOrigin::Own,
+        Some(key) => match key.strip_prefix("organization:") {
+            Some(organization) => KitOrigin::Organization(organization),
+            None => KitOrigin::Elsewhere,
+        },
+    }
+}
+
+/// Gives the call's secrets to `command` under their variables.
+fn give(command: &mut Command, secrets: &[Given]) {
+    for secret in secrets {
+        command.env(&secret.env, &secret.value);
+    }
+}
+
+/// Hides the call's secret values from what it gives back.
+fn hiding(secrets: &[Given]) -> Redactor {
+    let pairs: Vec<(String, String)> = secrets
+        .iter()
+        .map(|secret| (secret.id.clone(), secret.value.clone()))
+        .collect();
+    Redactor::new(&pairs)
 }
 
 /// Runs a `docker` kit's function in a container of its image: the kit
@@ -724,6 +812,7 @@ fn call_container(
     );
     let args = container_args(call, copy, image.trim(), &container, &argv, stdin.is_some())?;
     let mut command = engine_command(call, &engine);
+    give(&mut command, call.secrets);
     command
         .args(&args)
         .current_dir(call.cwd)
@@ -739,6 +828,7 @@ fn call_container(
         stdin,
         Duration::from_secs(function.time_limit),
         &env.join("calls.log"),
+        &hiding(call.secrets),
     )?;
     if answer.timed_out {
         let _ = engine_command(call, &engine)
@@ -811,6 +901,7 @@ fn container_args(
     for name in ["IGRIS_KIT", "IGRIS_CALL"]
         .into_iter()
         .chain(call.manifest.uses.env.iter().map(String::as_str))
+        .chain(call.secrets.iter().map(|secret| secret.env.as_str()))
     {
         args.extend(["-e".to_owned(), name.to_owned()]);
     }
@@ -979,7 +1070,13 @@ fn setup_step(mut command: Command, env: &Path, what: &str) -> Result<(), String
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let answer = run(command, None, SETUP_LIMIT, &env.join("setup.log"))?;
+    let answer = run(
+        command,
+        None,
+        SETUP_LIMIT,
+        &env.join("setup.log"),
+        &Redactor::new(&[]),
+    )?;
     if answer.exit_code == Some(0) {
         Ok(())
     } else {
@@ -1126,6 +1223,7 @@ fn run(
     stdin: Option<String>,
     limit: Duration,
     log: &Path,
+    hide: &Redactor,
 ) -> Result<Answer, String> {
     tree::prepare(&mut command);
     let program = command.get_program().to_string_lossy().into_owned();
@@ -1167,6 +1265,7 @@ fn run(
     let (errors, _) = err
         .and_then(|handle| handle.join().ok())
         .unwrap_or_default();
+    let (output, errors) = (hide.redact(&output), hide.redact(&errors));
     if !errors.is_empty()
         && let Ok(mut file) = fs::OpenOptions::new().create(true).append(true).open(log)
     {
@@ -1273,6 +1372,15 @@ mod tests {
         manifest: &Manifest,
         arguments: serde_json::Value,
     ) -> Result<Answer, String> {
+        call_kit_given(scratch, manifest, arguments, &[])
+    }
+
+    fn call_kit_given(
+        scratch: &Scratch,
+        manifest: &Manifest,
+        arguments: serde_json::Value,
+        secrets: &[Given],
+    ) -> Result<Answer, String> {
         let digest = igris::application::kits::digest(&scratch.0.join("kit")).expect("digest");
         call(&Call {
             name: "k",
@@ -1289,6 +1397,7 @@ mod tests {
             organization: Some("Gurren"),
             registry: None,
             source: None,
+            secrets,
         })
     }
 
@@ -1324,6 +1433,7 @@ mod tests {
             organization: Some("Gurren"),
             registry: None,
             source: None,
+            secrets: &[],
         }
     }
 
@@ -1537,6 +1647,67 @@ mod tests {
     }
 
     #[test]
+    fn a_kit_gets_its_secrets_as_variables_and_never_shows_their_values() {
+        let scratch = scratch("secrets");
+        let manifest = kit(
+            &scratch.0.join("kit"),
+            "echo token=%KIT_SECRET%\necho failed with %KIT_SECRET% 1>&2",
+            "echo \"token=$KIT_SECRET\"\necho \"failed with $KIT_SECRET\" >&2",
+            30,
+        );
+        let given = [Given {
+            id: "deploy.token".to_owned(),
+            env: "KIT_SECRET".to_owned(),
+            value: "d3ploy-v4lue-xyz".to_owned(),
+        }];
+        let answer =
+            call_kit_given(&scratch, &manifest, serde_json::json!({}), &given).expect("call");
+        assert!(
+            answer.output.contains("token=[secret deploy.token]"),
+            "{answer:?}"
+        );
+        assert!(!answer.output.contains("v4lue"), "{answer:?}");
+        let digest = igris::application::kits::digest(&scratch.0.join("kit")).expect("digest");
+        let log = fs::read_to_string(
+            environment(&scratch.0.join("cache"), "k", &digest).join("calls.log"),
+        )
+        .expect("calls.log");
+        assert!(
+            log.contains("failed with [secret deploy.token]") && !log.contains("v4lue"),
+            "{log}"
+        );
+        let plain = call_kit(&scratch, &manifest, serde_json::json!({})).expect("call");
+        assert!(
+            !plain.output.contains("v4lue") && !plain.output.contains("[secret"),
+            "no secret unless given: {plain:?}"
+        );
+        let docker = docker_kit(&scratch.0.join("docker"), "", 30, "");
+        let mut call = docker_call(&scratch, &docker, "sha256:00");
+        call.secrets = &given;
+        let args = container_args(&call, &scratch.0, BUSYBOX, "c", &[], false).expect("args");
+        assert!(
+            args.windows(2)
+                .any(|pair| pair[0] == "-e" && pair[1] == "KIT_SECRET"),
+            "{args:?}"
+        );
+        assert!(!args.iter().any(|arg| arg.contains("v4lue")), "{args:?}");
+    }
+
+    #[test]
+    fn a_kit_s_source_bounds_the_secrets_it_may_receive() {
+        use igris::application::secrets::KitOrigin;
+        assert_eq!(origin_of(None), KitOrigin::Own);
+        assert_eq!(
+            origin_of(Some("organization:acme")),
+            KitOrigin::Organization("acme")
+        );
+        assert_eq!(
+            origin_of(Some("added:https://example.com/space.git")),
+            KitOrigin::Elsewhere
+        );
+    }
+
+    #[test]
     fn output_is_bounded_and_a_slow_function_is_ended() {
         let scratch = scratch("bounds");
         let manifest = kit(
@@ -1643,9 +1814,12 @@ mod tests {
                 "ada-hi",
                 "say",
                 &serde_json::json!({}),
-                &scratch.0,
-                "",
-                "",
+                &Caller {
+                    cwd: &scratch.0,
+                    chain: "",
+                    source: "",
+                    secrets: None,
+                },
             )
         };
         let waiting = call().expect_err("not accepted");
@@ -1738,9 +1912,12 @@ mod tests {
                 name,
                 "say",
                 &serde_json::json!({}),
-                &scratch.0,
-                "ada-relay",
-                &source,
+                &Caller {
+                    cwd: &scratch.0,
+                    chain: "ada-relay",
+                    source: &source,
+                    secrets: None,
+                },
             )
         };
         let elsewhere = from_relay("hi").expect_err("Ada's hi is not added");
@@ -1763,9 +1940,12 @@ mod tests {
             "relay",
             "say",
             &serde_json::json!({}),
-            &scratch.0,
-            "ada-hi",
-            &source,
+            &Caller {
+                cwd: &scratch.0,
+                chain: "ada-hi",
+                source: &source,
+                secrets: None,
+            },
         )
         .expect_err("hi declares nothing");
         assert!(undeclared.contains("does not declare"), "{undeclared}");
@@ -1814,9 +1994,12 @@ mod tests {
             "relay",
             "say",
             &serde_json::json!({}),
-            &scratch.0,
-            "relay-alt",
-            &source,
+            &Caller {
+                cwd: &scratch.0,
+                chain: "relay-alt",
+                source: &source,
+                secrets: None,
+            },
         )
         .expect_err("the same kit again");
         assert!(twice.contains("already in this call chain"), "{twice}");
@@ -1847,9 +2030,12 @@ mod tests {
                 "hi",
                 "say",
                 &serde_json::json!({}),
-                &scratch.0,
-                "",
-                "",
+                &Caller {
+                    cwd: &scratch.0,
+                    chain: "",
+                    source: "",
+                    secrets: None,
+                },
             )
         };
         // A draft runs where it was written, not elsewhere.

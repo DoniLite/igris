@@ -147,6 +147,10 @@ pub struct Uses {
     pub igris: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub env: Vec<String>,
+    /// Igris secrets the kit receives, by id, where their scope covers the
+    /// call (spec 0028 A2).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub secrets: Vec<String>,
 }
 
 /// Parses and validates a `kit.toml` document, reporting every problem found.
@@ -319,6 +323,11 @@ pub fn validate(text: &str) -> Result<Manifest, Vec<String>> {
             problems.push(format!(
                 "uses.env entry `{env}` is a model provider credential, which Igris never passes to a kit; give the kit an Igris secret under another name"
             ));
+        }
+    }
+    for secret in &manifest.uses.secrets {
+        if !is_plain_name(secret) {
+            problems.push(format!("uses.secrets entry `{secret}` must be a plain id"));
         }
     }
     if problems.is_empty() {
@@ -542,6 +551,28 @@ env = ["OCR_LANG"]
         assert_eq!(manifest.uses.kits, ["ocr"]);
         assert_eq!(manifest.uses.igris, ["context", "memory.search"]);
         assert_eq!(manifest.uses.env, ["OCR_LANG"]);
+    }
+
+    #[test]
+    fn a_kit_lists_the_igris_secrets_it_receives_by_id() {
+        let listing = VALID_MISE.replace(
+            "env = [\"OCR_LANG\"]",
+            "env = [\"OCR_LANG\"]\nsecrets = [\"coolify-gurren\", \"telegram.alerts\"]",
+        );
+        let manifest = validate(&listing).expect("valid");
+        assert_eq!(manifest.uses.secrets, ["coolify-gurren", "telegram.alerts"]);
+        let bad = VALID_MISE.replace(
+            "env = [\"OCR_LANG\"]",
+            "env = [\"OCR_LANG\"]\nsecrets = [\"../keys\"]",
+        );
+        let problems = validate(&bad).expect_err("not a plain id");
+        assert!(
+            problems
+                .iter()
+                .any(|problem| problem.contains("uses.secrets")),
+            "{problems:?}"
+        );
+        assert!(validate(VALID_MISE).expect("valid").uses.secrets.is_empty());
     }
 
     #[test]
