@@ -107,6 +107,41 @@ fn plan_for(args: &[String]) -> Result<Vec<Planned>, String> {
     skills::plan(&wanted, &places.state, false)
 }
 
+/// The skill step of a reconcile (spec 0025 R2, 0029 O1): once skills
+/// were installed on this machine, keeps them in step, an organization's
+/// shared skills included; edited copies are kept. The copies changed.
+pub(super) fn reconcile(args: &[String]) -> Result<Vec<String>, String> {
+    let places = locations(args)?;
+    if !skills::state_path(&places.state).exists() {
+        return Ok(Vec::new());
+    }
+    let (wanted, _, root) = wanted(args)?;
+    if root.is_none() {
+        return Ok(Vec::new());
+    }
+    let planned = skills::plan(&wanted, &places.state, false)?;
+    let changed: Vec<String> = planned
+        .iter()
+        .filter_map(|item| {
+            let verb = match item.step {
+                Step::Install => "installed",
+                Step::Update => "updated",
+                Step::Remove => "removed",
+                _ => return None,
+            };
+            Some(format!(
+                "skill {}: {verb} in {}",
+                item.name,
+                shown(&item.dir)
+            ))
+        })
+        .collect();
+    if !changed.is_empty() {
+        skills::apply(&planned, &places.state)?;
+    }
+    Ok(changed)
+}
+
 /// The copies the workspace's skills call for on this machine, notes on
 /// what cannot be installed, and the workspace root (none without a
 /// workspace).
@@ -183,8 +218,68 @@ fn wanted(args: &[String]) -> Result<Found, String> {
             }
         }
     }
+    // An organization's shared skills go to the checkouts of the projects
+    // its shares serve, never to a user folder (spec 0029 O1).
+    let own: Vec<String> = igris::application::skills::list(&root)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|skill| skill.name)
+        .collect();
+    for project in &loaded.projects {
+        let checkout = PathBuf::from(&project.path);
+        let Some(shared) = ::daemon::peer::shared_skills(&places.registry, &checkout) else {
+            continue;
+        };
+        let shared = match shared {
+            Ok(shared) => shared,
+            Err(note) => {
+                notes.push(format!("project {}: {note}", project.id));
+                continue;
+            }
+        };
+        notes.extend(
+            shared
+                .notes
+                .iter()
+                .map(|note| format!("project {}: {note}", project.id)),
+        );
+        wanted.extend(shared_wanted(&shared, &checkout, &project_folders, &own));
+    }
     notes.dedup();
     Ok((wanted, notes, Some(root)))
+}
+
+/// The copies an organization's shared skills call for in `checkout`: its
+/// harnesses' project folders only.
+fn shared_wanted(
+    shared: &::daemon::peer::SharedSkills,
+    checkout: &Path,
+    project_folders: &[&str],
+    own: &[String],
+) -> Vec<Wanted> {
+    let mut wanted = Vec::new();
+    for (name, source) in &shared.skills {
+        let installed = installed_name(&shared.organization, name, own);
+        for folder in project_folders {
+            wanted.push(Wanted {
+                name: installed.clone(),
+                source: source.clone(),
+                dir: checkout.join(folder).join(&installed),
+                checkout: Some(checkout.to_path_buf()),
+            });
+        }
+    }
+    wanted
+}
+
+/// The name a shared skill is installed under: its own, or
+/// `<organization>-<name>` when one of the person's skills has it.
+fn installed_name(organization: &str, name: &str, own: &[String]) -> String {
+    if own.iter().any(|mine| mine == name) {
+        format!("{organization}-{name}")
+    } else {
+        name.to_owned()
+    }
 }
 
 /// The doctor group of skill installs.

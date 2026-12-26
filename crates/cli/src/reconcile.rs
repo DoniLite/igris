@@ -110,6 +110,9 @@ pub(super) fn reconcile(args: &[String]) -> Result<Outcome, String> {
     outcome
         .changed
         .extend(super::mcp_install::reconcile_projects(args, &exe)?);
+    outcome
+        .changed
+        .extend(super::skill_install::reconcile(args)?);
     Ok(outcome)
 }
 

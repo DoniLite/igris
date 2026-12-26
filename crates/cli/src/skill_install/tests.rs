@@ -237,3 +237,95 @@ fn opencode_gets_a_command_per_skill_named_by_its_settings() {
     assert!(!bare.join(".config/opencode").exists());
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn a_shared_skill_goes_to_the_checkout_s_project_folders_under_a_free_name() {
+    use std::path::{Path, PathBuf};
+    let shared = ::daemon::peer::SharedSkills {
+        organization: "acme".to_owned(),
+        skills: vec![
+            ("review".to_owned(), PathBuf::from("/cache/acme/review")),
+            ("deploy".to_owned(), PathBuf::from("/cache/acme/deploy")),
+        ],
+        notes: Vec::new(),
+    };
+    let checkout = Path::new("/work/billing");
+    let wanted = super::shared_wanted(
+        &shared,
+        checkout,
+        &[".claude/skills", ".agents/skills"],
+        &["review".to_owned()],
+    );
+    let dirs: Vec<PathBuf> = wanted.iter().map(|copy| copy.dir.clone()).collect();
+    assert_eq!(
+        dirs,
+        [
+            checkout.join(".claude/skills/acme-review"),
+            checkout.join(".agents/skills/acme-review"),
+            checkout.join(".claude/skills/deploy"),
+            checkout.join(".agents/skills/deploy"),
+        ]
+    );
+    assert!(
+        wanted
+            .iter()
+            .all(|copy| copy.checkout.as_deref() == Some(checkout)),
+        "never a user folder"
+    );
+    assert_eq!(wanted[0].source, PathBuf::from("/cache/acme/review"));
+}
+
+#[test]
+fn a_reconcile_keeps_installed_skills_in_step_and_never_starts_on_its_own() {
+    let dir =
+        std::env::temp_dir().join(format!("igris-cli-skill-reconcile-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    let root = dir.join("space");
+    space::init(&root, WorkspaceKind::Personal, "Doni").expect("init");
+    skill(&root, "pdf", "all");
+    space::check(&root).expect("check");
+    space_sync::init_repo(&root).expect("repo");
+    let home = dir.join("home");
+    fs::create_dir_all(home.join(".claude")).expect("claude");
+    let registry = dir.join("registry.toml");
+    fs::write(
+        &registry,
+        format!(
+            "schema_version = 1\n[machine]\nid = \"m\"\nos = \"windows\"\n[control_plane]\nremote = \"r\"\nrevision = \"main\"\n[workspace]\npath = '{}'\n",
+            root.display()
+        ),
+    )
+    .expect("registry");
+    let (registry_arg, state, home_arg) = (
+        registry.display().to_string(),
+        dir.join("state").display().to_string(),
+        home.display().to_string(),
+    );
+    let args = strings(&[
+        "--path",
+        &registry_arg,
+        "--state",
+        &state,
+        "--home",
+        &home_arg,
+    ]);
+    assert!(
+        reconcile(&args).expect("reconcile").is_empty(),
+        "nothing before skills were ever installed here"
+    );
+    assert!(!home.join(".claude/skills/pdf").exists());
+    report(&args, true, false).expect("install");
+    let copy = home.join(".claude/skills/pdf/SKILL.md");
+    assert!(copy.is_file());
+    fs::write(
+        root.join("skills/pdf/SKILL.md"),
+        "---\nname: pdf\ndescription: Does pdf better\n---\n",
+    )
+    .expect("change");
+    let changed = reconcile(&args).expect("reconcile");
+    assert_eq!(changed.len(), 1, "{changed:?}");
+    assert!(changed[0].starts_with("skill pdf: updated"), "{changed:?}");
+    assert!(fs::read_to_string(&copy).expect("copy").contains("better"));
+    assert!(reconcile(&args).expect("again").is_empty(), "in step");
+    let _ = fs::remove_dir_all(&dir);
+}

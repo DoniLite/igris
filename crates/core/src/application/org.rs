@@ -43,6 +43,25 @@ pub struct Served {
     /// only (spec 0009 K6); their files come from `kit_files`.
     #[serde(default)]
     pub kits: Vec<SharedKit>,
+    /// Skills for the project's checkouts (spec 0029 O1); their files come
+    /// from `skill_files`.
+    #[serde(default)]
+    pub skills: Vec<SharedSkill>,
+}
+
+/// A skill a share offers: installed in the covered checkouts only.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SharedSkill {
+    pub name: String,
+    /// [`crate::application::skills::skill_digest`] of its folder.
+    pub digest: String,
+}
+
+/// A shared skill with its files, as the organization's node sends it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SkillFiles {
+    pub skill: SharedSkill,
+    pub files: Vec<KitFile>,
 }
 
 /// A kit a share offers: its published version, which a contributor's
@@ -133,6 +152,7 @@ pub fn serve(root: &Path, project: &str, granted: &[String]) -> Result<Vec<Serve
     let entries = space::scan(root)?.entries;
     let mut served = Vec::new();
     let mut budget = ANSWER_LIMIT;
+    let mut skills: Option<Vec<crate::application::skills::Skill>> = None;
     for entry in entries
         .iter()
         .filter(|entry| entry.file_type == FileType::Share)
@@ -158,9 +178,20 @@ pub fn serve(root: &Path, project: &str, granted: &[String]) -> Result<Vec<Serve
             documents: Vec::new(),
             policies: Vec::new(),
             kits: Vec::new(),
+            skills: Vec::new(),
         };
         let mut out_of_budget = false;
         for path in &share.include {
+            if let Some(skill) = skills
+                .get_or_insert_with(|| crate::application::skills::list(root).unwrap_or_default())
+                .iter()
+                .find(|skill| skill.path == *path)
+            {
+                if let Some(shared) = shared_skill(root, skill) {
+                    answer.skills.push(shared);
+                }
+                continue;
+            }
             if let Some(name) = included_kit(path) {
                 if let Some(kit) = shared_kit(root, name) {
                     if kit.manifest.len() > budget {
@@ -231,6 +262,87 @@ pub fn serve(root: &Path, project: &str, granted: &[String]) -> Result<Vec<Serve
         }
     }
     Ok(served)
+}
+
+/// A workspace skill as a share offers it, when every file of its folder
+/// may leave the workspace.
+fn shared_skill(root: &Path, skill: &crate::application::skills::Skill) -> Option<SharedSkill> {
+    let folder = root.join(&skill.path);
+    let (_, refused) = crate::application::skills::contents(&folder).ok()?;
+    refused.is_empty().then(|| SharedSkill {
+        name: skill.name.clone(),
+        digest: crate::application::skills::skill_digest(&folder),
+    })
+}
+
+/// The files of the shared skill `name`, when a share covering `project`
+/// (narrowed to `granted` unless empty) offers it: its folder without its
+/// `skill.toml`; refused when a file may not leave the workspace or the
+/// whole exceeds `KIT_FILES_LIMIT`.
+pub fn skill_files(
+    root: &Path,
+    project: &str,
+    granted: &[String],
+    name: &str,
+) -> Result<SkillFiles, String> {
+    use base64::Engine as _;
+    let skills = crate::application::skills::list(root)?;
+    let skill = skills
+        .iter()
+        .find(|skill| skill.name == name)
+        .filter(|skill| {
+            shares_for(root, project, granted)
+                .iter()
+                .any(|share| share.include.contains(&skill.path))
+        })
+        .ok_or_else(|| format!("no share for `{project}` offers a skill `{name}`"))?;
+    let folder = root.join(&skill.path);
+    let (paths, refused) = crate::application::skills::contents(&folder)?;
+    if let Some(reason) = refused.first() {
+        return Err(format!("skill `{name}` is not served: {reason}"));
+    }
+    let mut files = Vec::new();
+    let mut total = 0;
+    for path in paths {
+        let shown = path.to_string_lossy().replace('\\', "/");
+        if shown == crate::domain::skill::SKILL_SETTINGS {
+            continue;
+        }
+        let bytes = fs::read(folder.join(&path)).map_err(|error| error.to_string())?;
+        total += bytes.len();
+        if total > KIT_FILES_LIMIT {
+            return Err(format!("skill `{name}` is too large to serve"));
+        }
+        files.push(KitFile {
+            path: shown,
+            data: base64::engine::general_purpose::STANDARD.encode(bytes),
+        });
+    }
+    Ok(SkillFiles {
+        skill: SharedSkill {
+            name: name.to_owned(),
+            digest: crate::application::skills::skill_digest(&folder),
+        },
+        files,
+    })
+}
+
+/// The shares of the workspace at `root` whose audience covers `project`,
+/// narrowed to `granted` unless empty.
+fn shares_for(root: &Path, project: &str, granted: &[String]) -> Vec<ShareFile> {
+    space::scan(root)
+        .map(|scan| scan.entries)
+        .unwrap_or_default()
+        .iter()
+        .filter(|entry| entry.file_type == FileType::Share)
+        .filter_map(|entry| read_bounded(&root.join(&entry.path)))
+        .filter_map(|text| toml::from_str::<ShareFile>(&text).ok())
+        .filter(|share| {
+            share.audience == "contributors"
+                && share.projects.iter().any(|p| p == project)
+                && (granted.is_empty() || granted.contains(&share.id))
+        })
+        .collect()
 }
 
 /// The kit a share's `include` entry names, as `kits/<name>`.
@@ -327,11 +439,17 @@ pub fn kit_files(
 /// a path that is not plainly inside it is refused. The caller checks the
 /// digest of the result.
 pub fn write_kit_files(files: &KitFiles, dir: &Path) -> Result<(), String> {
+    write_files(&files.files, dir)
+}
+
+/// Writes files received from an organization's node into `dir`, which
+/// must not exist yet; a path that is not plainly inside it is refused.
+pub fn write_files(files: &[KitFile], dir: &Path) -> Result<(), String> {
     use base64::Engine as _;
     if dir.exists() {
         return Err(format!("{} already exists", dir.display()));
     }
-    for file in &files.files {
+    for file in files {
         let parts: Vec<&str> = file.path.split('/').collect();
         if parts.iter().any(|part| {
             !Path::new(part)
@@ -775,6 +893,64 @@ mod tests {
                 .is_empty()
         );
         assert!(kit_files(&root, "billing", &[], "report").is_err());
+    }
+
+    #[test]
+    fn a_share_offers_its_skills_and_serves_their_files() {
+        let dir = temp("serve-skills");
+        let root = organization(&dir.0);
+        put(
+            &root.join("skills/review/SKILL.md"),
+            "---\nname: review\ndescription: Review a change the Acme way.\n---\n# Review\n",
+        );
+        put(&root.join("skills/review/checklist.md"), "- tests\n");
+        put(
+            &root.join("skills/review/skill.toml"),
+            "type = \"skill\"\nschema = 1\nscope = \"organization:acme\"\n",
+        );
+        put(
+            &root.join("skills/leaky/SKILL.md"),
+            "---\nname: leaky\ndescription: Leaks.\n---\n# Leaky\n",
+        );
+        put(&root.join("skills/leaky/.env"), "TOKEN=x\n");
+        put(
+            &root.join("shares/engineering.toml"),
+            "type = \"share\"\nschema = 1\nid = \"engineering\"\naudience = \"contributors\"\nprojects = [\"billing\"]\ninclude = [\"AGENTS.md\", \"skills/review\", \"skills/leaky\", \"skills/missing\"]\n",
+        );
+        let served = serve(&root, "billing", &[]).expect("serve");
+        let names: Vec<&str> = served[0]
+            .skills
+            .iter()
+            .map(|skill| skill.name.as_str())
+            .collect();
+        assert_eq!(
+            names,
+            ["review"],
+            "a skill with a refused file is not offered"
+        );
+        let review = &served[0].skills[0];
+        assert_eq!(
+            review.digest,
+            crate::application::skills::skill_digest(&root.join("skills/review"))
+        );
+        let files = skill_files(&root, "billing", &[], "review").expect("files");
+        let paths: Vec<&str> = files.files.iter().map(|file| file.path.as_str()).collect();
+        assert_eq!(paths, ["SKILL.md", "checklist.md"], "never its skill.toml");
+        let copy = dir.0.join("copy");
+        write_files(&files.files, &copy).expect("write");
+        assert_eq!(
+            crate::application::skills::skill_digest(&copy),
+            review.digest,
+            "the copy is what the share offers"
+        );
+        let leaky = skill_files(&root, "billing", &[], "leaky").expect_err("secret-like file");
+        assert!(leaky.contains(".env"), "{leaky}");
+        for (project, granted) in [("infra", &[][..]), ("billing", &["ops".to_owned()][..])] {
+            assert!(
+                skill_files(&root, project, granted, "review").is_err(),
+                "{project} {granted:?}"
+            );
+        }
     }
 
     #[test]
