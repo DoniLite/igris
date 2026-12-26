@@ -88,6 +88,9 @@ pub struct Call<'a> {
     /// The secrets the kit lists and receives for this call (spec 0028
     /// A2), hidden from its output and `calls.log`.
     pub secrets: &'a [Given],
+    /// The call's place for `$IGRIS_EXE ssh`, `project:<id>` or
+    /// `context:<id>` (`IGRIS_KIT_PLACE`).
+    pub place: Option<String>,
 }
 
 /// Who calls a kit: its working folder, the kits already calling and
@@ -350,20 +353,31 @@ pub fn invoke(
         }
     }
     let source_key = shared_by.as_ref().map(|key| key.display().to_string());
+    let origin = origin_of(source_key.as_deref());
+    // A kit's secrets and servers are those of its call's place: the one
+    // the caller names, such as a task's, else the project or context
+    // folder holding the working folder.
+    let place = if manifest.uses.secrets.is_empty() && manifest.uses.servers.is_empty() {
+        None
+    } else {
+        let root = workspace.as_deref().ok_or_else(|| {
+            format!("kit `{name}` lists secrets or servers, and this machine has no workspace")
+        })?;
+        secrets
+            .and_then(|gift| gift.place.clone())
+            .or_else(|| project.clone())
+            .or_else(|| {
+                igris::application::context::context_place(root, &cwd)
+                    .ok()
+                    .flatten()
+            })
+    };
     let given = if manifest.uses.secrets.is_empty() {
         Vec::new()
     } else {
         let gift = secrets
             .ok_or_else(|| format!("kit `{name}` lists secrets, which this caller cannot give"))?;
-        let root = workspace.as_deref().ok_or_else(|| {
-            format!("kit `{name}` lists secrets, and this machine has no workspace")
-        })?;
-        let place = gift.place.clone().or_else(|| project.clone()).or_else(|| {
-            igris::application::context::context_place(root, &cwd)
-                .ok()
-                .flatten()
-        });
-        let origin = origin_of(source_key.as_deref());
+        let root = workspace.as_deref().unwrap_or(Path::new(""));
         igris::application::secrets::for_kit(
             root,
             gift.state,
@@ -374,6 +388,11 @@ pub fn invoke(
         )
         .map_err(|message| format!("kit `{name}` not run: {message}"))?
     };
+    if !manifest.uses.servers.is_empty() {
+        let root = workspace.as_deref().unwrap_or(Path::new(""));
+        igris::application::servers::for_kit(root, place.as_ref(), &manifest.uses.servers, origin)
+            .map_err(|message| format!("kit `{name}` not run: {message}"))?;
+    }
     let mut untrusted: Vec<PathBuf> = registry
         .projects
         .iter()
@@ -401,6 +420,7 @@ pub fn invoke(
         registry: Some(registry_path),
         source: source_key,
         secrets: &given,
+        place: place.as_ref().map(place_variable),
     })
 }
 
@@ -760,6 +780,16 @@ pub fn call(call: &Call<'_>) -> Result<Answer, String> {
 
 /// Where a kit comes from, by the key of its source: none for the person's
 /// own, `organization:ID` for a share, anything else for another workspace.
+/// A place as a kit's `IGRIS_KIT_PLACE`: the context of a context place,
+/// else the project.
+fn place_variable(place: &igris::domain::registry::Project) -> String {
+    if igris::application::context::is_context_place(place) {
+        format!("context:{}", place.organization)
+    } else {
+        format!("project:{}", place.id)
+    }
+}
+
 fn origin_of(source: Option<&str>) -> igris::application::secrets::KitOrigin<'_> {
     use igris::application::secrets::KitOrigin;
     match source {
@@ -1179,7 +1209,12 @@ fn base(call: &Call<'_>) -> Command {
         .env("IGRIS_KIT", call.name)
         .env("IGRIS_EXE", call.igris_exe)
         .env("IGRIS_CALL", chain)
-        .env("IGRIS_USES", call.manifest.uses.igris.join(","));
+        .env("IGRIS_USES", call.manifest.uses.igris.join(","))
+        .env("IGRIS_SERVERS", call.manifest.uses.servers.join(","));
+    match &call.place {
+        Some(place) => command.env("IGRIS_KIT_PLACE", place),
+        None => command.env_remove("IGRIS_KIT_PLACE"),
+    };
     if let Some(organization) = call.organization {
         command.env("IGRIS_ORGANIZATION", organization);
     }
@@ -1398,6 +1433,7 @@ mod tests {
             registry: None,
             source: None,
             secrets,
+            place: None,
         })
     }
 
@@ -1434,6 +1470,7 @@ mod tests {
             registry: None,
             source: None,
             secrets: &[],
+            place: None,
         }
     }
 
@@ -1691,6 +1728,24 @@ mod tests {
             "{args:?}"
         );
         assert!(!args.iter().any(|arg| arg.contains("v4lue")), "{args:?}");
+    }
+
+    #[test]
+    fn a_kit_learns_its_call_s_place_as_a_project_or_a_context() {
+        let project = igris::domain::registry::Project {
+            id: "app".into(),
+            organization: "Gurren".into(),
+            remote: "r".into(),
+            revision: "main".into(),
+            path: "/work/app".into(),
+            active: true,
+        };
+        assert_eq!(place_variable(&project), "project:app");
+        let context = igris::domain::registry::Project {
+            id: igris::domain::context::CONTEXT_PLACE.into(),
+            ..project
+        };
+        assert_eq!(place_variable(&context), "context:Gurren");
     }
 
     #[test]

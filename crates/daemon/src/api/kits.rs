@@ -381,6 +381,83 @@ mod tests {
     }
 
     #[test]
+    fn a_kit_reaches_the_servers_it_lists_where_their_scope_covers_the_call() {
+        let fixture = Fixture::start("kits-servers", None);
+        let space = fixture.with_workspace();
+        fs::create_dir_all(space.join("servers")).expect("servers");
+        for (id, scope) in [
+            ("stalwart", "organization:Gurren"),
+            ("home", "context:personal"),
+        ] {
+            fs::write(
+                space.join(format!("servers/{id}.toml")),
+                format!("type = \"server\"\nschema = 1\nid = \"{id}\"\nhost = \"10.0.0.1\"\nuser = \"u\"\nkey = \"{id}.ssh\"\nscope = \"{scope}\"\n"),
+            )
+            .expect("server");
+        }
+        igris::application::space::check(&space).expect("check");
+        let registry_path = fixture.dir.join("registry.toml");
+        let registry = igris::application::registry::load(&registry_path).expect("registry");
+        let checkout = std::path::Path::new(&registry.projects[0].path).to_path_buf();
+        let accepted = igris::application::kits::accepted_path(&registry_path);
+        for (name, listed) in [
+            ("mailer", "stalwart"),
+            ("snoop", "home"),
+            ("ghost", "nowhere"),
+        ] {
+            let dir = fixture.dir.join(format!("app/.igris/kits/{name}"));
+            fs::create_dir_all(&dir).expect("kit");
+            let run = if cfg!(windows) {
+                fs::write(
+                    dir.join("main.cmd"),
+                    "@echo off\r\necho servers=%IGRIS_SERVERS% place=%IGRIS_KIT_PLACE%\r\n",
+                )
+                .expect("script");
+                r#"["cmd", "/d", "/c", "{kit}\\main.cmd"]"#
+            } else {
+                fs::write(
+                    dir.join("main.sh"),
+                    "echo \"servers=$IGRIS_SERVERS place=$IGRIS_KIT_PLACE\"\n",
+                )
+                .expect("script");
+                r#"["sh", "{kit}/main.sh"]"#
+            };
+            fs::write(
+                dir.join("kit.toml"),
+                format!("type = \"kit\"\nschema = 1\nname = \"{name}\"\nversion = \"0.1.0\"\n[runtime]\nkind = \"none\"\n[[functions]]\nname = \"go\"\nrun = {run}\n[uses]\nigris = [\"ssh\"]\nservers = [\"{listed}\"]\n"),
+            )
+            .expect("manifest");
+            let digest = igris::application::kits::digest(&dir).expect("digest");
+            igris::application::kits::accept(&accepted, &checkout, name, &digest).expect("accept");
+        }
+        let cwd = fixture.dir.join("app").display().to_string();
+        let body = json!({"function": "go", "cwd": cwd}).to_string();
+        let (status, answer) = fixture.call("POST", "/v1/kits/mailer/call", Some(&body));
+        assert_eq!(status, 200, "{answer}");
+        assert!(
+            answer["output"]
+                .as_str()
+                .unwrap_or("")
+                .contains("servers=stalwart place=project:app"),
+            "{answer}"
+        );
+        let (status, refused) = fixture.call("POST", "/v1/kits/snoop/call", Some(&body));
+        assert_eq!(status, 422, "{refused}");
+        assert!(
+            refused
+                .to_string()
+                .contains("server `home` has scope context:personal"),
+            "{refused}"
+        );
+        let (status, refused) = fixture.call("POST", "/v1/kits/ghost/call", Some(&body));
+        assert_eq!(status, 422, "{refused}");
+        assert!(
+            refused.to_string().contains("servers/nowhere.toml"),
+            "{refused}"
+        );
+    }
+
+    #[test]
     fn a_kit_is_refused_to_other_organizations_and_to_undeclared_callers() {
         let fixture = Fixture::start("kits-limits", None);
         let registry_path = fixture.dir.join("registry.toml");

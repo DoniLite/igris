@@ -725,6 +725,30 @@ pub enum KitOrigin<'a> {
     Elsewhere,
 }
 
+impl KitOrigin<'_> {
+    /// Whether a kit from here may have what is scoped `scope`: the
+    /// person's own kit anything; an organization's only that
+    /// organization's; another workspace's nothing scoped `all`.
+    pub fn allows(self, scope: &str) -> bool {
+        match (self, Scope::parse(scope)) {
+            (KitOrigin::Own, _) => true,
+            (KitOrigin::Organization(org), Ok(Scope::Context(id) | Scope::Organization(id))) => {
+                id == org
+            }
+            (KitOrigin::Organization(_), _) => false,
+            (KitOrigin::Elsewhere, parsed) => parsed.is_ok_and(|parsed| parsed != Scope::All),
+        }
+    }
+
+    /// Where the kit comes from, for messages.
+    pub fn text(self) -> String {
+        match self {
+            KitOrigin::Organization(org) => format!("shared by {org}"),
+            _ => "from another workspace".to_owned(),
+        }
+    }
+}
+
 /// The secrets a kit listing `wanted` receives for a call at `place`
 /// (spec 0028 A2); refused when one is not declared, is scoped elsewhere,
 /// lies outside what a kit from `origin` may receive, or has no value here.
@@ -757,21 +781,10 @@ pub fn for_kit(
                 format!("the kit wants secret `{id}`, which is not declared: igris secret set {id} --env NAME")
             })?;
         let scope = read.scope.clone().unwrap_or_else(|| "all".to_owned());
-        let allowed = match (origin, Scope::parse(&scope)) {
-            (KitOrigin::Own, _) => true,
-            (KitOrigin::Organization(org), Ok(Scope::Context(id) | Scope::Organization(id))) => {
-                id == org
-            }
-            (KitOrigin::Organization(_), _) => false,
-            (KitOrigin::Elsewhere, parsed) => parsed.is_ok_and(|parsed| parsed != Scope::All),
-        };
-        if !allowed {
-            let from = match origin {
-                KitOrigin::Organization(org) => format!("shared by {org}"),
-                _ => "from another workspace".to_owned(),
-            };
+        if !origin.allows(&scope) {
             return Err(format!(
-                "secret `{id}` has scope {scope}: a kit {from} may not receive it"
+                "secret `{id}` has scope {scope}: a kit {} may not receive it",
+                origin.text()
             ));
         }
         if !covers(&scope, place, owner.as_ref()) {

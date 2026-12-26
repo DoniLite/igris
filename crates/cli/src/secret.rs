@@ -145,6 +145,16 @@ pub(super) fn project_here(
     args: &[String],
 ) -> Result<Option<igris::domain::registry::Project>, String> {
     let variable = |name: &str| std::env::var(name).ok().filter(|value| !value.is_empty());
+    if let Some(place) = kit_place(variable) {
+        // A kit works in its caller's place, which the daemon names; the
+        // kit guard refuses `--project` and `--context`.
+        let Some((named, context)) = place else {
+            return Ok(None);
+        };
+        let registry = registry::load(registry_path)?;
+        let cwd = std::env::current_dir().map_err(|error| error.to_string())?;
+        return place_for(&registry, named, context, &cwd);
+    }
     if let Some(own) = super::context::task_context(variable) {
         // A context task receives only its context's secrets and servers.
         let flag = option_value(args, "--context");
@@ -176,6 +186,24 @@ pub(super) fn project_here(
     };
     let cwd = std::env::current_dir().map_err(|error| error.to_string())?;
     place_for(&registry, named, context, &cwd)
+}
+
+/// Inside a kit (`IGRIS_KIT`), the place its call works in, as the daemon
+/// names it in `IGRIS_KIT_PLACE`: a project or a context, or none. `None`
+/// outside a kit.
+#[allow(clippy::type_complexity)]
+fn kit_place(
+    variable: impl Fn(&str) -> Option<String>,
+) -> Option<Option<(Option<String>, Option<String>)>> {
+    variable("IGRIS_KIT")?;
+    let place = variable("IGRIS_KIT_PLACE");
+    Some(
+        match place.as_deref().and_then(|place| place.split_once(':')) {
+            Some(("project", id)) => Some((Some(id.to_owned()), None)),
+            Some(("context", id)) => Some((None, Some(id.to_owned()))),
+            _ => None,
+        },
+    )
 }
 
 /// The place for a named project, a named context, or else the folder
@@ -931,6 +959,41 @@ mod tests {
             .map(str::to_owned)
             .to_vec();
         assert_eq!(positional(&key).as_deref(), Some("mail.ssh"));
+    }
+
+    #[test]
+    fn a_kit_works_in_the_place_its_caller_names() {
+        let env = |pairs: &'static [(&'static str, &'static str)]| {
+            move |name: &str| {
+                pairs
+                    .iter()
+                    .find(|(key, _)| *key == name)
+                    .map(|(_, value)| value.to_string())
+            }
+        };
+        assert_eq!(
+            super::kit_place(env(&[("IGRIS_KIT_PLACE", "project:app")])),
+            None
+        );
+        assert_eq!(
+            super::kit_place(env(&[
+                ("IGRIS_KIT", "mailer"),
+                ("IGRIS_KIT_PLACE", "project:app")
+            ])),
+            Some(Some((Some("app".to_owned()), None)))
+        );
+        assert_eq!(
+            super::kit_place(env(&[
+                ("IGRIS_KIT", "mailer"),
+                ("IGRIS_KIT_PLACE", "context:acme")
+            ])),
+            Some(Some((None, Some("acme".to_owned()))))
+        );
+        assert_eq!(
+            super::kit_place(env(&[("IGRIS_KIT", "mailer")])),
+            Some(None),
+            "no place named: none, never the folder's"
+        );
     }
 
     #[test]

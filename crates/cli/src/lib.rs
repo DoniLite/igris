@@ -53,7 +53,8 @@ pub fn run(args: Vec<String>) -> ExitCode {
     style::init(no_color);
     let kit = std::env::var("IGRIS_KIT").ok();
     let uses = std::env::var("IGRIS_USES").unwrap_or_default();
-    if let Err(error) = kit_guard(&args, kit.as_deref(), &uses) {
+    let servers = std::env::var("IGRIS_SERVERS").unwrap_or_default();
+    if let Err(error) = kit_guard(&args, kit.as_deref(), &uses, &servers) {
         eprintln!("igris: {error}");
         return ExitCode::FAILURE;
     }
@@ -166,8 +167,10 @@ fn answer(text: Option<String>, words: &[String]) -> ExitCode {
 /// Inside a kit (`IGRIS_KIT`), Igris runs only the features the kit
 /// declares in `uses.igris` (`IGRIS_USES`), and never what a person does:
 /// pairing, grants, trust, secrets, setup, publishing (spec 0009 K4).
-/// Calling another kit is checked against `uses.kits` when it runs.
-fn kit_guard(args: &[String], kit: Option<&str>, uses: &str) -> Result<(), String> {
+/// Calling another kit is checked against `uses.kits` when it runs; `igris
+/// ssh` reaches only the servers in `uses.servers` (`IGRIS_SERVERS`), from
+/// the caller's place.
+fn kit_guard(args: &[String], kit: Option<&str>, uses: &str, servers: &str) -> Result<(), String> {
     let Some(kit) = kit else {
         return Ok(());
     };
@@ -184,6 +187,27 @@ fn kit_guard(args: &[String], kit: Option<&str>, uses: &str) -> Result<(), Strin
             "tasks"
         }
         ["idea", "add" | "list" | "show", ..] => "ideas",
+        ["ssh", rest @ ..] => {
+            if rest.iter().any(|word| {
+                ["--project", "--context"]
+                    .iter()
+                    .any(|flag| word == flag || word.starts_with(&format!("{flag}=")))
+            }) {
+                return Err(format!(
+                    "kit `{kit}` reaches servers from its caller's place: no --project or --context"
+                ));
+            }
+            let id = rest
+                .iter()
+                .take_while(|word| **word != "--")
+                .find(|word| !word.starts_with('-'));
+            if !id.is_some_and(|id| servers.split(',').any(|listed| listed == *id)) {
+                return Err(format!(
+                    "kit `{kit}` reaches only the servers in its uses.servers ({servers})"
+                ));
+            }
+            "ssh"
+        }
         _ => {
             return Err(format!(
                 "kit `{kit}` cannot run `igris {}`: a kit calls only other kits and the Igris features it declares in uses.igris ({})",
@@ -418,9 +442,9 @@ mod tests {
     #[test]
     fn inside_a_kit_only_declared_features_run() {
         let args = |line: &str| line.split(' ').map(str::to_owned).collect::<Vec<_>>();
-        let guard = |line: &str, uses: &str| super::kit_guard(&args(line), Some("ci"), uses);
+        let guard = |line: &str, uses: &str| super::kit_guard(&args(line), Some("ci"), uses, "");
         assert!(
-            super::kit_guard(&args("secret list"), None, "").is_ok(),
+            super::kit_guard(&args("secret list"), None, "", "").is_ok(),
             "outside a kit"
         );
         assert!(guard("task spawn --harness codex", "tasks").is_ok());
@@ -448,6 +472,40 @@ mod tests {
                 guard(person_only, "context,memory.search,tasks,ideas").is_err(),
                 "{person_only}"
             );
+        }
+    }
+
+    #[test]
+    fn inside_a_kit_ssh_reaches_only_the_listed_servers_from_the_call_s_place() {
+        let args = |line: &str| line.split(' ').map(str::to_owned).collect::<Vec<_>>();
+        let guard = |line: &str, uses: &str, servers: &str| {
+            super::kit_guard(&args(line), Some("mailer"), uses, servers)
+        };
+        guard("ssh stalwart -- uptime", "ssh", "coolify,stalwart").expect("listed");
+        for (line, uses, servers, expected) in [
+            (
+                "ssh stalwart -- uptime",
+                "context",
+                "stalwart",
+                "uses.igris",
+            ),
+            ("ssh other -- uptime", "ssh", "stalwart", "uses.servers"),
+            ("ssh -- stalwart", "ssh", "stalwart", "uses.servers"),
+            (
+                "ssh --project billing stalwart",
+                "ssh",
+                "stalwart",
+                "caller's place",
+            ),
+            (
+                "ssh --context=acme stalwart",
+                "ssh",
+                "stalwart",
+                "caller's place",
+            ),
+        ] {
+            let error = guard(line, uses, servers).expect_err(line);
+            assert!(error.contains(expected), "{line}: {error}");
         }
     }
 

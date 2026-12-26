@@ -469,6 +469,11 @@ mod tests {
             .into_iter()
             .find(|path| Path::new(path).exists())
         else {
+            // CI's Linux runners have the OpenSSH server: there the proof runs.
+            assert!(
+                cfg!(not(target_os = "linux")) || std::env::var_os("GITHUB_ACTIONS").is_none(),
+                "the Linux CI runner must have sshd for this proof"
+            );
             eprintln!("skipped: no sshd on this machine");
             return;
         };

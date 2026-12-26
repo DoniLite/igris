@@ -392,6 +392,9 @@ fn accept(registry_path: &Path, args: &[String], name: &str) -> Result<(), Strin
     if !manifest.uses.secrets.is_empty() {
         println!("  secrets: {}", manifest.uses.secrets.join(", "));
     }
+    if !manifest.uses.servers.is_empty() {
+        println!("  reaches over ssh: {}", manifest.uses.servers.join(", "));
+    }
     if !super::prompt::confirm(
         &format!("Run this version of `{name}` on this machine?"),
         false,
