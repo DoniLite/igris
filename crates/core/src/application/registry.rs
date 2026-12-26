@@ -72,10 +72,20 @@ pub fn attach_workspace(
     }
     let path = root.display().to_string().replace('\\', "/");
     registry_file::update(registry_path, |document| {
-        let mut table = toml_edit::Table::new();
+        // Other settings of the table, such as `keep_days`, stay.
+        let mut table = document
+            .get("workspace")
+            .and_then(toml_edit::Item::as_table)
+            .cloned()
+            .unwrap_or_default();
         table.insert("path", toml_edit::value(path));
-        if let Some(remote) = remote {
-            table.insert("remote", toml_edit::value(remote));
+        match remote {
+            Some(remote) => {
+                table.insert("remote", toml_edit::value(remote));
+            }
+            None => {
+                table.remove("remote");
+            }
         }
         document.insert("workspace", toml_edit::Item::Table(table));
         Ok(())
@@ -334,6 +344,37 @@ mod tests {
         let app = &registry.projects[1];
         assert_eq!(app.organization, "personal");
         assert_eq!(app.path, checkout);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn attaching_the_workspace_again_keeps_its_other_settings() {
+        use crate::domain::space::WorkspaceKind;
+        let dir =
+            std::env::temp_dir().join(format!("igris-registry-attach-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let space = dir.join("space");
+        crate::application::space::init(&space, WorkspaceKind::Personal, "Doni").expect("init");
+        let registry_path = dir.join("registry.toml");
+        std::fs::write(
+            &registry_path,
+            "schema_version = 1\n[machine]\nid = \"m\"\nos = \"windows\"\n[control_plane]\nremote = \"r\"\nrevision = \"main\"\n[workspace]\npath = \"C:/old\"\nremote = \"https://x/old.git\"\nkeep_days = 7\n",
+        )
+        .expect("registry");
+        attach_workspace(&registry_path, &space, Some("https://x/ws.git")).expect("attach");
+        let workspace = load(&registry_path)
+            .expect("load")
+            .workspace
+            .expect("workspace");
+        assert_eq!(workspace.remote.as_deref(), Some("https://x/ws.git"));
+        assert_eq!(workspace.keep_days, Some(7));
+        attach_workspace(&registry_path, &space, None).expect("attach without remote");
+        let workspace = load(&registry_path)
+            .expect("load")
+            .workspace
+            .expect("workspace");
+        assert_eq!(workspace.remote, None);
+        assert_eq!(workspace.keep_days, Some(7));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

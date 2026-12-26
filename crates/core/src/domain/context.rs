@@ -248,6 +248,9 @@ const INSTRUCTIONS_BUDGET: usize = 4000;
 /// Files named, unread, after the budget ran out.
 const NAMED_AFTER: usize = 5;
 const RULES_BUDGET: usize = 2000;
+/// The documents listed in the package, most related first (spec 0025 R0).
+const DOCUMENT_LINES: usize = 12;
+const DOCUMENTS_BUDGET: usize = 1400;
 
 /// Everything the package is built from; no I/O happens here.
 pub struct Sources<'a> {
@@ -325,12 +328,22 @@ pub fn package(sources: &Sources<'_>) -> ContextPackage {
         ));
     }
     if !sources.documents.is_empty() {
-        sections.push(section(
+        // The most related documents (spec 0025 R0), then the total and how
+        // to reach the others, which may stay on the remote.
+        let mut listed = section(
             "Workspace documents",
             sources.documents.to_vec(),
-            10,
-            budget(400),
-        ));
+            DOCUMENT_LINES,
+            budget(DOCUMENTS_BUDGET),
+        );
+        if listed.omitted > 0 {
+            listed.lines.push(format!(
+                "- {} documents in scope in all: find the others with `igris_space_search`; `igris_space_read` reads one, fetching it when it is on the remote.",
+                sources.documents.len()
+            ));
+            listed.omitted = 0;
+        }
+        sections.push(listed);
     }
     if sources.ideas_waiting > 0 {
         let count = match sources.ideas_waiting {
@@ -1000,6 +1013,66 @@ mod tests {
             text.contains("follow the project"),
             "the precedence is not stated: {text}"
         );
+    }
+
+    #[test]
+    fn at_most_twelve_documents_are_listed_with_the_total_and_how_to_search() {
+        let documents: Vec<String> = (1..=30)
+            .map(|i| format!("- `contexts/gurren/documents/note-{i:02}.md`: Note {i}"))
+            .collect();
+        let package = package(&Sources {
+            project: &project(),
+            checkout: &Checkout::default(),
+            policy: None,
+            instructions: &[],
+            workspace_rules: &[],
+            documents: &documents,
+            project_files: &[],
+            workspace: None,
+            ideas_waiting: 0,
+            kits: 0,
+            evolution: None,
+            skills: None,
+            records: &[],
+            limit: PACKAGE_LIMIT,
+        });
+        let section = package
+            .sections
+            .iter()
+            .find(|section| section.title == "Workspace documents")
+            .expect("documents");
+        assert_eq!(section.lines.len(), 13, "{:?}", section.lines);
+        assert!(
+            section.lines[11].contains("note-12.md"),
+            "most related first"
+        );
+        assert_eq!(
+            section.lines[12],
+            "- 30 documents in scope in all: find the others with `igris_space_search`; `igris_space_read` reads one, fetching it when it is on the remote."
+        );
+        assert_eq!(section.omitted, 0, "the total line replaces `… more`");
+        // A short list needs no total.
+        let few = package_with_documents(&documents[..3]);
+        assert!(!few.render().contains("in all"), "{}", few.render());
+    }
+
+    fn package_with_documents(documents: &[String]) -> ContextPackage {
+        package(&Sources {
+            project: &project(),
+            checkout: &Checkout::default(),
+            policy: None,
+            instructions: &[],
+            workspace_rules: &[],
+            documents,
+            project_files: &[],
+            workspace: None,
+            ideas_waiting: 0,
+            kits: 0,
+            evolution: None,
+            skills: None,
+            records: &[],
+            limit: PACKAGE_LIMIT,
+        })
     }
 
     #[test]

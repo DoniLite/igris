@@ -179,6 +179,8 @@ fn workspace_layers(
             file_type,
             scope: Some(scope),
             path,
+            title,
+            status,
             ..
         } = entry
         else {
@@ -192,11 +194,21 @@ fn workspace_layers(
             let safe = Path::new(&path)
                 .components()
                 .all(|part| matches!(part, Component::Normal(_)));
-            if file_type == FileType::Document && safe && !root.join(&path).exists() {
+            let absent = safe && !root.join(&path).exists();
+            if absent && file_type == FileType::Document {
+                let title = title.map(|title| format!(": {title}")).unwrap_or_default();
                 documents.push((
                     order,
-                    format!("- `{path}` (on the remote: `igris space fetch {path}`)"),
+                    format!("- `{path}`{title} (on the remote: `igris_space_read` fetches it)"),
                 ));
+            }
+            if absent
+                && file_type == FileType::Idea
+                && status.is_some_and(|status| {
+                    crate::domain::space::IDEAS_WAITING.contains(&status.as_str())
+                })
+            {
+                ideas_waiting += 1;
             }
             continue;
         };
@@ -622,8 +634,9 @@ mod tests {
             .expect("notes");
         }
         crate::application::space::check(&space).expect("check");
+        let mut waiting = Vec::new();
         for context in ["Gurren", "Acme"] {
-            crate::application::ideas::add(
+            let idea = crate::application::ideas::add(
                 &space,
                 &format!("{context} idea"),
                 "later",
@@ -632,6 +645,7 @@ mod tests {
                 "2026-12-23",
             )
             .expect("idea");
+            waiting.push(idea.path);
         }
         let done = crate::application::ideas::add(
             &space,
@@ -648,13 +662,15 @@ mod tests {
             crate::application::ideas::Status::Dropped("done".into()),
         )
         .expect("drop");
-        // A document the catalog lists but this machine does not hold yet.
+        // A document and an idea the catalog lists but this machine does
+        // not hold yet (spec 0025 R0).
         fs::remove_file(space.join("contexts/Gurren/documents/notes.md")).expect("lazy");
+        fs::remove_file(space.join(&waiting[0])).expect("lazy idea");
         fx.space = Some(space);
         let text = fx.resolve(&fx.checkout, None);
         assert!(
             text.contains(
-                "`contexts/Gurren/documents/notes.md` (on the remote: `igris space fetch"
+                "`contexts/Gurren/documents/notes.md`: Gurren internal notes (on the remote: `igris_space_read` fetches it)"
             ),
             "a document left on the remote must stay listed: {text}"
         );

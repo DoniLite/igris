@@ -178,11 +178,22 @@ async fn follow_workspace(registry_path: std::path::PathBuf, state_dir: std::pat
         let (path, state) = (registry_path.clone(), state_dir.clone());
         let last = installed_for.clone();
         let done = tokio::task::spawn_blocking(move || {
-            let root = igris::application::registry::load_if_exists(&path)
+            let registry = igris::application::registry::load_if_exists(&path)
                 .ok()
-                .flatten()
-                .and_then(|registry| registry.space_root().map(std::path::Path::to_path_buf))?;
+                .flatten()?;
+            let root = registry.space_root()?.to_path_buf();
             let _ = igris::application::space_sync::background_fetch(&root);
+            // Files fetched on demand and left unread go back (spec 0025 R0).
+            let keep_days = registry
+                .workspace
+                .as_ref()
+                .and_then(|workspace| workspace.keep_days)
+                .unwrap_or(igris::domain::registry::KEEP_DAYS);
+            let _ = igris::application::space_sync::forget_unread(
+                &root,
+                keep_days,
+                igris::adapters::clock::unix_now(),
+            );
             let head = igris::adapters::git::head(&root);
             if !needs_skill_sync(last.as_deref(), head.as_deref()) {
                 return None;

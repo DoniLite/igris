@@ -43,6 +43,7 @@ igris setup --headless [--id NODE] [--listen HOST:PORT] [--workspace URL] [--app
 
 - `--harness` limits setup to the named harnesses (repeatable); `daemon` sets up only the daemon's start at logon.
 - `--apply` writes the changes; `--remove` takes every Igris entry out again (with `--apply`).
+- `--slim` keeps only the essential workspace files on this machine (with `--apply`), like `igris space slim`; the preview says how many files could stay on the remote.
 - `--verbose` lists each raw entry the preview would add or remove; without it the preview says what they do (policy before each tool, context at session start, session tracking, Igris's MCP server, tools that ask first).
 - `--home DIR` uses another home folder (for tests); `--exe PATH` names the Igris executable harnesses should run; `--state DIR` the daemon's state folder.
 - `--headless` prepares a server node without a desktop: the node, a peer listener (`--listen`, else the existing one, else `127.0.0.1:7843` with tunnel guidance), the daemon at boot, and a headless doctor. The node is named `--id`, else its existing id, else the machine's name: `COMPUTERNAME` or `HOSTNAME`, then `/etc/hostname` and `uname -n`, which still work over SSH.
@@ -171,14 +172,17 @@ igris space clone URL [--dir DIR]          # join one: partial clone, documents 
 igris space remote URL                     # name the workspace's Git remote
 ```
 
-### igris space show / igris space check / igris space sync / igris space fetch
+### igris space show / igris space check / igris space sync / igris space fetch / igris space slim
 
 ```sh
 igris space show [--dir DIR] [--json]      # what the workspace holds
 igris space check [--dir DIR] [--json]     # validate every typed file
 igris space sync [--json]                  # commit, pull, and push the workspace
-igris space fetch PATH...                  # download documents left out of the sparse checkout
+igris space fetch PATH...                  # bring files that stayed on the remote
+igris space slim [--dir DIR]               # keep only the essential files on this machine
 ```
+
+`space slim` keeps the settings, rules, skills, MCP servers, model profiles, secret descriptions, kit manifests, and folder READMEs, plus any file changed here and not synced yet; documents, ideas, references, and recipes go back to the remote, still listed in the catalog. It prints each file it took out.
 
 ### igris space import
 
