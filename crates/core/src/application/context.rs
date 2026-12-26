@@ -88,14 +88,46 @@ pub fn context_place(space_root: &Path, dir: &Path) -> Result<Option<Project>, S
                 .strip_prefix(&prefix)
                 .is_some_and(|rest| !rest.contains('/'))
     });
-    Ok(found.and_then(|entry| entry.id).map(|id| Project {
+    Ok(found.and_then(|entry| place_of(space_root, entry)))
+}
+
+/// The context place of context (or organization) `id`: the folder its
+/// own file sits in, when that folder is `contexts/<folder>/` or
+/// `organizations/<folder>/`; none otherwise.
+pub fn context_place_named(space_root: &Path, id: &str) -> Result<Option<Project>, String> {
+    Ok(space::entries(space_root)?
+        .into_iter()
+        .filter(|entry| matches!(entry.file_type, FileType::Context | FileType::Organization))
+        .filter(|entry| entry.id.as_deref() == Some(id))
+        .find_map(|entry| place_of(space_root, entry)))
+}
+
+/// The place an entry's context file stands for, when it sits directly in
+/// a folder of `contexts/` (a context) or `organizations/` (an
+/// organization).
+fn place_of(space_root: &Path, entry: Entry) -> Option<Project> {
+    let kind = match entry.file_type {
+        FileType::Context => "contexts",
+        FileType::Organization => "organizations",
+        _ => return None,
+    };
+    let mut parts = entry.path.split('/');
+    let (Some(top), Some(folder), Some(_file), None) =
+        (parts.next(), parts.next(), parts.next(), parts.next())
+    else {
+        return None;
+    };
+    if top != kind {
+        return None;
+    }
+    Some(Project {
         id: CONTEXT_PLACE.to_owned(),
-        organization: id,
+        organization: entry.id?,
         remote: String::new(),
         revision: String::new(),
         path: space_root.join(kind).join(folder).display().to_string(),
         active: true,
-    }))
+    })
 }
 
 pub fn resolve(inputs: &Inputs<'_>) -> Result<ContextPackage, String> {
@@ -744,6 +776,14 @@ mod tests {
             "type = \"context\"\nschema = 1\nid = \"inner\"\nkind = \"client\"\n",
         )
         .expect("inner context");
+        // A context file in an organization's folder stands for nothing.
+        let odd = space.join("organizations/odd");
+        fs::create_dir_all(&odd).expect("odd");
+        fs::write(
+            odd.join("context.toml"),
+            "type = \"context\"\nschema = 1\nid = \"odd\"\nkind = \"client\"\n",
+        )
+        .expect("odd context");
         crate::application::space::check(&space).expect("check");
         let inside = space.join("contexts/gurren/documents/sub");
         let place = context_place(&space, &inside)
@@ -756,6 +796,22 @@ mod tests {
             space.join("contexts/gurren"),
             "the place is the context's folder"
         );
+        let named = context_place_named(&space, "gurren")
+            .expect("named")
+            .expect("gurren has a folder");
+        assert_eq!(named.path, place.path);
+        assert!(
+            context_place_named(&space, "inner")
+                .expect("named")
+                .is_none(),
+            "a context file deeper down has no place"
+        );
+        assert!(
+            context_place_named(&space, "nobody")
+                .expect("named")
+                .is_none()
+        );
+        assert!(context_place_named(&space, "odd").expect("named").is_none());
         for elsewhere in [
             space.join("me"),
             space.join("contexts"),

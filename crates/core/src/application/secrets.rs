@@ -602,9 +602,12 @@ pub fn for_place(
     project: Option<&crate::domain::registry::Project>,
 ) -> Result<Gift, String> {
     let index = load_index(state)?;
+    // A context place (spec 0027 C2) is no workspace project: it is
+    // covered by its context's scope, whichever kind names it.
+    let place = project.filter(|project| crate::application::context::is_context_place(project));
     let owner = match project {
-        Some(project) => owner_of(root, &project.id)?,
-        None => None,
+        Some(project) if place.is_none() => owner_of(root, &project.id)?,
+        _ => None,
     };
     let mut gift = Gift::default();
     for (_, id, read) in described(root)? {
@@ -614,6 +617,9 @@ pub fn for_place(
         let covers = match Scope::parse(&scope) {
             Ok(Scope::All) => true,
             Ok(Scope::Project(target)) => project.is_some_and(|project| target == project.id),
+            Ok(Scope::Context(id) | Scope::Organization(id)) if place.is_some() => {
+                place.is_some_and(|place| place.organization == id)
+            }
             Ok(other) => owner.as_ref() == Some(&other),
             Err(_) => false,
         };
@@ -1343,6 +1349,51 @@ mod tests {
             .given;
         assert_eq!(mine.len(), 2);
         assert!(mine.iter().any(|secret| secret.value == "p3rs0nal-v4lue"));
+    }
+
+    #[test]
+    fn a_context_place_receives_its_context_s_secrets_and_no_other() {
+        let m = machine("place");
+        let os = memory(true);
+        set(&m.space, &m.state, &os, &coolify(), VALUE, "laptop").expect("acme");
+        let personal = Description {
+            id: "personal.key".to_owned(),
+            scope: Some("context:personal".to_owned()),
+            env: Some("PERSONAL_KEY".to_owned()),
+            description: None,
+        };
+        set(
+            &m.space,
+            &m.state,
+            &os,
+            &personal,
+            "p3rs0nal-v4lue",
+            "laptop",
+        )
+        .expect("personal");
+        let place = |id: &str| crate::domain::registry::Project {
+            id: crate::domain::context::CONTEXT_PLACE.into(),
+            ..project("unused", id)
+        };
+        let ids = |id: &str| -> Vec<String> {
+            for_place(&m.space, &m.state, &os, Some(&place(id)))
+                .expect("gift")
+                .given
+                .into_iter()
+                .map(|secret| secret.id)
+                .collect()
+        };
+        assert_eq!(
+            ids("acme"),
+            ["acme.coolify"],
+            "organization:acme in acme's folder"
+        );
+        assert_eq!(
+            ids("personal"),
+            ["personal.key"],
+            "context:personal in its folder"
+        );
+        assert!(ids("gurren").is_empty(), "nothing of the others elsewhere");
     }
 
     /// A machine without a system store, usable from several threads.

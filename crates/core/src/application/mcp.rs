@@ -222,9 +222,13 @@ pub fn launch(
         None => false,
     };
     if !covered {
-        let place = project.map_or("outside any project".to_owned(), |project| {
-            format!("in project {}", project.id)
-        });
+        let place = match project {
+            None => "outside any project".to_owned(),
+            Some(place) if crate::application::context::is_context_place(place) => {
+                format!("in context {}", place.organization)
+            }
+            Some(project) => format!("in project {}", project.id),
+        };
         return Err(format!(
             "mcp server `{id}` has scope {}: not started {place}",
             String::from(scope)
