@@ -473,7 +473,18 @@ mod tests {
         // The agent's socket stays short however long the state folder
         // is (macOS keeps it under ~/Library/Application Support).
         #[cfg(unix)]
-        if igris::adapters::program::find_trusted("ssh-agent", &[]).is_some() {
+        if igris::adapters::program::find_trusted("ssh-agent", &[]).is_some()
+            && igris::adapters::program::find_trusted("ssh-keygen", &[]).is_some()
+        {
+            std::fs::create_dir_all(&state).expect("state");
+            let made = state.join("user");
+            let status = std::process::Command::new("ssh-keygen")
+                .args(["-q", "-t", "ed25519", "-N", "", "-C", "test", "-f"])
+                .arg(&made)
+                .status()
+                .expect("ssh-keygen");
+            assert!(status.success());
+            access.key = std::fs::read_to_string(&made).expect("key");
             let deep = state.join("a".repeat(120));
             let run = Run::prepare(&deep, &access, &[]).expect("prepare");
             let socket = run.files().agent.expect("agent");
