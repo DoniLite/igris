@@ -32,14 +32,25 @@ pub(crate) fn run(registry_path: &Path, args: &[String]) -> Result<(), String> {
             "Organizations you work with (comma-separated, empty to skip): ",
         )?);
     }
+    let mut changed = false;
     for context in &contexts {
         let (name, kind) = parse_context(context);
-        let id = start::add_context(&root, name, kind)?;
-        println!("context added: {id} ({kind})");
+        match start::ensure_context(&root, name, kind)? {
+            (id, true) => {
+                changed = true;
+                println!("context added: {id} ({kind})");
+            }
+            (id, false) => println!("context kept: {id} ({kind}) is already in the workspace"),
+        }
     }
     for organization in &organizations {
-        let id = start::add_organization(&root, organization)?;
-        println!("organization added: {id}");
+        match start::ensure_organization(&root, organization)? {
+            (id, true) => {
+                changed = true;
+                println!("organization added: {id}");
+            }
+            (id, false) => println!("organization kept: {id} is already in the workspace"),
+        }
     }
 
     let mut folders = values(args, "--projects");
@@ -48,7 +59,6 @@ pub(crate) fn run(registry_path: &Path, args: &[String]) -> Result<(), String> {
             "Folders that hold your checkouts (comma-separated, empty to skip): ",
         )?);
     }
-    let mut changed = !contexts.is_empty() || !organizations.is_empty();
     if !folders.is_empty() {
         changed |= projects(registry_path, &root, &folders, args, interactive)?;
     }
@@ -110,7 +120,8 @@ fn workspace(registry_path: &Path, args: &[String], interactive: bool) -> Result
 
     let kind = match option_value(args, "--kind") {
         Some(kind) => kind,
-        None if interactive => super::prompt::select(
+        // A name given with --owner says enough: personal unless --kind.
+        None if interactive && option_value(args, "--owner").is_none() => super::prompt::select(
             "Whose workspace is it?",
             vec!["personal".to_owned(), "organization".to_owned()],
         )?,

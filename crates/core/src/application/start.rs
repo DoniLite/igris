@@ -26,6 +26,8 @@ pub struct Found {
     pub path: String,
     /// Its `origin` remote, when it has one.
     pub remote: Option<String>,
+    /// A linked Git worktree (`.git` is a file), not a main checkout.
+    pub worktree: bool,
 }
 
 /// What the first run proposes for one checkout.
@@ -69,10 +71,12 @@ pub fn find_repos(dirs: &[impl AsRef<Path>], depth: usize) -> Vec<Found> {
 }
 
 fn walk(dir: &Path, depth: usize, found: &mut Vec<Found>) {
-    if dir.join(".git").exists() {
+    let marker = dir.join(".git");
+    if marker.exists() {
         found.push(Found {
             path: slashed(dir),
             remote: git::origin(dir),
+            worktree: marker.is_file(),
         });
         return;
     }
@@ -189,8 +193,17 @@ pub fn propose(
 ) -> Result<Vec<Proposal>, String> {
     let known = known(root)?;
     let mut taken: BTreeSet<String> = known.projects.iter().map(|(id, _)| id.clone()).collect();
+    // Remotes this scan already proposes as new projects.
+    let mut proposed: Vec<(String, String)> = Vec::new();
     let mut proposals = Vec::new();
     for checkout in found {
+        let key = checkout.remote.as_deref().and_then(remote_key);
+        let earlier = key.as_ref().and_then(|key| {
+            proposed
+                .iter()
+                .find(|(remote, _)| remote == key)
+                .map(|(_, id)| id.clone())
+        });
         let action = if checkouts.iter().any(|recorded| {
             recorded
                 .path
@@ -198,7 +211,11 @@ pub fn propose(
                 .eq_ignore_ascii_case(&checkout.path)
         }) {
             Action::Skip("already recorded on this machine".to_owned())
-        } else if let Some(key) = checkout.remote.as_deref().and_then(remote_key) {
+        } else if checkout.worktree {
+            Action::Skip("a Git worktree: its main checkout is the project".to_owned())
+        } else if let Some(id) = earlier {
+            Action::Skip(format!("same remote as `{id}`"))
+        } else if let Some(key) = key {
             match known
                 .projects
                 .iter()
@@ -213,6 +230,7 @@ pub fn propose(
                 None => {
                     let (owner, guessed) = guess_owner(&known, &checkout.path, &key);
                     let project = unique_id(&checkout.path, &mut taken);
+                    proposed.push((key.clone(), project.clone()));
                     Action::Create {
                         project,
                         owner,
@@ -407,6 +425,43 @@ pub fn add_context(root: &Path, name: &str, kind: &str) -> Result<String, String
     Ok(id)
 }
 
+/// [`add_context`], keeping a context that already exists with the same
+/// kind, so `space start` can run again; `true` when it was added.
+pub fn ensure_context(root: &Path, name: &str, kind: &str) -> Result<(String, bool), String> {
+    let id = space::slug(clean_name(name)?);
+    let file = root.join(format!("contexts/{id}/context.toml"));
+    if let Ok(text) = fs::read_to_string(&file) {
+        let existing = toml::from_str::<toml::Table>(&text)
+            .ok()
+            .and_then(|table| {
+                table
+                    .get("kind")
+                    .and_then(|kind| kind.as_str().map(str::to_owned))
+            })
+            .unwrap_or_default();
+        if existing == kind {
+            return Ok((id, false));
+        }
+        return Err(format!(
+            "the context `{id}` already exists as {existing}, not {kind}"
+        ));
+    }
+    add_context(root, name, kind).map(|id| (id, true))
+}
+
+/// [`add_organization`], keeping one that already exists; `true` when it
+/// was added.
+pub fn ensure_organization(root: &Path, name: &str) -> Result<(String, bool), String> {
+    let id = space::slug(clean_name(name)?);
+    if root
+        .join(format!("organizations/{id}/organization.toml"))
+        .is_file()
+    {
+        return Ok((id, false));
+    }
+    add_organization(root, name).map(|id| (id, true))
+}
+
 /// Adds an organization the person works with to a personal workspace;
 /// returns its id.
 pub fn add_organization(root: &Path, name: &str) -> Result<String, String> {
@@ -599,6 +654,77 @@ mod tests {
                 .iter()
                 .all(|proposal| matches!(proposal.action, Action::Skip(_))),
             "{again:?}"
+        );
+    }
+
+    #[test]
+    fn a_second_checkout_of_the_same_remote_is_not_a_second_project() {
+        let dir = scratch("same-remote");
+        let root = dir.0.join("space");
+        space::init(&root, WorkspaceKind::Personal, "Doni").expect("init");
+        repo(
+            &dir.0.join("code/api"),
+            Some("https://github.com/gurren/api"),
+        );
+        repo(
+            &dir.0.join("code/api-copy"),
+            Some("git@github.com:gurren/api.git"),
+        );
+        let found = find_repos(&[dir.0.join("code")], 3);
+        let proposals = propose(&root, &found, &[]).expect("propose");
+        assert!(
+            matches!(proposals[0].action, Action::Create { .. }),
+            "{proposals:?}"
+        );
+        assert_eq!(
+            proposals[1].action,
+            Action::Skip("same remote as `api`".to_owned())
+        );
+    }
+
+    #[test]
+    fn a_git_worktree_is_skipped() {
+        let dir = scratch("worktree");
+        let root = dir.0.join("space");
+        space::init(&root, WorkspaceKind::Personal, "Doni").expect("init");
+        let linked = dir.0.join("code/api-cors");
+        fs::create_dir_all(&linked).expect("folder");
+        fs::write(
+            linked.join(".git"),
+            "gitdir: ../api/.git/worktrees/api-cors\n",
+        )
+        .expect("file");
+        let found = find_repos(&[dir.0.join("code")], 3);
+        assert!(found[0].worktree, "{found:?}");
+        let proposals = propose(&root, &found, &[]).expect("propose");
+        assert_eq!(
+            proposals[0].action,
+            Action::Skip("a Git worktree: its main checkout is the project".to_owned())
+        );
+    }
+
+    #[test]
+    fn an_existing_context_of_the_same_kind_is_kept() {
+        let dir = scratch("rerun");
+        let root = dir.0.join("space");
+        space::init(&root, WorkspaceKind::Personal, "Doni").expect("init");
+        assert_eq!(
+            ensure_context(&root, "Gurren", "employer").expect("first"),
+            ("gurren".to_owned(), true)
+        );
+        assert_eq!(
+            ensure_context(&root, "Gurren", "employer").expect("again"),
+            ("gurren".to_owned(), false)
+        );
+        let error = ensure_context(&root, "Gurren", "client").expect_err("other kind");
+        assert!(error.contains("already exists as employer"), "{error}");
+        assert_eq!(
+            ensure_organization(&root, "Acme").expect("first"),
+            ("acme".to_owned(), true)
+        );
+        assert_eq!(
+            ensure_organization(&root, "Acme").expect("again"),
+            ("acme".to_owned(), false)
         );
     }
 }

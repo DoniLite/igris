@@ -155,9 +155,10 @@ The guided first run: creates or joins your workspace, finds your projects, and 
 igris space start [--join URL | --owner NAME [--kind personal|organization] [--remote URL | --create github --name NAME | --local]] [--context NAME[:KIND]]... [--organization NAME]... [--projects DIR]... [--import DIR]... [--yes] [--dir DIR]
 ```
 
-- `--join URL` joins an existing workspace; `--owner NAME` creates one, `--kind` personal or organization.
+- `--join URL` joins an existing workspace; `--owner NAME` creates one, personal unless `--kind organization`.
 - `--remote URL` uses an existing Git remote, `--create github --name NAME` creates one with the GitHub CLI and your own login, `--local` keeps it on this machine.
 - `--context`, `--organization`, `--projects`, and `--import` answer the questions ahead of time; `--yes` accepts the plan; `--dir DIR` places the workspace.
+- Running it again is safe: an existing context of the same kind, or organization, is kept (a context of another kind is an error), and recorded checkouts, worktrees, and second checkouts of the same remote are skipped.
 
 ### igris space init / igris space attach / igris space clone / igris space remote
 
