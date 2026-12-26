@@ -1,5 +1,6 @@
 pub mod assets;
 pub mod context;
+pub mod harness_health;
 pub mod ideas;
 pub mod imports;
 pub mod kit_sources;

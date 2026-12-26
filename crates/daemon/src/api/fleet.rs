@@ -48,6 +48,9 @@ pub(super) struct PeerView {
     /// Its harnesses and the model profiles each offers (spec 0023);
     /// `None` when it did not say (an older version, or unreachable).
     pub offers: Option<Value>,
+    /// Its harnesses' failures on record (spec 0026 F2); `None` when it
+    /// did not say.
+    pub health: Option<Value>,
 }
 
 /// Asks every peer at once for its health and tasks (narrowed to
@@ -95,12 +98,13 @@ pub(super) fn peer_views(
                         relation: None,
                         listed,
                         offers: None,
+                        health: None,
                     };
                 };
                 let ask = |path: &str| {
                     crate::peer::request_within(&identity, &peer, "GET", path, None, PEER_TIMEOUT)
                 };
-                let (version, relation, offers) = match ask("/peer/v1/health") {
+                let (version, relation, offers, peer_health) = match ask("/peer/v1/health") {
                     Ok((200, body)) => {
                         let health = serde_json::from_str::<Value>(&body).unwrap_or_default();
                         let relation = igris::domain::peer::relation(
@@ -116,6 +120,10 @@ pub(super) fn peer_views(
                                 .get("offers")
                                 .filter(|offers| offers.is_object())
                                 .cloned(),
+                            health
+                                .get("health")
+                                .filter(|records| records.is_array())
+                                .cloned(),
                         )
                     }
                     Ok((status, _)) => {
@@ -128,6 +136,7 @@ pub(super) fn peer_views(
                             relation: None,
                             listed,
                             offers: None,
+                            health: None,
                         };
                     }
                     Err(problem) => {
@@ -140,6 +149,7 @@ pub(super) fn peer_views(
                             relation: None,
                             listed,
                             offers: None,
+                            health: None,
                         };
                     }
                 };
@@ -163,6 +173,7 @@ pub(super) fn peer_views(
                     relation,
                     listed,
                     offers,
+                    health: peer_health,
                 }
             })
         })
@@ -170,13 +181,21 @@ pub(super) fn peer_views(
     asks.into_iter().filter_map(|ask| ask.join().ok()).collect()
 }
 
-/// What this node runs, as the fleet shows it.
+/// What this node runs, as the fleet shows it: a harness or profile whose
+/// last run failed for good (spec 0026 F2) is left out, so `--node auto`
+/// avoids it.
 fn offers_here(state: &AppState, registry: &Registry) -> Value {
     let found = |program: &str| igris::adapters::program::find(program).is_some();
-    json!(crate::tasks::offers(
-        registry,
-        &state.config.executors,
-        &found
+    json!(igris::application::harness_health::usable(
+        crate::tasks::offers(registry, &state.config.executors, &found),
+        &igris::application::harness_health::load(&state.tasks.health_file()),
+    ))
+}
+
+/// The failures on record for this node's harnesses.
+fn health_here(state: &AppState) -> Value {
+    json!(igris::application::harness_health::load(
+        &state.tasks.health_file()
     ))
 }
 
@@ -259,6 +278,7 @@ async fn fleet(
             "tasks": local,
             "omitted": omitted,
             "offers": offers_here(&state, &registry),
+            "health": health_here(&state),
         })];
         for view in peer_views(&state, &registry, organization.as_deref()) {
             let tasks: Vec<Value> = view
@@ -291,6 +311,7 @@ async fn fleet(
                 "tasks": tasks,
                 "omitted": omitted,
                 "offers": view.offers,
+                "health": view.health,
             }));
         }
         let active = nodes

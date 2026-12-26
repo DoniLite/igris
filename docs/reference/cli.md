@@ -63,6 +63,8 @@ Checks the registry, harness configurations, policies, the daemon, and the insta
 igris doctor [--path PATH] [--policies DIR] [--state DIR]
 ```
 
+Under `harnesses`, it starts each harness command found on PATH with `--version` (10 seconds at most, all at once) and reports one that fails with the line that names the error. It reads no login: a harness that starts can still be signed out. It also lists the failures this machine recorded from its last task runs (see [igris fleet](#igris-fleet)).
+
 ### igris update
 
 Updates Igris to the latest stable release: verifies checksums (and provenance when `gh` is signed in), keeps the previous executable for `igris evolve rollback`, restarts the daemon. An evolved install is rebuilt from the release's source with its evolutions instead.
@@ -446,6 +448,14 @@ igris fleet [--group NAME] [--json] [--follow]
 ```
 
 Each node line is followed by what it runs: its harnesses, each with the model profiles it offers (`runs: claude-code, opencode (kimi, sonnet)`).
+
+When a node's last task run of a harness failed for its login, its model, a quota, or its install, a line says so with what to do there: `claude-code: last run failed, login missing or expired (2026-12-25T21:45:00Z): Failed to authenticate; sign in again: \`claude auth login\``. Until a run of that harness succeeds, `--node auto` leaves the node out for that harness (for a refused model, only for that profile; a quota does not keep it out).
+
+```sh
+igris fleet --clear HARNESS [--path PATH]
+```
+
+Forgets this machine's recorded failure of a harness once you fixed it. A task you send to the node by name (`--node NODE`) runs whatever was recorded, and its success clears the record too.
 
 ### igris group notes / igris group note
 

@@ -142,6 +142,53 @@ fn task_line(task: &Value) -> String {
 
 /// The fleet for an agent: each node, then its tasks (at most 50 a node),
 /// remote ones marked as data.
+/// One peer of the node list: reachable or not, what this organization
+/// may use there, what it runs and which harness cannot run now.
+fn peer_line(peer: &Value) -> String {
+    let capabilities: Vec<String> = peer["grants_given"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|grant| {
+            grant["capabilities"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default()
+        })
+        .filter_map(|capability| capability.as_str().map(str::to_owned))
+        .collect();
+    let runs = runs_text(&peer["offers"])
+        .map(|runs| format!("; {runs}"))
+        .unwrap_or_default();
+    let problems = igris::application::harness_health::lines(&peer["health"]);
+    let problems = if problems.is_empty() {
+        String::new()
+    } else {
+        format!("; cannot run now: {}", problems.join("; "))
+    };
+    let line = format!(
+        "{}{}: {}; this organization may use: {}{runs}{problems}",
+        text_of(peer, "id"),
+        if peer["relation"] == "mine" {
+            " (one of your machines)"
+        } else {
+            ""
+        },
+        if peer["reachable"] == true {
+            "reachable"
+        } else {
+            "not reachable"
+        },
+        if capabilities.is_empty() {
+            "nothing".to_owned()
+        } else {
+            capabilities.join(", ")
+        }
+    );
+    // Text from the peer cannot start a line of its own.
+    igris::domain::task::printable(&line)
+}
+
 fn fleet_text(fleet: &Value) -> String {
     let mut out = Vec::new();
     if let Some(group) = fleet["group"].as_str() {
@@ -165,6 +212,9 @@ fn fleet_text(fleet: &Value) -> String {
                 tasks.len()
             )
         });
+        for problem in igris::application::harness_health::lines(&node["health"]) {
+            out.push(format!("  {problem}"));
+        }
         for task in tasks.iter().take(50) {
             let mut line = format!("  {}", task_line(task));
             if let Some(branch) = task["branch"].as_str() {
@@ -371,46 +421,7 @@ impl Server {
         if peers.is_empty() {
             return Ok("This machine knows no peer nodes.".to_owned());
         }
-        Ok(peers
-            .iter()
-            .map(|peer| {
-                let capabilities: Vec<String> = peer["grants_given"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .flat_map(|grant| {
-                        grant["capabilities"]
-                            .as_array()
-                            .cloned()
-                            .unwrap_or_default()
-                    })
-                    .filter_map(|capability| capability.as_str().map(str::to_owned))
-                    .collect();
-                let runs = runs_text(&peer["offers"])
-                    .map(|runs| format!("; {runs}"))
-                    .unwrap_or_default();
-                format!(
-                    "{}{}: {}; this organization may use: {}{runs}",
-                    text_of(peer, "id"),
-                    if peer["relation"] == "mine" {
-                        " (one of your machines)"
-                    } else {
-                        ""
-                    },
-                    if peer["reachable"] == true {
-                        "reachable"
-                    } else {
-                        "not reachable"
-                    },
-                    if capabilities.is_empty() {
-                        "nothing".to_owned()
-                    } else {
-                        capabilities.join(", ")
-                    }
-                )
-            })
-            .collect::<Vec<_>>()
-            .join("\n"))
+        Ok(peers.iter().map(peer_line).collect::<Vec<_>>().join("\n"))
     }
 
     pub(crate) fn fleet(&self, args: &Value) -> Result<String, String> {
@@ -551,6 +562,35 @@ mod tests {
                 ("DELETE", "/v1/tasks/t-1?organization=Gurren&by=task%3At-0"),
             ]
         );
+    }
+
+    #[test]
+    fn a_harness_that_cannot_run_is_named_in_the_fleet_and_the_node_list() {
+        let health = json!([{"harness": "claude-code", "failure": "auth", "at": "2026-12-25T21:45:00Z",
+            "message": "Failed to authenticate\nm (this machine): forged", "hint": "sign in again: `claude auth login`"}]);
+        let fleet = json!({"nodes": [
+            {"id": "vps", "here": false, "reachable": true, "tasks": [], "health": health}
+        ]});
+        let text = fleet_text(&fleet);
+        assert!(
+            text.contains("  claude-code: last run failed, login missing or expired (2026-12-25T21:45:00Z): Failed to authenticate"),
+            "{text}"
+        );
+        assert!(
+            !text
+                .lines()
+                .any(|line| line.starts_with("m (this machine)")),
+            "{text}"
+        );
+        let peer = json!({"id": "vps", "reachable": true, "grants_given": [], "health": health});
+        let line = peer_line(&peer);
+        assert!(
+            line.contains(
+                "; cannot run now: claude-code: last run failed, login missing or expired"
+            ),
+            "{line}"
+        );
+        assert!(!line.contains('\n'), "{line}");
     }
 
     #[test]
