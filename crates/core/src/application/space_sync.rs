@@ -391,8 +391,15 @@ fn commit_changes(
         ],
     )?;
     let mut paths = Vec::new();
+    // A deletion already in the index (`git rm`) matches no file nor index
+    // entry, so `git add` would refuse it; the commit takes it as it is.
+    let mut staged_deletion = false;
     for item in status.split('\0').filter(|item| item.len() > 3) {
         let (code, path) = item.split_at(3);
+        if code.starts_with('D') {
+            staged_deletion = true;
+            continue;
+        }
         if code.contains('D') {
             paths.push(path.to_owned());
             continue;
@@ -402,7 +409,7 @@ fn commit_changes(
             None => paths.push(path.to_owned()),
         }
     }
-    if paths.is_empty() {
+    if paths.is_empty() && !staged_deletion {
         return Ok(None);
     }
     // Files made here are held here: the sparse checkout keeps them.
@@ -428,13 +435,15 @@ fn commit_changes(
             )?;
         }
     }
-    let mut list = paths.join("\0");
-    list.push('\0');
-    git_input(
-        root,
-        &["add", "-A", "--pathspec-from-file=-", "--pathspec-file-nul"],
-        &list,
-    )?;
+    if !paths.is_empty() {
+        let mut list = paths.join("\0");
+        list.push('\0');
+        git_input(
+            root,
+            &["add", "-A", "--pathspec-from-file=-", "--pathspec-file-nul"],
+            &list,
+        )?;
+    }
     if run(root, &["diff", "--cached", "--quiet"], None, None, false).is_ok() {
         return Ok(None);
     }
@@ -982,6 +991,23 @@ mod tests {
             fs::read_to_string(b.join("me/AGENTS.md"))
                 .expect("rules")
                 .contains("Local edit.")
+        );
+    }
+
+    #[test]
+    fn a_deletion_already_staged_is_synced() {
+        let dir = scratch("staged-deletion");
+        let (a, _) = two_machines(&dir.0);
+        let path = document(&a, "gone", "Gone");
+        assert!(sync(&a, "laptop").expect("sync").pushed);
+        git(&a, &["rm", "-q", &path]).expect("git rm");
+        let report = sync(&a, "laptop").expect("sync after git rm");
+        assert!(report.committed.is_some() && report.pushed, "{report:?}");
+        assert!(
+            git(&a, &["status", "--porcelain"])
+                .expect("status")
+                .trim()
+                .is_empty()
         );
     }
 
