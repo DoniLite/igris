@@ -91,3 +91,53 @@ fn the_list_shows_scope_target_and_secret_presence() {
     assert!(text.contains("acme.github (missing here)"), "{text}");
     assert!(list_text(&[]).contains("igris mcp add"));
 }
+
+#[test]
+fn a_shared_server_runs_only_in_the_version_the_person_accepted() {
+    let offered = igris::application::org::SharedServer {
+        id: "penpot".to_owned(),
+        digest: "sha256:v2".to_owned(),
+        text: "type = \"mcp\"\nschema = 1\nid = \"penpot\"\ncommand = [\"npx\", \"penpot-mcp\"]\n"
+            .to_owned(),
+        variables: Default::default(),
+    };
+    let offers = || {
+        Some(Ok(::daemon::peer::ServerOffers {
+            organization: "acme".to_owned(),
+            servers: vec![offered.clone()],
+            live: false,
+        }))
+    };
+    let (server, organization) = super::shared_offer(offers(), "penpot", &|id, digest| {
+        id == "penpot" && digest == "sha256:v2"
+    })
+    .expect("accepted")
+    .expect("offered");
+    assert_eq!(
+        (server.id.as_str(), organization.as_str()),
+        ("penpot", "acme")
+    );
+    let error = super::shared_offer(offers(), "penpot", &|_, digest| digest == "sha256:v1")
+        .expect_err("another version");
+    assert!(
+        error.contains("acme") && error.contains("igris org accept-mcp penpot"),
+        "{error}"
+    );
+    assert!(
+        super::shared_offer(offers(), "figma", &|_, _| true)
+            .expect("fine")
+            .is_none()
+    );
+    assert!(
+        super::shared_offer(None, "penpot", &|_, _| true)
+            .expect("fine")
+            .is_none()
+    );
+    assert!(
+        super::shared_offer(Some(Err("no fingerprint".to_owned())), "penpot", &|_, _| {
+            true
+        })
+        .expect("fine")
+        .is_none()
+    );
+}

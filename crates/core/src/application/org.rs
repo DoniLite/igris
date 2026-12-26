@@ -1026,6 +1026,10 @@ mod tests {
             "type = \"mcp\"\nschema = 1\nid = \"docs\"\nurl = \"https://docs.example/mcp\"\n",
         );
         put(
+            &root.join("secrets/figma.toml"),
+            "type = \"secret\"\nschema = 1\nid = \"figma\"\nscope = \"organization:acme\"\nenv = \"FIGMA_TOKEN\"\n",
+        );
+        put(
             &root.join("secrets/penpot.toml"),
             "type = \"secret\"\nschema = 1\nid = \"penpot\"\nscope = \"organization:acme\"\nenv = \"PENPOT_TOKEN\"\n",
         );

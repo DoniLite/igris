@@ -98,7 +98,30 @@ fn start(args: &[String]) -> Result<i32, String> {
     let id = positional(args).ok_or(USAGE)?;
     let project = super::secret::project_here(&registry_path, args)?;
     let os = keystore::Os::for_registry(&registry_path);
-    match mcp::start(&root, &state, &os, &id, project.as_ref())? {
+    // A server the project's organization shares (spec 0029 O2), when
+    // none of the person's own servers with that id applies here.
+    let shared = match &project {
+        Some(place) if !mcp::covers(&root, &id, Some(place)) => {
+            let checkout = std::path::Path::new(&place.path);
+            let accepted_file = mcp::accepted_path(&registry_path);
+            shared_offer(
+                ::daemon::peer::server_offers(&registry_path, checkout),
+                &id,
+                &|id, digest| {
+                    igris::application::kits::is_accepted(&accepted_file, checkout, id, digest)
+                },
+            )?
+            .map(|found| (found, place))
+        }
+        _ => None,
+    };
+    let started = match shared {
+        Some(((server, organization), place)) => {
+            mcp::start_shared(&root, &state, &os, &server, &organization, place)?
+        }
+        None => mcp::start(&root, &state, &os, &id, project.as_ref())?,
+    };
+    match started {
         mcp::Start::Command(launch) => {
             super::secret::launch_inherited(&launch.program, &launch.args, &launch.env)
         }
@@ -112,6 +135,29 @@ fn start(args: &[String]) -> Result<i32, String> {
             Ok(0)
         }
     }
+}
+
+/// The server `id` among an organization's `offers`, with the
+/// organization, when it offers one; refused when the person has not
+/// accepted its current version.
+fn shared_offer(
+    offers: Option<Result<::daemon::peer::ServerOffers, String>>,
+    id: &str,
+    accepted: &dyn Fn(&str, &str) -> bool,
+) -> Result<Option<(igris::application::org::SharedServer, String)>, String> {
+    let Some(Ok(offers)) = offers else {
+        return Ok(None);
+    };
+    let Some(server) = offers.servers.into_iter().find(|server| server.id == id) else {
+        return Ok(None);
+    };
+    if !accepted(id, &server.digest) {
+        return Err(format!(
+            "mcp server `{id}` is shared by {} and this version is not accepted here: run `igris org accept-mcp {id}` in a terminal in this checkout",
+            offers.organization
+        ));
+    }
+    Ok(Some((server, offers.organization)))
 }
 
 /// The arguments before `--`, and the command after it.

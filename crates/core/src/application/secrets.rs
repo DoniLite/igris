@@ -786,12 +786,12 @@ pub fn for_kit(
             .find(|(_, known, _)| known == id)
             .map(|(_, _, read)| read)
             .ok_or_else(|| {
-                format!("the kit wants secret `{id}`, which is not declared: igris secret set {id} --env NAME")
+                format!("secret `{id}` is not declared: igris secret set {id} --env NAME")
             })?;
         let scope = read.scope.clone().unwrap_or_else(|| "all".to_owned());
         if !origin.allows(&scope) {
             return Err(format!(
-                "secret `{id}` has scope {scope}: a kit {} may not receive it",
+                "secret `{id}` has scope {scope}: nothing {} may receive it",
                 origin.text()
             ));
         }

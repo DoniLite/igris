@@ -1328,6 +1328,10 @@ mod tests {
             &root.join("shares/engineering.toml"),
             "type = \"share\"\nschema = 1\nid = \"engineering\"\naudience = \"contributors\"\nprojects = [\"billing\"]\ninclude = [\"mcp/penpot.toml\"]\n",
         );
+        put(
+            &root.join("shares/design.toml"),
+            "type = \"share\"\nschema = 1\nid = \"design\"\naudience = \"contributors\"\nprojects = [\"billing\"]\ninclude = [\"mcp/penpot.toml\"]\n",
+        );
         let (address, shutdown, handle) = serve(&server, &org_registry);
         let (_me, laptop, registry, checkout) = contributor_machine("servers", &server, &address);
         let offers = || {
