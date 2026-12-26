@@ -374,6 +374,12 @@ impl Registry {
         let mut project_ids = HashSet::new();
         for project in &self.projects {
             require_text("project.id", &project.id)?;
+            if project.id == crate::domain::context::CONTEXT_PLACE {
+                return Err(format!(
+                    "project id `{}` is reserved for working in a context folder of the workspace",
+                    project.id
+                ));
+            }
             require_text("project.organization", &project.organization)?;
             require_text("project.remote", &project.remote)?;
             require_text("project.revision", &project.revision)?;
@@ -584,6 +590,16 @@ mod tests {
             ));
         }
         toml::from_str(&text).expect("test registry parses")
+    }
+
+    #[test]
+    fn the_context_place_id_is_no_project_s() {
+        let taken = registry(&[(crate::domain::context::CONTEXT_PLACE, "gurren", "C:/x")]);
+        let error = taken.validate().expect_err("reserved");
+        assert!(error.contains("reserved"), "{error}");
+        registry(&[("context", "gurren", "C:/x")])
+            .validate()
+            .expect("an ordinary id");
     }
 
     #[test]

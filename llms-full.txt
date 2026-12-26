@@ -270,6 +270,14 @@ The MCP tools are:
 
 Records live in the memory folder (`[memory] path` in the registry, `memory/` next to the registry by default), under `sessions/<organization>/<project>/<id>/`. They hold summaries only: never prompts, transcripts, tool output, or values that look like secrets.
 
+## Working in a context folder
+
+You can work for one of your contexts without a project checkout: start the harness in its folder of your workspace, `contexts/<context>/` (or `organizations/<organization>/` in an organization workspace), or any folder inside it. The folder must hold the context's own `context.toml`. A registered checkout still wins when you are inside one.
+
+There the package says `Context <id> (from your workspace, no project)`. It carries your rules from `me/`, the context's rules, its documents and ideas, and its policy. It leaves out the other contexts' items and everything that belongs to a checkout: Git facts, repository instruction files, project kits. `igris_context` and `igris_session_save` work there, and the session records of that folder are filed under the context, so the next session there picks up where the last one stopped.
+
+Any other folder outside a checkout stays outside every project. The project id `_context` is reserved for these records; the registry refuses a project with that id.
+
 ## Memory index
 
 Igris indexes session records and the document folders you declare, kept by the documentation convention (`README.md`, `CONTENT.md` or `DECISION.md`, `INDEX.md`):
@@ -1398,7 +1406,7 @@ igris models list [--json] [--dir DIR]
 
 ### igris context resolve
 
-Prints the context package a harness receives in the current project: instructions, rules, documents, policy, and the latest session handoff.
+Prints the context package a harness receives in the current project: instructions, rules, documents, policy, and the latest session handoff. In a context folder of your workspace (`contexts/<context>/`, outside every checkout), it prints that context's package; `--json` then gives `"project": null` and `"context"`.
 
 ```sh
 igris context resolve [--cwd PATH] [--json] [--path PATH] [--policies DIR]

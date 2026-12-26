@@ -119,7 +119,7 @@ igris models list [--json] [--dir DIR]
 
 ### igris context resolve
 
-Prints the context package a harness receives in the current project: instructions, rules, documents, policy, and the latest session handoff.
+Prints the context package a harness receives in the current project: instructions, rules, documents, policy, and the latest session handoff. In a context folder of your workspace (`contexts/<context>/`, outside every checkout), it prints that context's package; `--json` then gives `"project": null` and `"context"`.
 
 ```sh
 igris context resolve [--cwd PATH] [--json] [--path PATH] [--policies DIR]
