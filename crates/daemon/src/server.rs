@@ -215,9 +215,16 @@ fn follow_step(
     }
     if auto {
         match space_sync::auto_round(&root, &registry.machine.id) {
-            Ok(round) => round_lines(&round)
-                .iter()
-                .for_each(|line| note(state_dir, line)),
+            Ok(round) => {
+                round_lines(&round)
+                    .iter()
+                    .for_each(|line| note(state_dir, line));
+                crate::workspace::keep_round_problems(
+                    state_dir,
+                    &round,
+                    &igris::adapters::clock::now(),
+                );
+            }
             Err(error) => note(state_dir, &format!("workspace: the round failed: {error}")),
         }
     } else if space_sync::background_fetch(&root).unwrap_or(false) {

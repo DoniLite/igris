@@ -124,6 +124,12 @@ pub(crate) const COMMANDS: &[Command] = &[
         summary: "Run, start, stop, or check the background daemon.",
     },
     Command {
+        form: "daemon log [--lines N] [--path PATH] [--state DIR]",
+        topic: Topic::Advanced,
+        common: false,
+        summary: "Show what the daemon did lately in the background.",
+    },
+    Command {
         form: "memory reindex [--json] [--path PATH]",
         topic: Topic::Advanced,
         common: false,

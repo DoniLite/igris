@@ -29,6 +29,31 @@ impl Problem {
     }
 }
 
+impl Problem {
+    /// One line for a terminal or the context package.
+    pub fn line(&self) -> String {
+        let message = self
+            .message
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        if self.at.is_empty() {
+            format!("{message}; {}", self.fix)
+        } else {
+            format!("{message}; {} (since {})", self.fix, self.at)
+        }
+    }
+}
+
+/// The daemon's default state folder for a registry, where readers that
+/// have no `--state` (the context package) find its problems.
+pub fn beside(registry_path: &Path) -> PathBuf {
+    registry_path
+        .parent()
+        .map(|config| config.join("state"))
+        .unwrap_or_else(|| PathBuf::from("state"))
+}
+
 /// The file in the daemon's state folder.
 pub fn path(state_dir: &Path) -> PathBuf {
     state_dir.join("problems.json")
@@ -110,5 +135,22 @@ mod tests {
         let ids: Vec<String> = load(&dir).into_iter().map(|problem| problem.id).collect();
         assert_eq!(ids, ["workspace:conflict"]);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+    #[test]
+    fn a_problem_reads_as_one_line_with_its_fix_and_since_when() {
+        let mut problem = Problem::new(
+            "workspace:round",
+            "a conflict\nin two lines",
+            "run `igris space sync`",
+        );
+        problem.at = "2026-12-26T10:00:00Z".to_owned();
+        assert_eq!(
+            problem.line(),
+            "a conflict in two lines; run `igris space sync` (since 2026-12-26T10:00:00Z)"
+        );
+        assert_eq!(
+            beside(Path::new("C:/cfg/registry.toml")),
+            Path::new("C:/cfg/state")
+        );
     }
 }

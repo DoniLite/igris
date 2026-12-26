@@ -30,6 +30,8 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
                 println!("install");
             } else if finding.project == HARNESSES {
                 println!("harnesses");
+            } else if finding.project == BACKGROUND {
+                println!("found in the background");
             } else if finding.project == super::skill_install::DOCTOR_GROUP {
                 println!("skills");
             } else if harnesses::find(&finding.project).is_some() {
@@ -91,6 +93,9 @@ fn findings(args: &[String]) -> Result<(PathBuf, Vec<doctor::Finding>), String> 
         &harness_health::beside(&registry_path),
     )));
     findings.extend(daemon_findings(args, &registry_path, &state_dir)?);
+    findings.extend(background_findings(&igris::application::problems::load(
+        &state_dir,
+    )));
     findings.extend(super::skill_install::findings(args)?);
     findings.push(install_finding());
     Ok((registry_path, findings))
@@ -113,6 +118,28 @@ fn install_finding() -> doctor::Finding {
         harness: None,
         message,
     }
+}
+
+/// The doctor group of what the daemon found in the background (spec
+/// 0025 R3).
+const BACKGROUND: &str = "background";
+
+/// The daemon's problems: the workspace's stop the sync, so they are
+/// problems; a harness to connect or lines to paste are notices.
+fn background_findings(found: &[igris::application::problems::Problem]) -> Vec<doctor::Finding> {
+    found
+        .iter()
+        .map(|problem| doctor::Finding {
+            severity: if problem.id.starts_with("workspace:") {
+                Severity::Problem
+            } else {
+                Severity::Notice
+            },
+            project: BACKGROUND.to_owned(),
+            harness: None,
+            message: problem.line(),
+        })
+        .collect()
 }
 
 /// The doctor group of the install state.
@@ -508,6 +535,34 @@ mod tests {
             problem.contains("ModuleNotFoundError: No module named 'yaml'"),
             "the line that names the error, not the traceback header: {problem}"
         );
+    }
+
+    #[test]
+    fn what_the_daemon_found_in_the_background_is_its_own_group() {
+        use igris::application::problems::Problem;
+        let mut conflict = Problem::new("workspace:round", "a conflict", "run `igris space sync`");
+        conflict.at = "t".to_owned();
+        let connect = Problem::new(
+            "setup:connect:opencode",
+            "opencode is not connected",
+            "igris setup",
+        );
+        let findings = background_findings(&[conflict, connect]);
+        let seen: Vec<(Severity, &str)> = findings
+            .iter()
+            .map(|finding| (finding.severity, finding.message.as_str()))
+            .collect();
+        assert_eq!(
+            seen,
+            [
+                (
+                    Severity::Problem,
+                    "a conflict; run `igris space sync` (since t)"
+                ),
+                (Severity::Notice, "opencode is not connected; igris setup"),
+            ]
+        );
+        assert!(findings.iter().all(|finding| finding.project == BACKGROUND));
     }
 
     #[test]

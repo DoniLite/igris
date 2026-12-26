@@ -127,6 +127,15 @@ pub fn resolve(inputs: &Inputs<'_>) -> Result<ContextPackage, String> {
     let notice = inputs
         .registry_path
         .and_then(crate::application::rebuild::notice);
+    let problem_lines: Vec<String> = inputs
+        .registry_path
+        .map(|registry| {
+            crate::application::problems::load(&crate::application::problems::beside(registry))
+        })
+        .unwrap_or_default()
+        .iter()
+        .map(crate::application::problems::Problem::line)
+        .collect();
     Ok(context::package(&Sources {
         project,
         checkout: &checkout,
@@ -140,6 +149,7 @@ pub fn resolve(inputs: &Inputs<'_>) -> Result<ContextPackage, String> {
         kits: crate::application::kits::list(inputs.space, Some(root)).len(),
         evolution: notice.as_deref(),
         skills: skills_line.as_deref(),
+        problems: &problem_lines,
         records: &records,
         limit: inputs.limit,
     }))
@@ -730,6 +740,49 @@ mod tests {
         };
         assert!(text(Some(&registry)).contains("Igris 0.2.0 could not be rebuilt"));
         assert!(!text(None).contains("could not be rebuilt"));
+    }
+
+    #[test]
+    fn the_daemon_s_problems_reach_the_package() {
+        use crate::application::problems::{self, Problem};
+        let dir = TempDir::new("problems");
+        let project = project("app", "Gurren", &dir.0);
+        let registry = dir.0.join("igris.toml");
+        let text = || {
+            resolve(&Inputs {
+                memory_root: &dir.0.join("memory"),
+                policies_dir: &dir.0.join("policies"),
+                project: &project,
+                cwd: &dir.0,
+                current_session: None,
+                space: None,
+                limit: crate::domain::context::PACKAGE_LIMIT,
+                registry_path: Some(&registry),
+            })
+            .expect("package")
+            .render()
+        };
+        assert!(!text().contains("## Workspace problems"));
+        let state = problems::beside(&registry);
+        problems::replace(
+            &state,
+            "workspace:",
+            vec![Problem::new(
+                "workspace:round",
+                "a sync conflict",
+                "run `igris space sync`",
+            )],
+            "t",
+        )
+        .expect("problems");
+        let shown = text();
+        assert!(shown.contains("## Workspace problems"), "{shown}");
+        assert!(
+            shown.contains("- a sync conflict; run `igris space sync` (since t)"),
+            "{shown}"
+        );
+        problems::replace(&state, "workspace:", Vec::new(), "t").expect("cleared");
+        assert!(!text().contains("## Workspace problems"));
     }
 
     #[test]

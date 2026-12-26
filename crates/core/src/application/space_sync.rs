@@ -8,7 +8,7 @@ use crate::application::space;
 use crate::application::workspace::is_secret_like;
 use crate::domain::session::looks_like_secret;
 use crate::domain::space::{CATALOG, FileType, MARKER};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{Read, Write};
 use std::path::{Component, Path};
@@ -174,7 +174,29 @@ pub fn status(root: &Path) -> String {
     if !root.join(".git").exists() {
         return String::new();
     }
-    git(root, &["status", "--porcelain=v1", "--untracked-files=all"]).unwrap_or_default()
+    let porcelain =
+        git(root, &["status", "--porcelain=v1", "--untracked-files=all"]).unwrap_or_default();
+    // Git shows a file edited again the same way: its size and time tell
+    // the watcher it changed (a fixed invalid file starts a round).
+    porcelain
+        .lines()
+        .map(|line| {
+            let stamp = line
+                .get(3..)
+                .and_then(|path| fs::symlink_metadata(root.join(path.trim_matches('"'))).ok())
+                .map(|metadata| {
+                    let modified = metadata
+                        .modified()
+                        .ok()
+                        .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+                        .map(|elapsed| elapsed.as_nanos())
+                        .unwrap_or(0);
+                    format!(" {} {modified}", metadata.len())
+                })
+                .unwrap_or_default();
+            format!("{line}{stamp}\n")
+        })
+        .collect()
 }
 
 /// What one automatic round did (spec 0025 R1).
@@ -349,7 +371,7 @@ fn short_list(paths: &[String]) -> String {
 /// Why a file must not leave this machine, if it must not: secret-like by
 /// name or content, or larger than 1 MB.
 pub fn refusal_reason(root: &Path, path: &str) -> Option<String> {
-    refusal(root, path, &BTreeSet::new())
+    refusal(root, path, &BTreeMap::new())
 }
 
 /// Takes the remote's changes and pushes; notes say what did not go out.
@@ -641,11 +663,13 @@ fn commit_changes(
     report: &mut SyncReport,
 ) -> Result<Option<String>, String> {
     let scan = space::check(root)?;
-    let invalid: BTreeSet<&str> = scan
-        .problems
-        .iter()
-        .map(|problem| problem.path.as_str())
-        .collect();
+    // Each invalid file with the check's first message about it.
+    let mut invalid: BTreeMap<&str, &str> = BTreeMap::new();
+    for problem in &scan.problems {
+        invalid
+            .entry(problem.path.as_str())
+            .or_insert(problem.message.as_str());
+    }
     let status = git(
         root,
         &[
@@ -722,9 +746,9 @@ fn commit_changes(
 }
 
 /// Why `path` must not be committed, if it must not.
-fn refusal(root: &Path, path: &str, invalid: &BTreeSet<&str>) -> Option<String> {
-    if invalid.contains(path) {
-        return Some("invalid: see `igris space check`".to_owned());
+fn refusal(root: &Path, path: &str, invalid: &BTreeMap<&str, &str>) -> Option<String> {
+    if let Some(message) = invalid.get(path) {
+        return Some(format!("invalid: {message}"));
     }
     let name = path.rsplit('/').next().unwrap_or(path);
     if is_secret_like(name) {
@@ -1350,6 +1374,21 @@ mod tests {
     }
 
     #[test]
+    fn the_status_changes_when_a_changed_file_is_edited_again() {
+        let dir = scratch("status");
+        let (a, _) = two_machines(&dir.0);
+        put(&a, "mcp/broken.toml", "type = \"mcp\"\nschema = 1\n");
+        let first = status(&a);
+        assert_eq!(status(&a), first, "nothing moved");
+        put(
+            &a,
+            "mcp/broken.toml",
+            "type = \"mcp\"\nschema = 1\nid = \"broken\"\ncommand = [\"x\"]\n",
+        );
+        assert_ne!(status(&a), first, "a fixed file starts a round");
+    }
+
+    #[test]
     fn a_round_commits_and_pushes_valid_changes_and_leaves_invalid_ones() {
         let dir = scratch("round");
         let (a, b) = two_machines(&dir.0);
@@ -1357,12 +1396,13 @@ mod tests {
         put(&a, "mcp/broken.toml", "type = \"mcp\"\nschema = 1\n");
         let round = auto_round(&a, "laptop").expect("round");
         assert!(round.committed.is_some() && round.pushed, "{round:?}");
-        assert_eq!(
-            round.skipped,
-            vec![(
-                "mcp/broken.toml".to_owned(),
-                "invalid: see `igris space check`".to_owned()
-            )]
+        assert_eq!(round.skipped.len(), 1, "{round:?}");
+        let (path, reason) = &round.skipped[0];
+        assert_eq!(path, "mcp/broken.toml");
+        // The check's own message, so the person knows what to fix.
+        assert!(
+            reason.starts_with("invalid: ") && reason.contains("`id`"),
+            "{reason}"
         );
         assert!(
             subject(&a).starts_with("igris: laptop — "),

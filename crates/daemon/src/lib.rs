@@ -14,3 +14,5 @@ pub mod runtime;
 pub mod server;
 pub mod tasks;
 mod workspace;
+
+pub use workspace::activity_log;

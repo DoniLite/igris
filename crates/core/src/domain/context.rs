@@ -252,6 +252,11 @@ const RULES_BUDGET: usize = 2000;
 const DOCUMENT_LINES: usize = 12;
 const DOCUMENTS_BUDGET: usize = 1400;
 
+/// Background problems the package lists; the others are counted.
+const PROBLEM_LINES: usize = 5;
+/// Bytes for the background problems at the default package size.
+const PROBLEMS_BUDGET: usize = 900;
+
 /// Everything the package is built from; no I/O happens here.
 pub struct Sources<'a> {
     pub project: &'a Project,
@@ -278,6 +283,9 @@ pub struct Sources<'a> {
     /// One line about skill folders Igris added to this checkout that Git
     /// does not track yet, for the person to decide about.
     pub skills: Option<&'a str>,
+    /// What Igris's daemon found in the background and could not fix
+    /// (spec 0025 R3), one line each with its fix.
+    pub problems: &'a [String],
     /// The package size, in bytes; see `PACKAGE_LIMIT`.
     pub limit: usize,
     /// Records of this project, newest first.
@@ -376,6 +384,32 @@ pub fn package(sources: &Sources<'_>) -> ContextPackage {
     }
     if let Some(line) = sources.evolution {
         sections.push(section("Igris", vec![line.to_owned()], 1, 600));
+    }
+    if !sources.problems.is_empty() {
+        // What the daemon could not fix (spec 0025 R3): short, for the
+        // agent to raise once, never to act on alone.
+        let mut lines = vec![
+            "Igris's daemon found these in the background: mention them to the person once, briefly, and help fix them if asked; never fix them without the person.".to_owned(),
+        ];
+        lines.extend(
+            sources
+                .problems
+                .iter()
+                .take(PROBLEM_LINES)
+                .map(|problem| format!("- {problem}")),
+        );
+        if sources.problems.len() > PROBLEM_LINES {
+            lines.push(format!(
+                "- {} in all: `igris daemon status` lists them.",
+                sources.problems.len()
+            ));
+        }
+        sections.push(section(
+            "Workspace problems",
+            lines,
+            PROBLEM_LINES + 2,
+            budget(PROBLEMS_BUDGET),
+        ));
     }
     sections.push(policy_section(sources.policy));
     if let Some((latest, earlier)) = sources.records.split_first() {
@@ -637,6 +671,7 @@ mod tests {
                 kits: 0,
                 evolution: None,
                 skills: None,
+                problems: &[],
                 records: &[],
                 limit,
             })
@@ -716,6 +751,7 @@ mod tests {
             kits: 0,
             evolution: None,
             skills: None,
+            problems: &[],
             records: &[],
             limit: PACKAGE_LIMIT,
         });
@@ -735,6 +771,48 @@ mod tests {
     }
 
     #[test]
+    fn background_problems_have_their_own_short_section() {
+        let problems: Vec<String> = (1..=8).map(|n| format!("problem {n}; fix {n}")).collect();
+        let package = package(&Sources {
+            project: &project(),
+            checkout: &Checkout::default(),
+            policy: None,
+            instructions: &[],
+            workspace_rules: &[],
+            documents: &[],
+            project_files: &[],
+            workspace: None,
+            ideas_waiting: 0,
+            kits: 0,
+            evolution: None,
+            skills: None,
+            problems: &problems,
+            records: &[],
+            limit: PACKAGE_LIMIT,
+        });
+        let section = package
+            .sections
+            .iter()
+            .find(|section| section.title == "Workspace problems")
+            .expect("the section");
+        assert!(
+            section.lines[0].contains("mention them to the person once"),
+            "{:?}",
+            section.lines
+        );
+        assert!(section.lines.contains(&"- problem 1; fix 1".to_owned()));
+        assert!(
+            !section.lines.contains(&"- problem 8; fix 8".to_owned()),
+            "bounded"
+        );
+        assert!(
+            section.lines.last().expect("total").contains("8 in all"),
+            "{:?}",
+            section.lines
+        );
+    }
+
+    #[test]
     fn untracked_skill_copies_are_announced() {
         let package = package(&Sources {
             project: &project(),
@@ -749,6 +827,7 @@ mod tests {
             kits: 0,
             evolution: None,
             skills: Some("Igris added skills: .claude/skills/pdf"),
+            problems: &[],
             records: &[],
             limit: PACKAGE_LIMIT,
         });
@@ -788,6 +867,7 @@ mod tests {
             kits: 0,
             evolution: None,
             skills: None,
+            problems: &[],
             records: &records,
             limit: PACKAGE_LIMIT,
         });
@@ -890,6 +970,7 @@ mod tests {
                 kits: 3,
                 evolution: None,
                 skills: None,
+                problems: &[],
                 records: &records,
                 limit,
             });
@@ -942,6 +1023,7 @@ mod tests {
             kits: 0,
             evolution: None,
             skills: None,
+            problems: &[],
             records: &[],
             limit: PACKAGE_LIMIT,
         });
@@ -986,6 +1068,7 @@ mod tests {
             kits: 0,
             evolution: None,
             skills: None,
+            problems: &[],
             records: &[],
             limit: PACKAGE_LIMIT,
         });
@@ -1033,6 +1116,7 @@ mod tests {
             kits: 0,
             evolution: None,
             skills: None,
+            problems: &[],
             records: &[],
             limit: PACKAGE_LIMIT,
         });
@@ -1070,6 +1154,7 @@ mod tests {
             kits: 0,
             evolution: None,
             skills: None,
+            problems: &[],
             records: &[],
             limit: PACKAGE_LIMIT,
         })
@@ -1095,6 +1180,7 @@ mod tests {
             kits: 0,
             evolution: None,
             skills: None,
+            problems: &[],
             records: &[],
             limit: PACKAGE_LIMIT,
         });
@@ -1131,6 +1217,7 @@ mod tests {
                 kits: 0,
                 evolution,
                 skills: None,
+                problems: &[],
                 records: &[],
                 limit: PACKAGE_LIMIT,
             })
