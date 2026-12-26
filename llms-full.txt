@@ -291,6 +291,24 @@ igris memory search "loopback token" --organization Gurren
 
 When a session starts, Igris also tells you what is worth doing, each with the command that settles it: problems the daemon found in the background, a stopped daemon, no workspace yet, a checkout that is not an Igris project, a harness installed but not connected, a secret described but not set on this machine, a newer release, ideas waiting for review, a harness whose last run failed. The daemon runs its doctor in the background at start and after each change to the workspace (and checks for a newer release once a day), so the hook only reads the result and adds no delay. Claude Code and Codex show the notices to you as the hook's message; the agent gets them in a "Notices" section of the package, to mention once and never act on alone. Hermes gets the section through `igris_context`. A notice comes back only once it changed or a day passed, a session started by an Igris task gets none, and `igris notices mute ID` hides one until it changes.
 
+## Igris in `/` and `@` menus
+
+The Igris MCP server offers prompts, which harnesses that support MCP prompts list as slash commands: Claude Code as `/igris:doctor (MCP)` (typing `/mcp__igris__doctor` runs it too), OpenCode as `/igris:doctor`. Each tells the agent which Igris tool to call and to report back:
+
+| Prompt | What it does |
+|---|---|
+| `doctor` | runs `igris doctor` and walks you through each fix, asking before any |
+| `status` | where the session is: project, last session, notices |
+| `sync` | syncs the workspace now |
+| `idea` | captures an idea without leaving the flow |
+| `focus` | works on another project |
+| `fleet` | machines, harnesses, and running tasks |
+| `task` | starts a task, after telling you the node, harness, and model |
+| `setup` | the next setup step, never applied without your go |
+| `save` | updates the session record |
+
+It also offers resources, which harnesses that support resource mentions offer after `@`: the context package (`igris://context`), the catalog of workspace files in scope (`igris://catalog`), each document and idea in scope (`igris://space/<path>`, fetched from the remote when it stayed there, as `igris_space_read` does), and this project's session records (`igris://sessions/<id>`). Every read is bounded and labeled as data.
+
 ## Context package size
 
 The package is 16 KB at most by default, about 4,000 tokens. For a model with a small context window, ask for less; for a large one, more (4 to 64):

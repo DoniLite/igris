@@ -10,6 +10,7 @@ use std::collections::HashMap;
 use std::io::{self, BufRead, Write};
 use std::path::{Path, PathBuf};
 
+mod commands;
 #[cfg(test)]
 mod testing;
 mod tools;
@@ -233,6 +234,23 @@ impl Server {
             "initialize" => Ok(self.initialize(&params)),
             "ping" => Ok(json!({})),
             "tools/list" => Ok(tool_list(self.daemon.is_some(), self.evolve.is_some())),
+            // Slash commands and mentions (spec 0025 R5): an unknown name is
+            // a protocol error, not a tool result.
+            "prompts/list" => Ok(self.prompt_list()),
+            "resources/list" => Ok(self.resource_list()),
+            "prompts/get" | "resources/read" => {
+                let answer = if method == "prompts/get" {
+                    self.prompt_get(&params)
+                } else {
+                    self.resource_read(&params)
+                };
+                return Some(match answer {
+                    Ok(value) => json!({"jsonrpc":"2.0","id":id,"result":value}),
+                    Err(error) => {
+                        json!({"jsonrpc":"2.0","id":id,"error":{"code":-32602,"message":error}})
+                    }
+                });
+            }
             "tools/call" => {
                 let name = params.get("name").and_then(Value::as_str).unwrap_or("");
                 if !TOOLS.contains(&name)
@@ -287,7 +305,7 @@ impl Server {
         let version = requested
             .filter(|version| PROTOCOLS.contains(version))
             .unwrap_or(LATEST_PROTOCOL);
-        json!({"protocolVersion":version,"capabilities":{"tools":{}},"serverInfo":{"name":"igris","version":env!("CARGO_PKG_VERSION")},"instructions":instructions})
+        json!({"protocolVersion":version,"capabilities":{"tools":{},"prompts":{},"resources":{}},"serverInfo":{"name":"igris","version":env!("CARGO_PKG_VERSION")},"instructions":instructions})
     }
 
     fn call_tool(&mut self, params: &Value) -> Result<Value, String> {

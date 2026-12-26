@@ -90,7 +90,7 @@ impl Server {
 
     /// Whether a workspace file is in this place's scopes: in a project,
     /// the scopes that cover it, as for the context package.
-    fn in_scope(&self, entry: &Entry) -> bool {
+    pub(crate) fn in_scope(&self, entry: &Entry) -> bool {
         match (&entry.scope, &self.context) {
             (None, _) => false,
             (Some(scope), Some(context)) => {
