@@ -302,10 +302,10 @@ igris mcp remove ID
 ### igris mcp run
 
 ```sh
-igris mcp run ID [--project ID]
+igris mcp run ID [--project ID | --context ID]
 ```
 
-What the harness entries Igris writes run. Starts server `ID` for the project of the current folder (or `--project`, or the Igris task's project) with its listed secrets and `env`, the standard streams inherited, and exits with the server's status. It refuses to start, with a message on stderr, when the server's scope does not cover the project or a listed secret is not given there.
+What the harness entries Igris writes run. Starts server `ID` for the project of the current folder (or `--project`, or the Igris task's project), or for the context folder of the workspace it is in (or `--context`), with its listed secrets and `env`, the standard streams inherited, and exits with the server's status. It refuses to start, with a message on stderr, when the server's scope does not cover the project or a listed secret is not given there.
 
 ## Kits
 
@@ -352,12 +352,12 @@ Secrets stay on this machine, in the system's credential store; they are never s
 igris secret set ID [--scope SCOPE] [--env NAME] [--description TEXT] [--stdin]
 igris secret list [--json]
 igris secret remove ID [--description]
-igris secret run [--project ID] -- COMMAND ARGS...
+igris secret run [--project ID | --context ID] -- COMMAND ARGS...
 ```
 
 - `igris secret set` asks for the value (or reads it with `--stdin`); `--scope` limits it to a project, context, or organization; `--env` names the variable it becomes.
 - `igris secret remove --description` also removes its description from the workspace.
-- `igris secret run` runs a command with the secrets in scope as variables, values redacted from its output.
+- `igris secret run` runs a command with the secrets in scope as variables, values redacted from its output. The place is `--project`, `--context`, the Igris task's project, or the project or context folder of the workspace the current folder is in. A context covers the secrets scoped `all` and those scoped to that context or organization. To give a kit a context's secrets, run it inside: `igris secret run --context ID -- igris kit call ...`.
 
 ## Machines, peers, and grants
 

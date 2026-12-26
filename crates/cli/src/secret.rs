@@ -8,7 +8,7 @@ use std::io::{IsTerminal, Read};
 
 use super::{option_value, parse_path};
 
-const USAGE: &str = "usage: igris secret set ID [--scope SCOPE] [--env NAME] [--description TEXT] [--stdin] | secret list [--json] | secret remove ID [--description] | secret run [--project ID] -- COMMAND ARGS...";
+const USAGE: &str = "usage: igris secret set ID [--scope SCOPE] [--env NAME] [--description TEXT] [--stdin] | secret list [--json] | secret remove ID [--description] | secret run [--project ID | --context ID] -- COMMAND ARGS...";
 
 pub(super) fn run(command: &str, args: &[String]) -> Result<(), String> {
     // What follows `--` is the command `secret run` launches.
@@ -105,41 +105,22 @@ pub(super) fn run(command: &str, args: &[String]) -> Result<(), String> {
     }
 }
 
-/// The project `secret run` works for: `--project`, the project of the
-/// Igris task this runs in (`IGRIS_PROJECT`), or the one containing the
-/// current folder. Never a guess.
+/// The place `secret run` works for: `--project`, `--context` (spec 0027
+/// C2), the project of the Igris task this runs in (`IGRIS_PROJECT`), or
+/// the project or context folder containing the current folder. Never a
+/// guess.
 fn project(
     registry_path: &std::path::Path,
     args: &[String],
 ) -> Result<igris::domain::registry::Project, String> {
-    let registry = registry::load(registry_path)?;
-    let named = chosen(
-        option_value(args, "--project"),
-        std::env::var("IGRIS_TASK_ID")
-            .ok()
-            .filter(|id| !id.is_empty()),
-        std::env::var("IGRIS_PROJECT")
-            .ok()
-            .filter(|id| !id.is_empty()),
-    )?;
-    let found = match &named {
-        Some(id) => registry.projects.iter().find(|project| &project.id == id),
-        None => {
-            let cwd = std::env::current_dir().map_err(|error| error.to_string())?;
-            registry.project_containing(&cwd.display().to_string())
-        }
-    };
-    match (found, named) {
-        (Some(project), _) => Ok(project.clone()),
-        (None, Some(id)) => Err(format!("no project `{id}` in the registry")),
-        (None, None) => {
-            Err("this folder is in no registered project: name it with --project ID".to_owned())
-        }
-    }
+    project_here(registry_path, args)?.ok_or_else(|| {
+        "this folder is in no registered project and no context folder of the workspace: name one with --project ID or --context ID".to_owned()
+    })
 }
 
-/// The project `mcp run` starts a server for, as for `secret run`, or none
-/// when the current folder is in no registered project and none is named.
+/// The place `mcp run` starts a server for, as for `secret run`, or none
+/// when the current folder is in no project or context folder and none is
+/// named.
 pub(super) fn project_here(
     registry_path: &std::path::Path,
     args: &[String],
@@ -153,25 +134,54 @@ pub(super) fn project_here(
             .ok()
             .filter(|id| !id.is_empty()),
     )?;
+    let context = option_value(args, "--context");
     let Some(registry) = registry::load_if_exists(registry_path)? else {
-        return match named {
-            Some(id) => Err(format!("no project `{id}`: there is no registry")),
-            None => Ok(None),
+        return match (named, context) {
+            (Some(id), _) => Err(format!("no project `{id}`: there is no registry")),
+            (None, Some(id)) => Err(format!("no context `{id}`: there is no registry")),
+            (None, None) => Ok(None),
         };
     };
-    match named {
-        Some(id) => registry
+    let cwd = std::env::current_dir().map_err(|error| error.to_string())?;
+    place_for(&registry, named, context, &cwd)
+}
+
+/// The place for a named project, a named context, or else the folder
+/// `cwd`: a registered checkout first, then a context folder of the
+/// workspace.
+fn place_for(
+    registry: &igris::domain::registry::Registry,
+    project: Option<String>,
+    context: Option<String>,
+    cwd: &std::path::Path,
+) -> Result<Option<igris::domain::registry::Project>, String> {
+    use igris::application::context::{context_place, context_place_named};
+    match (project, context) {
+        (Some(_), Some(_)) => Err("name a project or a context, not both".to_owned()),
+        (Some(id), None) => registry
             .projects
             .iter()
             .find(|project| project.id == id)
             .cloned()
             .map(Some)
             .ok_or_else(|| format!("no project `{id}` in the registry")),
-        None => {
-            let cwd = std::env::current_dir().map_err(|error| error.to_string())?;
-            Ok(registry
-                .project_containing(&cwd.display().to_string())
-                .cloned())
+        (None, Some(id)) => registry
+            .space_root()
+            .map(|space| context_place_named(space, &id))
+            .transpose()?
+            .flatten()
+            .map(Some)
+            .ok_or_else(|| {
+                format!("no context `{id}` with its own folder under contexts/ or organizations/ in the workspace")
+            }),
+        (None, None) => {
+            if let Some(project) = registry.project_containing(&cwd.display().to_string()) {
+                return Ok(Some(project.clone()));
+            }
+            match registry.space_root() {
+                Some(space) => context_place(space, cwd),
+                None => Ok(None),
+            }
         }
     }
 }
@@ -752,7 +762,7 @@ fn positional(args: &[String]) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{check_state, chosen, positional};
+    use super::{check_state, chosen, place_for, positional};
     use ::daemon::runtime::{Info, Paths};
 
     #[test]
@@ -978,5 +988,57 @@ mod tests {
         check_state(&daemon_state, &registry).expect("matching state");
         server.join().expect("join");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_place_is_a_named_project_a_named_context_or_the_folder_s() {
+        use igris::domain::space::WorkspaceKind;
+        use std::fs;
+        let dir =
+            std::env::temp_dir().join(format!("igris-cli-secret-place-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let space = dir.join("space");
+        igris::application::space::init(&space, WorkspaceKind::Personal, "Doni").expect("init");
+        let folder = space.join("contexts/acme");
+        fs::create_dir_all(folder.join("notes")).expect("folder");
+        fs::write(
+            folder.join("context.toml"),
+            "type = \"context\"\nschema = 1\nid = \"acme\"\nkind = \"client\"\n",
+        )
+        .expect("context");
+        igris::application::space::check(&space).expect("check");
+        let checkout = dir.join("app");
+        let registry_file = dir.join("registry.toml");
+        fs::write(&registry_file, format!(
+            "schema_version = 1\n[machine]\nid = \"m\"\nos = \"windows\"\n[control_plane]\nremote = \"r\"\nrevision = \"main\"\n[workspace]\npath = '{}'\n[[projects]]\nid = \"app\"\norganization = \"acme\"\nremote = \"r\"\nrevision = \"main\"\npath = '{}'\n",
+            space.display(),
+            checkout.display()
+        ))
+        .expect("registry file");
+        let registry = igris::application::registry::load(&registry_file).expect("registry");
+        let some = |id: &str| Some(id.to_owned());
+        let at = |cwd: &std::path::Path| place_for(&registry, None, None, cwd).expect("place");
+        assert_eq!(at(&checkout).expect("checkout").id, "app");
+        let here = at(&folder.join("notes")).expect("context folder");
+        assert!(igris::application::context::is_context_place(&here));
+        assert_eq!(here.organization, "acme");
+        assert!(at(&dir).is_none());
+        let named = place_for(&registry, None, some("acme"), &dir)
+            .expect("named")
+            .expect("acme");
+        assert_eq!(named.organization, "acme");
+        assert!(place_for(&registry, None, some("nobody"), &dir).is_err());
+        assert!(
+            place_for(&registry, some("app"), some("acme"), &dir).is_err(),
+            "exclusive"
+        );
+        assert_eq!(
+            place_for(&registry, some("app"), None, &folder)
+                .expect("project")
+                .expect("app")
+                .id,
+            "app"
+        );
+        let _ = fs::remove_dir_all(&dir);
     }
 }

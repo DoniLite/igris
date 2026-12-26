@@ -502,7 +502,7 @@ pub(crate) const COMMANDS: &[Command] = &[
         summary: "Remove an MCP server.",
     },
     Command {
-        form: "mcp run ID [--project ID]",
+        form: "mcp run ID [--project ID | --context ID]",
         topic: Topic::Skills,
         common: false,
         summary: "Run an MCP server with its secrets (used by harnesses).",
@@ -766,7 +766,7 @@ pub(crate) const COMMANDS: &[Command] = &[
         summary: "Remove a secret.",
     },
     Command {
-        form: "secret run [--project ID] -- COMMAND ARGS...",
+        form: "secret run [--project ID | --context ID] -- COMMAND ARGS...",
         topic: Topic::Secrets,
         common: false,
         summary: "Run a program with the secrets of its scope.",
