@@ -114,7 +114,7 @@ pub(super) fn run(command: &str, args: &[String]) -> Result<(), String> {
             for note in &gift.notes {
                 eprintln!("igris: not given: {note}");
             }
-            let code = launch(program, &launched[1..], &gift.given)?;
+            let code = launch(program, &launched[1..], &gift.given, &[], true)?;
             if code != 0 {
                 std::process::exit(code);
             }
@@ -278,14 +278,30 @@ fn chosen(
 
 /// Runs `program` with the secrets' variables, passing its output on with
 /// every value replaced by `[secret ID]`; answers its exit code.
-fn launch(program: &str, args: &[String], given: &[secrets::Given]) -> Result<i32, String> {
+/// Runs `program` with `given` as variables, its output relayed with
+/// those values and `hidden` ones redacted; with `piped` false (a person's
+/// terminal session) its output goes straight to the terminal.
+pub(super) fn launch(
+    program: &str,
+    args: &[String],
+    given: &[secrets::Given],
+    hidden: &[(String, String)],
+    piped: bool,
+) -> Result<i32, String> {
     use std::process::{Command, Stdio};
+    let output = || {
+        if piped {
+            Stdio::piped()
+        } else {
+            Stdio::inherit()
+        }
+    };
     let mut command = Command::new(program);
     command
         .args(args)
         .stdin(Stdio::inherit())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+        .stdout(output())
+        .stderr(output());
     for secret in given {
         command.env(&secret.env, &secret.value);
     }
@@ -297,10 +313,7 @@ fn launch(program: &str, args: &[String], given: &[secrets::Given]) -> Result<i3
     let mut tree = process_tree::ProcessTree::contain(&mut child)?;
     signals.activate(&tree);
 
-    let pairs: Vec<(String, String)> = given
-        .iter()
-        .map(|secret| (secret.id.clone(), secret.value.clone()))
-        .collect();
+    let pairs = redacted(given, hidden);
     let redactor = std::sync::Arc::new(igris::domain::redact::Redactor::new(&pairs));
     let (relay_tx, relay_rx) = std::sync::mpsc::channel();
     let out = child.stdout.take().map(|pipe| {
@@ -363,6 +376,15 @@ fn launch(program: &str, args: &[String], given: &[secrets::Given]) -> Result<i3
         }
     }
     Ok(status.code().unwrap_or(1))
+}
+
+/// The values `launch` redacts: the secrets given and the hidden ones.
+fn redacted(given: &[secrets::Given], hidden: &[(String, String)]) -> Vec<(String, String)> {
+    given
+        .iter()
+        .map(|secret| (secret.id.clone(), secret.value.clone()))
+        .chain(hidden.iter().cloned())
+        .collect()
 }
 
 /// Copies `from` to `to` through the redactor, chunk by chunk, keeping
@@ -911,6 +933,19 @@ mod tests {
         assert_eq!(positional(&key).as_deref(), Some("mail.ssh"));
     }
 
+    #[test]
+    fn a_hidden_value_is_redacted_like_a_given_one() {
+        let given = [marker_secret("TOKEN", std::path::Path::new("t0ken-value"))];
+        let hidden = [("mail.ssh".to_owned(), "private-key".to_owned())];
+        assert_eq!(
+            super::redacted(&given, &hidden),
+            [
+                ("TOKEN".to_owned(), "t0ken-value".to_owned()),
+                ("mail.ssh".to_owned(), "private-key".to_owned())
+            ]
+        );
+    }
+
     fn test_path(name: &str) -> std::path::PathBuf {
         std::env::temp_dir().join(format!("igris-secret-run-{name}-{}", std::process::id()))
     }
@@ -936,7 +971,7 @@ mod tests {
         let given = [marker_secret("IGRIS_TREE_MARKER", &marker)];
 
         assert_eq!(
-            super::launch(executable.to_str().unwrap(), &args, &given).unwrap(),
+            super::launch(executable.to_str().unwrap(), &args, &given, &[], true).unwrap(),
             0
         );
         std::thread::sleep(std::time::Duration::from_millis(900));
@@ -1043,7 +1078,7 @@ mod tests {
         };
         let shell =
             format!("sleep 30 & echo $! >> '{pid_file}'; sleep 30 & echo $! >> '{pid_file}'; wait");
-        let code = super::launch("sh", &["-c".to_owned(), shell], &[]).unwrap();
+        let code = super::launch("sh", &["-c".to_owned(), shell], &[], &[], true).unwrap();
         std::process::exit(code);
     }
 

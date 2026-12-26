@@ -17,6 +17,10 @@ pub struct PolicyRules {
     pub paths: PathRules,
     #[serde(default)]
     pub commands: CommandRules,
+    /// `igris ssh` to the servers of the workspace (spec 0028 A3), by
+    /// server id, or `*` for all of them.
+    #[serde(default)]
+    pub ssh: ServerRules,
 }
 
 #[derive(Debug, Default, Deserialize, Serialize)]
@@ -29,6 +33,15 @@ pub struct PathRules {
 #[derive(Debug, Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct CommandRules {
+    #[serde(default)]
+    pub ask: Vec<String>,
+    #[serde(default)]
+    pub deny: Vec<String>,
+}
+
+#[derive(Debug, Default, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ServerRules {
     #[serde(default)]
     pub ask: Vec<String>,
     #[serde(default)]
@@ -73,6 +86,8 @@ pub struct Policy {
     denied_paths: Rules,
     denied_commands: Rules,
     asked_commands: Rules,
+    denied_servers: Vec<String>,
+    asked_servers: Vec<String>,
 }
 
 impl Policy {
@@ -83,7 +98,14 @@ impl Policy {
                 rules.schema_version, SCHEMA_VERSION
             ));
         }
+        for server in rules.ssh.ask.iter().chain(&rules.ssh.deny) {
+            if server != "*" && !crate::domain::peer::is_plain_name(server) {
+                return Err(format!("ssh rule `{server}` must be a server id or `*`"));
+            }
+        }
         Ok(Policy {
+            denied_servers: rules.ssh.deny.clone(),
+            asked_servers: rules.ssh.ask.clone(),
             denied_paths: Rules::compile(&rules.paths.deny, Target::Path)?,
             denied_commands: Rules::compile(&rules.commands.deny, Target::Command)?,
             asked_commands: Rules::compile(&rules.commands.ask, Target::Command)?,
@@ -104,14 +126,29 @@ impl Policy {
 
     fn evaluate_command(&self, command: &str) -> Decision {
         let segments = command_segments(command);
+        let servers: Vec<String> = segments.iter().filter_map(|s| ssh_target(s)).collect();
         for segment in &segments {
             if let Some(rule) = self.denied_commands.first_match(segment) {
                 return Decision::Deny(format!("command denied by Igris rule `{rule}`"));
             }
         }
+        for server in &servers {
+            if let Some(rule) = server_rule(&self.denied_servers, server) {
+                return Decision::Deny(format!(
+                    "igris ssh to `{server}` denied by Igris rule `ssh.{rule}`"
+                ));
+            }
+        }
         for segment in &segments {
             if let Some(rule) = self.asked_commands.first_match(segment) {
                 return Decision::Ask(format!("command needs confirmation (Igris rule `{rule}`)"));
+            }
+        }
+        for server in &servers {
+            if let Some(rule) = server_rule(&self.asked_servers, server) {
+                return Decision::Ask(format!(
+                    "igris ssh to `{server}` needs confirmation (Igris rule `ssh.{rule}`)"
+                ));
             }
         }
         Decision::NoObjection
@@ -182,6 +219,45 @@ fn command_segments(command: &str) -> Vec<String> {
         .collect()
 }
 
+/// The first rule of `rules` naming `server`: its id, or `*`.
+fn server_rule<'a>(rules: &'a [String], server: &str) -> Option<&'a str> {
+    rules
+        .iter()
+        .find(|rule| *rule == server)
+        .or_else(|| rules.iter().find(|rule| *rule == "*"))
+        .map(String::as_str)
+}
+
+/// The server a command segment runs `igris ssh` to, however Igris is
+/// named: `igris`, a path to `igris.exe`, or `$IGRIS_EXE` as a kit has it.
+fn ssh_target(segment: &str) -> Option<String> {
+    let mut words = segment
+        .split_whitespace()
+        .map(|word| word.trim_matches(['"', '\'']));
+    let program = words.next()?.to_ascii_lowercase();
+    let name = program.rsplit(['/', '\\']).next().unwrap_or(&program);
+    let igris = matches!(
+        name,
+        "igris" | "igris.exe" | "$igris_exe" | "${igris_exe}" | "$env:igris_exe" | "%igris_exe%"
+    );
+    if !igris || words.next()? != "ssh" {
+        return None;
+    }
+    let mut skip = false;
+    for word in words {
+        if skip {
+            skip = false;
+        } else if word == "--" {
+            return None;
+        } else if word == "--project" || word == "--context" {
+            skip = true;
+        } else if !word.starts_with('-') {
+            return Some(word.to_owned());
+        }
+    }
+    None
+}
+
 fn is_assignment(word: &str) -> bool {
     word.split_once('=').is_some_and(|(name, _)| {
         !name.is_empty()
@@ -210,6 +286,7 @@ mod tests {
                 ask: to_vec(ask),
                 deny: to_vec(deny),
             },
+            ssh: ServerRules::default(),
         })
         .expect("test policy compiles")
     }
@@ -339,6 +416,64 @@ mod tests {
         assert_eq!(Decision::strictest([]), Decision::NoObjection);
     }
 
+    fn ssh_policy(ask: &[&str], deny: &[&str]) -> Policy {
+        let rules: PolicyRules = toml::from_str(&format!(
+            "schema_version = 1\n[ssh]\nask = {ask:?}\ndeny = {deny:?}\n"
+        ))
+        .expect("rules");
+        Policy::compile(&rules).expect("compiles")
+    }
+
+    #[test]
+    fn a_server_rule_judges_igris_ssh_to_that_server_however_igris_is_named() {
+        let policy = ssh_policy(&["*"], &["stalwart"]);
+        for command in [
+            "igris ssh stalwart -- uptime",
+            "C:/tools/igris.exe ssh stalwart",
+            "IGRIS.EXE ssh --context gurren stalwart",
+            "\"$IGRIS_EXE\" ssh stalwart -- df -h",
+            "& $env:IGRIS_EXE ssh stalwart",
+            "cd /srv && igris ssh --project=billing stalwart",
+        ] {
+            let decision = policy.evaluate(Action::Command(command));
+            assert!(
+                matches!(&decision, Decision::Deny(why) if why.contains("ssh.stalwart")),
+                "{command}: {decision:?}"
+            );
+        }
+        let other = policy.evaluate(Action::Command("igris ssh coolify -- uptime"));
+        assert!(
+            matches!(&other, Decision::Ask(why) if why.contains("ssh.*")),
+            "{other:?}"
+        );
+        for command in [
+            "ssh stalwart",
+            "echo ssh stalwart",
+            "igris secret list",
+            "igris ssh",
+            "igris ssh -- stalwart",
+            "echo igris ssh stalwart",
+        ] {
+            assert_eq!(
+                policy.evaluate(Action::Command(command)),
+                Decision::NoObjection,
+                "{command}"
+            );
+        }
+        assert_eq!(
+            ssh_policy(&[], &[]).evaluate(Action::Command("igris ssh stalwart")),
+            Decision::NoObjection
+        );
+    }
+
+    #[test]
+    fn a_server_rule_names_a_server_id_or_all_of_them() {
+        let rules: PolicyRules =
+            toml::from_str("schema_version = 1\n[ssh]\ndeny = [\"a b\"]\n").expect("rules");
+        let error = Policy::compile(&rules).expect_err("not an id");
+        assert!(error.contains("a b"), "{error}");
+    }
+
     #[test]
     fn an_invalid_pattern_is_rejected_at_compile_time() {
         let error = Policy::compile(&PolicyRules {
@@ -347,6 +482,7 @@ mod tests {
                 deny: vec!["C:/Projects/[".to_owned()],
             },
             commands: CommandRules::default(),
+            ssh: ServerRules::default(),
         })
         .expect_err("invalid glob must be rejected");
         assert!(error.contains("C:/Projects/["), "{error}");
@@ -358,6 +494,7 @@ mod tests {
             schema_version: SCHEMA_VERSION + 1,
             paths: PathRules::default(),
             commands: CommandRules::default(),
+            ssh: ServerRules::default(),
         })
         .expect_err("unknown schema must be rejected");
         assert!(error.contains("schema"), "{error}");

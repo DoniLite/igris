@@ -77,6 +77,7 @@ mod tests {
                 ask: to_vec(ask),
                 deny: to_vec(deny),
             },
+            ssh: Default::default(),
         }
     }
 

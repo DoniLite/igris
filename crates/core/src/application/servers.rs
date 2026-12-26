@@ -1,7 +1,7 @@
 //! Servers kept in the workspace (spec 0028 A3): listing them and pinning
 //! a server's host key once a person has confirmed it.
 
-use crate::application::{space, space_sync};
+use crate::application::{secrets, space, space_sync};
 use crate::domain::server::{self, ServerFile};
 use crate::domain::space::{CATALOG, Entry, FileType};
 use std::fs;
@@ -61,6 +61,53 @@ pub fn pin(root: &Path, id: &str, host_key: &str, machine: &str) -> Result<Strin
         &format!("igris: pin the host key of server {id}"),
     )?;
     Ok(entry.path)
+}
+
+/// What `igris ssh` needs to reach a server: where, the host key to
+/// expect, and the private key.
+pub struct Access {
+    pub server: ServerFile,
+    pub host_key: String,
+    pub key: String,
+}
+
+impl std::fmt::Debug for Access {
+    /// Never the private key, even in a debug print.
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("Access")
+            .field("server", &self.server)
+            .field("host_key", &self.host_key)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Server `id`, reached from `place`: its host key is pinned, and both its
+/// scope and its key's cover the place, as for a secret.
+pub fn access(
+    root: &Path,
+    state: &Path,
+    os: &dyn secrets::Keystore,
+    place: Option<&crate::domain::registry::Project>,
+    id: &str,
+) -> Result<Access, String> {
+    let (_, server) = find(root, id)?;
+    let host_key = server.host_key.clone().ok_or_else(|| {
+        format!("server `{id}` has no pinned host key: a person runs `igris server pin {id}` first")
+    })?;
+    let scope = server.scope.clone().unwrap_or_else(|| "all".to_owned());
+    if !secrets::covers_place(root, &scope, place)? {
+        return Err(format!(
+            "server `{id}` has scope {scope}: not reachable {}",
+            secrets::place_text(place)
+        ));
+    }
+    let key = secrets::ssh_key(root, state, os, place, &server.key)?;
+    Ok(Access {
+        server,
+        host_key,
+        key,
+    })
 }
 
 #[cfg(test)]
@@ -142,6 +189,129 @@ mod tests {
             String::from_utf8_lossy(&log.stdout).contains("pin the host key of server stalwart"),
             "committed"
         );
+    }
+
+    /// A machine without a credential store: values go to Igris's file.
+    struct NoStore;
+
+    impl secrets::Keystore for NoStore {
+        fn set(&self, _: &str, _: &str) -> Result<(), secrets::StoreError> {
+            Err(secrets::StoreError::Unavailable("none".to_owned()))
+        }
+        fn get(&self, _: &str) -> Result<Option<String>, secrets::StoreError> {
+            Err(secrets::StoreError::Unavailable("none".to_owned()))
+        }
+        fn remove(&self, _: &str) -> Result<(), secrets::StoreError> {
+            Ok(())
+        }
+    }
+
+    fn billing() -> crate::domain::registry::Project {
+        crate::domain::registry::Project {
+            id: "billing".into(),
+            organization: "acme".into(),
+            remote: "r".into(),
+            revision: "main".into(),
+            path: "C:/work/billing".into(),
+            active: true,
+        }
+    }
+
+    fn key(id: &str, scope: &str) -> secrets::Description {
+        secrets::Description {
+            id: id.to_owned(),
+            scope: Some(scope.to_owned()),
+            env: None,
+            description: None,
+            kind: Some(secrets::SSH_KEY.to_owned()),
+        }
+    }
+
+    #[test]
+    fn a_pinned_server_is_reached_with_its_key_where_both_scopes_cover_the_place() {
+        let (dir, root) = workspace("access");
+        let state = dir.0.join("state");
+        fs::write(
+            root.join("organizations/acme.toml"),
+            "type = \"organization\"\nschema = 1\nid = \"acme\"\n",
+        )
+        .expect("org");
+        fs::write(
+            root.join("organizations/billing.toml"),
+            "type = \"project\"\nschema = 1\nid = \"billing\"\nremote = \"https://example.com/b.git\"\norganization = \"acme\"\n",
+        )
+        .expect("project");
+        fs::write(
+            root.join("organizations/other.toml"),
+            "type = \"project\"\nschema = 1\nid = \"other\"\nremote = \"https://example.com/o.git\"\norganization = \"acme\"\n",
+        )
+        .expect("other");
+        let text = fs::read_to_string(root.join("servers/stalwart.toml")).expect("server");
+        fs::write(
+            root.join("servers/stalwart.toml"),
+            format!("{text}scope = \"organization:acme\"\n"),
+        )
+        .expect("scope");
+        space::check(&root).expect("check");
+        let place = billing();
+        let refused = access(&root, &state, &NoStore, Some(&place), "stalwart").unwrap_err();
+        assert!(refused.contains("igris server pin stalwart"), "{refused}");
+        pin(&root, "stalwart", KEY, "m").expect("pin");
+        let outside = access(&root, &state, &NoStore, None, "stalwart").unwrap_err();
+        assert!(outside.contains("organization:acme"), "{outside}");
+        let missing = access(&root, &state, &NoStore, Some(&place), "stalwart").unwrap_err();
+        assert!(missing.contains("igris secret set mail.ssh"), "{missing}");
+        let private = crate::domain::ssh::testing::container("none", 1);
+        secrets::set(
+            &root,
+            &state,
+            &NoStore,
+            &key("mail.ssh", "project:billing"),
+            &private,
+            "m",
+        )
+        .expect("key");
+        let reached = access(&root, &state, &NoStore, Some(&place), "stalwart").expect("access");
+        assert_eq!(reached.key, private);
+        assert_eq!(reached.host_key, KEY);
+        assert_eq!(reached.server.user, "igris-audit");
+        assert!(!format!("{reached:?}").contains("OPENSSH"), "never printed");
+        let elsewhere = crate::domain::registry::Project {
+            id: "other".into(),
+            ..billing()
+        };
+        let narrow = access(&root, &state, &NoStore, Some(&elsewhere), "stalwart").unwrap_err();
+        assert!(
+            narrow.contains("secret `mail.ssh` has scope project:billing"),
+            "{narrow}"
+        );
+        let described = root.join("organizations/secrets/mail.ssh.toml");
+        let text = fs::read_to_string(&described).expect("description");
+        fs::write(
+            &described,
+            text.replace("project:billing", "organization:acme"),
+        )
+        .expect("widen");
+        let widened = access(&root, &state, &NoStore, Some(&place), "stalwart").unwrap_err();
+        assert!(
+            widened.contains("igris secret set mail.ssh"),
+            "agreed again: {widened}"
+        );
+    }
+
+    #[test]
+    fn a_server_s_key_must_be_an_ssh_key_secret() {
+        let (dir, root) = workspace("value");
+        let state = dir.0.join("state");
+        pin(&root, "stalwart", KEY, "m").expect("pin");
+        let plain = secrets::Description {
+            env: Some("MAIL_TOKEN".to_owned()),
+            kind: None,
+            ..key("mail.ssh", "all")
+        };
+        secrets::set(&root, &state, &NoStore, &plain, "s3cr3t-value", "m").expect("value");
+        let error = access(&root, &state, &NoStore, None, "stalwart").unwrap_err();
+        assert!(error.contains("not an ssh-key"), "{error}");
     }
 
     #[test]

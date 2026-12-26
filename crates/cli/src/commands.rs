@@ -796,6 +796,12 @@ pub(crate) const COMMANDS: &[Command] = &[
         summary: "Check a server's host key and pin it in the workspace.",
     },
     Command {
+        form: "ssh ID [--project ID | --context ID] [-- COMMAND ARGS...]",
+        topic: Topic::Secrets,
+        common: false,
+        summary: "Run the system's ssh to a server, with its pinned host key.",
+    },
+    Command {
         form: "skill add PATH [--scope SCOPE]",
         topic: Topic::Skills,
         common: true,

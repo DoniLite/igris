@@ -798,8 +798,75 @@ pub fn for_kit(
     Ok(given)
 }
 
+/// The private key of ssh-key secret `id` (spec 0028 A3), read as `secret
+/// run` gives a secret: its scope covers `place`, it was set under the
+/// scope its description still names, and this machine has it.
+pub fn ssh_key(
+    root: &Path,
+    state: &Path,
+    os: &dyn Keystore,
+    place: Option<&crate::domain::registry::Project>,
+    id: &str,
+) -> Result<String, String> {
+    let read = described(root)?
+        .into_iter()
+        .find(|(_, known, _)| known == id)
+        .map(|(_, _, read)| read)
+        .ok_or_else(|| format!("no secret `{id}`: igris secret set {id} --kind ssh-key"))?;
+    if read.kind.as_deref() != Some(SSH_KEY) {
+        return Err(format!(
+            "secret `{id}` is not an ssh-key: igris secret set ID --kind ssh-key"
+        ));
+    }
+    let scope = read.scope.unwrap_or_else(|| "all".to_owned());
+    if !covers_place(root, &scope, place)? {
+        return Err(format!(
+            "secret `{id}` has scope {scope}: not given {}",
+            place_text(place)
+        ));
+    }
+    let missing = || {
+        format!("secret `{id}` has no value on this machine: igris secret set {id} --kind ssh-key")
+    };
+    let index = load_index(state)?;
+    let indexed = index
+        .secrets
+        .iter()
+        .find(|known| known.id == id)
+        .ok_or_else(missing)?;
+    if indexed.scope.as_deref() != Some(scope.as_str()) {
+        return Err(format!(
+            "secret `{id}`: its description changed since its value was set; run `igris secret set {id}` to agree to it"
+        ));
+    }
+    let found = match indexed.store {
+        Kept::Os => os.get(id),
+        Kept::File => FileStore::new(state).get(id),
+    };
+    match found {
+        Ok(Some(value)) => Ok(value),
+        Ok(None) | Err(StoreError::Unavailable(_)) => Err(missing()),
+        Err(StoreError::Failed(message)) => Err(format!("secret `{id}`: {message}")),
+    }
+}
+
+/// Whether something of `scope` is given in `place`, as a secret is.
+pub(crate) fn covers_place(
+    root: &Path,
+    scope: &str,
+    place: Option<&crate::domain::registry::Project>,
+) -> Result<bool, String> {
+    let owner = match place {
+        Some(project) if !crate::application::context::is_context_place(project) => {
+            owner_of(root, &project.id)?
+        }
+        _ => None,
+    };
+    Ok(covers(scope, place, owner.as_ref()))
+}
+
 /// Where a call happens, for messages.
-fn place_text(place: Option<&crate::domain::registry::Project>) -> String {
+pub(crate) fn place_text(place: Option<&crate::domain::registry::Project>) -> String {
     match place {
         None => "outside any project".to_owned(),
         Some(place) if crate::application::context::is_context_place(place) => {

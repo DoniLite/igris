@@ -160,7 +160,13 @@ deny = ["C:/Projects/OtherOrg/**", "**/.env*"]
 [commands]
 ask = ["git push*"]
 deny = ["rm -rf*"]
+
+[ssh]
+ask = ["*"]          # igris ssh to any server of the workspace asks
+deny = ["stalwart"]  # and to this one is denied
 ```
+
+`[ssh]` names server ids, or `*` for all of them. The hook recognizes `igris ssh ID` however Igris is called (`igris`, a path to `igris.exe`, `$IGRIS_EXE`), and `igris ssh` itself refuses a server the place's policy denies. A harness's own `ssh` command is not Igris's: limit it with `[commands]`.
 
 Igris decisions are deny, ask, or no objection. Igris never adds an allow rule and never loosens a harness or organization rule.
 
