@@ -212,7 +212,7 @@ pub fn auto_round(root: &Path, machine: &str) -> Result<Round, String> {
     )?;
     round.skipped = report.skipped;
     if has_remote(root) {
-        round.problem = take_remote(root, &mut round);
+        round.problem = take_remote(root, machine, &mut round);
     }
     refresh_sparse(root)?;
     round.moved = git(root, &["rev-parse", "-q", "--verify", "HEAD"]).ok() != before;
@@ -221,7 +221,7 @@ pub fn auto_round(root: &Path, machine: &str) -> Result<Round, String> {
 
 /// The fetch, integration and push of a round; the problem that stopped
 /// it, if any.
-fn take_remote(root: &Path, round: &mut Round) -> Option<String> {
+fn take_remote(root: &Path, machine: &str, round: &mut Round) -> Option<String> {
     if let Err(error) = git(root, &["fetch", "-q", "origin"]) {
         return Some(format!(
             "the workspace remote did not answer ({}); changes stay committed here and go out at the next round",
@@ -250,12 +250,13 @@ fn take_remote(root: &Path, round: &mut Round) -> Option<String> {
     };
     if behind > 0 {
         let integrated = if ahead == 0 {
-            git(
+            git_as(
                 root,
+                machine,
                 &["merge", "-q", "--ff-only", "--autostash", &upstream],
             )
         } else {
-            replay(root, &upstream)
+            replay(root, machine, &upstream)
         };
         if integrated.is_err() {
             return Some(
@@ -283,8 +284,10 @@ fn take_remote(root: &Path, round: &mut Round) -> Option<String> {
 /// Replays this machine's commits on `upstream`. The catalog, which both
 /// sides rewrite, takes the entries of both (a machine holding part of the
 /// workspace cannot rebuild it from its files); any other conflict aborts.
-fn replay(root: &Path, upstream: &str) -> Result<String, String> {
-    if git(root, &["rebase", "-q", "--autostash", upstream]).is_ok() {
+/// Replayed commits need a committer: Igris on this machine when Git does
+/// not know the person.
+fn replay(root: &Path, machine: &str, upstream: &str) -> Result<String, String> {
+    if git_as(root, machine, &["rebase", "-q", "--autostash", upstream]).is_ok() {
         return Ok(String::new());
     }
     for _ in 0..100 {
@@ -295,7 +298,13 @@ fn replay(root: &Path, upstream: &str) -> Result<String, String> {
         }
         merge_catalogs(root)?;
         git(root, &["add", "--", CATALOG])?;
-        if git(root, &["-c", "core.editor=true", "rebase", "--continue"]).is_ok() {
+        if git_as(
+            root,
+            machine,
+            &["-c", "core.editor=true", "rebase", "--continue"],
+        )
+        .is_ok()
+        {
             return Ok(String::new());
         }
     }
