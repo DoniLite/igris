@@ -151,13 +151,17 @@ pub struct Uses {
     /// call (spec 0028 A2).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub secrets: Vec<String>,
+    /// Servers of the workspace the kit reaches with `$IGRIS_EXE ssh`, by
+    /// id, with `ssh` in `igris` (spec 0028 A3).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub servers: Vec<String>,
 }
 
 /// Parses and validates a `kit.toml` document, reporting every problem found.
 /// The caller checks that `manifest.name` matches the kit folder name.
 /// The Igris features a kit may declare in `uses.igris` and call through
 /// `$IGRIS_EXE` (spec 0009 K4).
-pub const FEATURES: &[&str] = &["context", "memory.search", "tasks", "ideas"];
+pub const FEATURES: &[&str] = &["context", "memory.search", "tasks", "ideas", "ssh"];
 
 /// A model provider's credential: harness logins stay with the harness
 /// (AGENTS.md), so no kit receives one.
@@ -329,6 +333,19 @@ pub fn validate(text: &str) -> Result<Manifest, Vec<String>> {
         if !is_plain_name(secret) {
             problems.push(format!("uses.secrets entry `{secret}` must be a plain id"));
         }
+    }
+    for server in &manifest.uses.servers {
+        if !is_plain_name(server) || server.starts_with('-') {
+            problems.push(format!("uses.servers entry `{server}` must be a server id"));
+        }
+    }
+    let ssh = manifest.uses.igris.iter().any(|feature| feature == "ssh");
+    if ssh && manifest.uses.servers.is_empty() {
+        problems
+            .push("`ssh` in uses.igris needs uses.servers: the servers the kit reaches".to_owned());
+    }
+    if !ssh && !manifest.uses.servers.is_empty() {
+        problems.push("uses.servers needs `ssh` in uses.igris".to_owned());
     }
     if problems.is_empty() {
         Ok(manifest)
@@ -573,6 +590,45 @@ env = ["OCR_LANG"]
             "{problems:?}"
         );
         assert!(validate(VALID_MISE).expect("valid").uses.secrets.is_empty());
+    }
+
+    #[test]
+    fn a_kit_lists_the_servers_it_reaches_through_igris_ssh() {
+        let listing = VALID_MISE
+            .replace(
+                r#"igris = ["context", "memory.search"]"#,
+                r#"igris = ["context", "ssh"]"#,
+            )
+            .replace(
+                "env = [\"OCR_LANG\"]",
+                "env = [\"OCR_LANG\"]\nservers = [\"stalwart\"]",
+            );
+        let manifest = validate(&listing).expect("valid");
+        assert_eq!(manifest.uses.servers, ["stalwart"]);
+        for (from, to, expected) in [
+            (
+                r#""context", "ssh""#,
+                r#""context""#,
+                "uses.servers needs `ssh`",
+            ),
+            (
+                r#"servers = ["stalwart"]"#,
+                "",
+                "`ssh` in uses.igris needs uses.servers",
+            ),
+            (
+                r#"servers = ["stalwart"]"#,
+                r#"servers = ["-oX"]"#,
+                "uses.servers entry `-oX`",
+            ),
+        ] {
+            let problems = validate(&listing.replace(from, to)).expect_err(expected);
+            assert!(
+                problems.iter().any(|problem| problem.contains(expected)),
+                "{expected}: {problems:?}"
+            );
+        }
+        assert!(validate(VALID_MISE).expect("valid").uses.servers.is_empty());
     }
 
     #[test]

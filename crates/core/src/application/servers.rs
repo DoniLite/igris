@@ -110,6 +110,38 @@ pub fn access(
     })
 }
 
+/// Checks that a kit from `origin` may reach each server it lists in
+/// `uses.servers` from `place` (spec 0028 A3): declared here, scoped where
+/// a kit from there may reach, and covering the place.
+pub fn for_kit(
+    root: &Path,
+    place: Option<&crate::domain::registry::Project>,
+    wanted: &[String],
+    origin: secrets::KitOrigin<'_>,
+) -> Result<(), String> {
+    let declared = servers(root)?;
+    for id in wanted {
+        let (_, server) = declared
+            .iter()
+            .find(|(_, server)| &server.id == id)
+            .ok_or_else(|| format!("the kit lists server `{id}`, which the workspace does not declare (servers/{id}.toml)"))?;
+        let scope = server.scope.clone().unwrap_or_else(|| "all".to_owned());
+        if !origin.allows(&scope) {
+            return Err(format!(
+                "server `{id}` has scope {scope}: a kit {} may not reach it",
+                origin.text()
+            ));
+        }
+        if !secrets::covers_place(root, &scope, place)? {
+            return Err(format!(
+                "server `{id}` has scope {scope}: not reachable {}",
+                secrets::place_text(place)
+            ));
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -312,6 +344,61 @@ mod tests {
         secrets::set(&root, &state, &NoStore, &plain, "s3cr3t-value", "m").expect("value");
         let error = access(&root, &state, &NoStore, None, "stalwart").unwrap_err();
         assert!(error.contains("not an ssh-key"), "{error}");
+    }
+
+    #[test]
+    fn a_kit_reaches_only_the_servers_its_origin_and_its_place_allow() {
+        use secrets::KitOrigin;
+        let (_dir, root) = workspace("kit");
+        fs::write(
+            root.join("organizations/acme.toml"),
+            "type = \"organization\"\nschema = 1\nid = \"acme\"\n",
+        )
+        .expect("org");
+        fs::write(
+            root.join("organizations/billing.toml"),
+            "type = \"project\"\nschema = 1\nid = \"billing\"\nremote = \"https://example.com/b.git\"\norganization = \"acme\"\n",
+        )
+        .expect("project");
+        let text = fs::read_to_string(root.join("servers/a.toml")).expect("zeta");
+        fs::write(
+            root.join("servers/a.toml"),
+            format!("{text}scope = \"organization:acme\"\n"),
+        )
+        .expect("scope");
+        space::check(&root).expect("check");
+        let place = billing();
+        let both = ["stalwart".to_owned(), "zeta".to_owned()];
+        for_kit(&root, Some(&place), &both, KitOrigin::Own).expect("own kit");
+        for_kit(
+            &root,
+            Some(&place),
+            &both[1..],
+            KitOrigin::Organization("acme"),
+        )
+        .expect("acme's kit reaches acme's server");
+        for (wanted, origin, expected) in [
+            (
+                &both[..1],
+                KitOrigin::Organization("acme"),
+                "shared by acme",
+            ),
+            (&both[..1], KitOrigin::Elsewhere, "from another workspace"),
+            (
+                &both[1..],
+                KitOrigin::Organization("other"),
+                "shared by other",
+            ),
+        ] {
+            let error = for_kit(&root, Some(&place), wanted, origin).unwrap_err();
+            assert!(error.contains(expected), "{expected}: {error}");
+        }
+        for_kit(&root, Some(&place), &both[1..], KitOrigin::Elsewhere)
+            .expect("a scoped server, from another workspace");
+        let outside = for_kit(&root, None, &both[1..], KitOrigin::Own).unwrap_err();
+        assert!(outside.contains("organization:acme"), "{outside}");
+        let unknown = for_kit(&root, None, &["nowhere".to_owned()], KitOrigin::Own).unwrap_err();
+        assert!(unknown.contains("nowhere"), "{unknown}");
     }
 
     #[test]
