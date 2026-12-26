@@ -11,6 +11,7 @@ pub mod memory;
 pub mod model_profile;
 pub mod node;
 pub mod nodes;
+pub mod notices;
 pub mod org;
 pub mod peer_secrets;
 pub mod pending_grants;

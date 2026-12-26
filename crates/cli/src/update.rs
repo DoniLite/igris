@@ -12,6 +12,54 @@ use ::daemon::runtime::Paths;
 
 const REPOSITORY: &str = "DoniLite/igris";
 
+fn checked_path(state_dir: &Path) -> std::path::PathBuf {
+    state_dir.join("update-check.json")
+}
+
+/// What the daemon's daily release check found (spec 0025 R4): the latest
+/// version, and when (Unix seconds).
+fn checked(state_dir: &Path) -> Option<(String, u64)> {
+    let text = std::fs::read_to_string(checked_path(state_dir)).ok()?;
+    let value: serde_json::Value = serde_json::from_str(&text).ok()?;
+    Some((value["latest"].as_str()?.to_owned(), value["at"].as_u64()?))
+}
+
+/// The latest release the last check found, if one ran.
+pub(super) fn checked_latest(state_dir: &Path) -> Option<String> {
+    checked(state_dir)
+        .map(|(latest, _)| latest)
+        .filter(|latest| !latest.is_empty())
+}
+
+pub(super) fn keep_checked(state_dir: &Path, latest: &str, at: u64) -> Result<(), String> {
+    std::fs::create_dir_all(state_dir)
+        .map_err(|error| format!("cannot create {}: {error}", state_dir.display()))?;
+    std::fs::write(
+        checked_path(state_dir),
+        serde_json::json!({"latest": latest, "at": at}).to_string(),
+    )
+    .map_err(|error| format!("cannot write the update check: {error}"))
+}
+
+/// Asks the release source for the latest version at most once a day;
+/// the background doctor reports a newer one. A failed check waits for
+/// the next day, like a successful one.
+pub(super) fn check_daily(state_dir: &Path) {
+    let now = igris::adapters::clock::unix_now();
+    let last = checked(state_dir);
+    if last
+        .as_ref()
+        .is_some_and(|(_, at)| now.saturating_sub(*at) < 24 * 60 * 60)
+    {
+        return;
+    }
+    let source = env::var("IGRIS_RELEASE_SOURCE").unwrap_or_else(|_| DEFAULT_SOURCE.to_owned());
+    let latest = update::fetch_release(&source)
+        .map(|release| release.version)
+        .unwrap_or_else(|_| last.map(|(latest, _)| latest).unwrap_or_default());
+    let _ = keep_checked(state_dir, &latest, now);
+}
+
 pub(super) fn run(args: &[String]) -> Result<(), String> {
     let check_only = args.iter().any(|arg| arg == "--check");
     let source = option_value(args, "--source")

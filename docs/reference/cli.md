@@ -68,6 +68,16 @@ igris doctor [--path PATH] [--policies DIR] [--state DIR]
 
 Under `harnesses`, it starts each harness command found on PATH with `--version` (10 seconds at most, all at once) and reports one that fails with the line that names the error. It reads no login: a harness that starts can still be signed out. It also lists the failures this machine recorded from its last task runs (see [igris fleet](#igris-fleet)).
 
+### igris notices
+
+Lists the notices harnesses show you when a session starts, each with the command that settles it: what the daemon found in the background (workspace problems, a harness to connect, its doctor's problems), a stopped daemon, no workspace yet, a checkout that is not an Igris project, ideas waiting for review. A session shows a notice again only once it changed or a day passed; a session started by an Igris task shows none. Claude Code and Codex show them to you as the hook's message, and the agent gets them in the context package to mention once.
+
+```sh
+igris notices [mute ID] [--path PATH] [--state DIR]
+```
+
+- `mute ID` hides a notice until its text changes.
+
 ### igris update
 
 Updates Igris to the latest stable release: verifies checksums (and provenance when `gh` is signed in), keeps the previous executable for `igris evolve rollback`, restarts the daemon. An evolved install is rebuilt from the release's source with its evolutions instead.

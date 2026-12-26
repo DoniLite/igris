@@ -61,6 +61,10 @@ igris memory reindex
 igris memory search "loopback token" --organization Gurren
 ```
 
+## Notices at session start
+
+When a session starts, Igris also tells you what is worth doing, each with the command that settles it: problems the daemon found in the background, a stopped daemon, no workspace yet, a checkout that is not an Igris project, a harness installed but not connected, a secret described but not set on this machine, a newer release, ideas waiting for review, a harness whose last run failed. The daemon runs its doctor in the background at start and after each change to the workspace (and checks for a newer release once a day), so the hook only reads the result and adds no delay. Claude Code and Codex show the notices to you as the hook's message; the agent gets them in a "Notices" section of the package, to mention once and never act on alone. Hermes gets the section through `igris_context`. A notice comes back only once it changed or a day passed, a session started by an Igris task gets none, and `igris notices mute ID` hides one until it changes.
+
 ## Context package size
 
 The package is 16 KB at most by default, about 4,000 tokens. For a model with a small context window, ask for less; for a large one, more (4 to 64):
