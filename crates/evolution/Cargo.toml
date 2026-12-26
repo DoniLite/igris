@@ -11,4 +11,4 @@ igris = { package = "igris-core", path = "../core" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
-toml = "0.9"
+toml = "1.2"
