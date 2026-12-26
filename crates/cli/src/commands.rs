@@ -106,7 +106,7 @@ pub(crate) const COMMANDS: &[Command] = &[
         summary: "Connect Igris to your harnesses: preview, then --apply.",
     },
     Command {
-        form: "setup --headless [--listen HOST:PORT] [--workspace URL] [--apply] [--path REGISTRY] [--home DIR] [--exe PATH]",
+        form: "setup --headless [--id NODE] [--listen HOST:PORT] [--workspace URL] [--apply] [--path REGISTRY] [--home DIR] [--exe PATH]",
         topic: Topic::Start,
         common: false,
         summary: "Set up a server node without a desktop.",

@@ -199,10 +199,50 @@ pub fn load_if_exists(path: &Path) -> Result<Option<Registry>, String> {
     load(path).map(Some)
 }
 
-pub fn init_template() -> String {
-    let machine_id = std::env::var("COMPUTERNAME")
-        .or_else(|_| std::env::var("HOSTNAME"))
-        .unwrap_or_else(|_| "this-machine".to_owned())
+/// This machine's name: `COMPUTERNAME`, `HOSTNAME`, then, since neither
+/// is exported over SSH or to a systemd service, `/etc/hostname` and
+/// `uname -n`.
+pub fn machine_name() -> String {
+    let unix = !cfg!(windows);
+    let etc_hostname = || {
+        unix.then(|| std::fs::read_to_string("/etc/hostname").ok())
+            .flatten()
+    };
+    let uname = || {
+        unix.then(|| {
+            std::process::Command::new("uname")
+                .arg("-n")
+                .stdin(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .output()
+                .ok()
+                .filter(|output| output.status.success())
+                .and_then(|output| String::from_utf8(output.stdout).ok())
+        })
+        .flatten()
+    };
+    let environment = |name: &str| std::env::var(name).ok();
+    if let Some(name) = environment("COMPUTERNAME").filter(|name| !name.trim().is_empty()) {
+        return pick_machine_name([Some(name), None, None, None]);
+    }
+    if let Some(name) = environment("HOSTNAME").filter(|name| !name.trim().is_empty()) {
+        return pick_machine_name([None, Some(name), None, None]);
+    }
+    match etc_hostname().filter(|name| !name.trim().is_empty()) {
+        Some(name) => pick_machine_name([None, None, Some(name), None]),
+        None => pick_machine_name([None, None, None, uname()]),
+    }
+}
+
+/// The first non-blank candidate, as a plain name (`this-machine` when
+/// none is).
+fn pick_machine_name(candidates: [Option<String>; 4]) -> String {
+    let name = candidates
+        .into_iter()
+        .flatten()
+        .map(|candidate| candidate.trim().to_owned())
+        .find(|candidate| !candidate.is_empty())
+        .unwrap_or_default()
         .chars()
         .map(|character| {
             if character.is_ascii_alphanumeric() || matches!(character, '-' | '_') {
@@ -212,11 +252,15 @@ pub fn init_template() -> String {
             }
         })
         .collect::<String>();
-    let machine_id = if machine_id.is_empty() {
+    if name.is_empty() {
         "this-machine".to_owned()
     } else {
-        machine_id
-    };
+        name
+    }
+}
+
+pub fn init_template() -> String {
+    let machine_id = machine_name();
     let os = if cfg!(windows) {
         "windows"
     } else if cfg!(target_os = "macos") {
@@ -368,6 +412,27 @@ mod tests {
                 .is_empty()
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_machine_name_falls_back_to_etc_hostname_then_uname() {
+        // Over SSH or under systemd, neither COMPUTERNAME nor HOSTNAME is set.
+        let name = pick_machine_name([
+            None,
+            None,
+            Some("mini-pc\n".to_owned()),
+            Some("other".to_owned()),
+        ]);
+        assert_eq!(name, "mini-pc");
+        assert_eq!(
+            pick_machine_name([None, Some(" ".to_owned()), None, Some("box\n".to_owned())]),
+            "box"
+        );
+        assert_eq!(pick_machine_name([None, None, None, None]), "this-machine");
+        assert_eq!(
+            pick_machine_name([Some("DONI LAPTOP".to_owned()), None, None, None]),
+            "DONI_LAPTOP"
+        );
     }
 
     #[test]

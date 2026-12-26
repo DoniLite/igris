@@ -388,9 +388,10 @@ fn initialize(
 
 pub(super) fn initialize_for_headless(
     registry_path: &std::path::Path,
+    id: Option<&str>,
     listen: &str,
 ) -> Result<(String, Identity), String> {
-    initialize(registry_path, None, Some(listen))
+    initialize(registry_path, id, Some(listen))
 }
 
 /// The node id and code a new peer should use to pair with this machine.

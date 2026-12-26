@@ -38,14 +38,15 @@ Connects your harnesses: adds the Igris MCP server, hooks, and policies to their
 
 ```sh
 igris setup [--harness claude-code|codex|opencode|hermes|antigravity|daemon]... [--apply] [--remove] [--verbose] [--home DIR] [--exe PATH] [--path PATH] [--state DIR]
-igris setup --headless [--listen HOST:PORT] [--workspace URL] [--apply] [--path REGISTRY] [--home DIR] [--exe PATH]
+igris setup --headless [--id NODE] [--listen HOST:PORT] [--workspace URL] [--apply] [--path REGISTRY] [--home DIR] [--exe PATH]
 ```
 
 - `--harness` limits setup to the named harnesses (repeatable); `daemon` sets up only the daemon's start at logon.
 - `--apply` writes the changes; `--remove` takes every Igris entry out again (with `--apply`).
 - `--verbose` lists each raw entry the preview would add or remove; without it the preview says what they do (policy before each tool, context at session start, session tracking, Igris's MCP server, tools that ask first).
 - `--home DIR` uses another home folder (for tests); `--exe PATH` names the Igris executable harnesses should run; `--state DIR` the daemon's state folder.
-- `--headless` prepares a server node without a desktop: the node, a peer listener (`--listen`, else the existing one, else `127.0.0.1:7843` with tunnel guidance), the daemon at boot, and a headless doctor.
+- `--headless` prepares a server node without a desktop: the node, a peer listener (`--listen`, else the existing one, else `127.0.0.1:7843` with tunnel guidance), the daemon at boot, and a headless doctor. The node is named `--id`, else its existing id, else the machine's name: `COMPUTERNAME` or `HOSTNAME`, then `/etc/hostname` and `uname -n`, which still work over SSH.
+- On Linux and macOS, the daemon's service gets a `PATH`: setup's own, without relative entries, plus `~/.local/bin`, `~/.npm-global/bin`, `~/.bun/bin`, and `~/.cargo/bin` when they exist, so the daemon finds harnesses their installers put there. Run `igris setup` again after installing a harness elsewhere.
 
 ```sh
 igris setup                 # preview: what changes for each harness, in words
