@@ -249,14 +249,45 @@ fn follow_step(
         .stderr(std::process::Stdio::null())
         .status()
         .is_ok_and(|status| status.success());
-    // A failed install is tried again next round.
-    if installed { head } else { installed_for }
+    // Then the harnesses already connected (spec 0025 R2).
+    let reconciled = reconcile_command(&exe, registry_path, state_dir)
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+        .is_ok_and(|output| {
+            output.status.success()
+                && crate::workspace::take_reconcile(
+                    state_dir,
+                    &String::from_utf8_lossy(&output.stdout),
+                    &igris::adapters::clock::now(),
+                )
+        });
+    // A failed install or reconcile is tried again next round.
+    if installed && reconciled {
+        head
+    } else {
+        installed_for
+    }
 }
 
 /// Skills are installed again when the workspace has a commit they were
 /// not installed for.
 fn needs_skill_sync(installed_for: Option<&str>, head: Option<&str>) -> bool {
     head.is_some() && head != installed_for
+}
+
+fn reconcile_command(
+    exe: &std::path::Path,
+    registry_path: &std::path::Path,
+    state_dir: &std::path::Path,
+) -> std::process::Command {
+    let mut command = std::process::Command::new(exe);
+    command
+        .args(["setup", "--reconcile", "--json", "--path"])
+        .arg(registry_path)
+        .arg("--state")
+        .arg(state_dir);
+    command
 }
 
 fn skill_sync_command(
@@ -393,6 +424,31 @@ mod tests {
             args,
             [
                 "skill", "sync", "--apply", "--path", "r.toml", "--state", "st"
+            ]
+        );
+    }
+
+    #[test]
+    fn the_reconcile_command_asks_the_cli_for_json() {
+        let command = reconcile_command(
+            std::path::Path::new("igris"),
+            std::path::Path::new("r.toml"),
+            std::path::Path::new("st"),
+        );
+        let args: Vec<String> = command
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            args,
+            [
+                "setup",
+                "--reconcile",
+                "--json",
+                "--path",
+                "r.toml",
+                "--state",
+                "st"
             ]
         );
     }

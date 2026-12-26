@@ -15,6 +15,7 @@ pub mod org;
 pub mod peer_secrets;
 pub mod pending_grants;
 pub mod policy;
+pub mod problems;
 pub mod project_clone;
 pub mod project_files;
 pub mod rebuild;
