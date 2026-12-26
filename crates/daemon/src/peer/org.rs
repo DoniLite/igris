@@ -24,6 +24,7 @@ pub(super) fn routes() -> Router<PeerState> {
         .route("/peer/v1/join", post(join))
         .route("/peer/v1/shares", get(shares))
         .route("/peer/v1/kits/{name}", get(kit_files))
+        .route("/peer/v1/skills/{name}", get(skill_files))
 }
 
 #[derive(Deserialize)]
@@ -199,6 +200,48 @@ async fn kit_files(
         .unwrap_or_else(|response| response)
 }
 
+/// The files of a skill one of the caller's granted shares offers for its
+/// project (spec 0029 O1).
+async fn skill_files(
+    State(state): State<PeerState>,
+    Extension(peer): Extension<Peer>,
+    axum::extract::Path(name): axum::extract::Path<String>,
+    Query(params): Query<HashMap<String, String>>,
+) -> Response {
+    let answer = tokio::task::spawn_blocking(move || {
+        let organization = org::serving(&org_state(&state))
+            .ok_or_else(|| error(StatusCode::NOT_FOUND, "this node serves no organization"))?;
+        let project = params
+            .get("project")
+            .ok_or_else(|| error(StatusCode::BAD_REQUEST, "a skill needs ?project=ID"))?;
+        let granted = peer
+            .shares(&organization, project, &clock::now())
+            .ok_or_else(|| {
+                error(
+                    StatusCode::FORBIDDEN,
+                    &format!("no shares of {organization} are granted to this node for {project}"),
+                )
+            })?;
+        let root = registry::load(&state.registry_path)
+            .ok()
+            .and_then(|registry| registry.workspace)
+            .map(|workspace| PathBuf::from(workspace.path))
+            .ok_or_else(|| {
+                error(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "the organization workspace is not attached",
+                )
+            })?;
+        let files = org::skill_files(&root, project, &granted, &name)
+            .map_err(|message| error(StatusCode::NOT_FOUND, &message))?;
+        Ok::<_, Response>(Json(files).into_response())
+    })
+    .await;
+    answer
+        .unwrap_or_else(|_| Err(error(StatusCode::INTERNAL_SERVER_ERROR, "skill failed")))
+        .unwrap_or_else(|response| response)
+}
+
 /// How long a contributor waits for its organization's node.
 const SHARES_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
 
@@ -233,10 +276,35 @@ pub fn organization_shares(
     let cache = cache_dir.join(format!("{project}.json"));
     let found = FoundProject { id: project };
     let path = format!("/peer/v1/shares?project={}", found.id);
+    // The person's own skills: a shared skill of the same name is
+    // installed under `<organization>-<name>` (spec 0029 O1).
+    let own: Vec<String> = registry::load(registry_path)
+        .ok()
+        .and_then(|registry| registry.space_root().map(std::path::Path::to_path_buf))
+        .and_then(|root| igris::application::skills::list(&root).ok())
+        .unwrap_or_default()
+        .into_iter()
+        .map(|skill| skill.name)
+        .collect();
     let items = |shares: &[org::Served]| -> Vec<igris::domain::context::Instruction> {
         let mut items = Vec::new();
         for share in shares {
             let label = format!("{organization} share {}", share.id);
+            for skill in &share.skills {
+                let name = &skill.name;
+                let text = if own.iter().any(|mine| mine == name) {
+                    format!(
+                        "Skill `{name}` is installed in this checkout's skill folders as `{organization}-{name}`: you have a skill named `{name}` of your own."
+                    )
+                } else {
+                    format!("Skill `{name}` is installed in this checkout's skill folders.")
+                };
+                items.push(igris::domain::context::Instruction {
+                    path: format!("skills/{name}"),
+                    label: format!("{label}, skill"),
+                    text,
+                });
+            }
             for item in share.rules.iter().chain(&share.documents) {
                 items.push(igris::domain::context::Instruction {
                     path: item.path.clone(),
@@ -469,6 +537,160 @@ pub fn shared_kit_files(
             "the node of {organization} did not send kit `{name}`: {error}"
         )),
     }
+}
+
+/// The skills an organization's shares give a checkout's project.
+#[derive(Debug, Clone)]
+pub struct SharedSkills {
+    pub organization: String,
+    /// Each skill's name and its folder in this machine's cache.
+    pub skills: Vec<(String, PathBuf)>,
+    /// Why some skill could not be brought up to date, if any.
+    pub notes: Vec<String>,
+}
+
+/// The skills the organization node of `checkout` shares for its project
+/// (spec 0029 O1), kept in `cache/organizations/<org>/skills/<project>`
+/// beside the registry, never in a workspace: brought to what the node
+/// offers when it answers, emptied when it refuses, and left as they are
+/// when it cannot be reached. `None` when the checkout names no accepted
+/// organization node.
+pub fn shared_skills(
+    registry_path: &std::path::Path,
+    checkout: &std::path::Path,
+) -> Option<Result<SharedSkills, String>> {
+    let (organization, contact) = contact(registry_path, checkout)?;
+    let contact = match contact {
+        Ok(contact) => contact,
+        Err(note) => return Some(Err(note)),
+    };
+    let dir = contact.cache_dir.join("skills").join(&contact.project);
+    let mut notes = Vec::new();
+    let path = format!("/peer/v1/shares?project={}", contact.project);
+    match super::request_within(
+        &contact.identity,
+        &contact.peer,
+        "GET",
+        &path,
+        None,
+        SHARES_TIMEOUT,
+    ) {
+        Ok((200, body)) => {
+            let answer: serde_json::Value = serde_json::from_str(&body).unwrap_or_default();
+            let shares: Vec<org::Served> =
+                serde_json::from_value(answer["shares"].clone()).unwrap_or_default();
+            let mut offered: Vec<org::SharedSkill> = Vec::new();
+            for skill in shares.into_iter().flat_map(|share| share.skills) {
+                if igris::domain::peer::is_plain_name(&skill.name)
+                    && !offered.iter().any(|known| known.name == skill.name)
+                {
+                    offered.push(skill);
+                }
+            }
+            if let Err(note) = std::fs::create_dir_all(&dir) {
+                return Some(Err(format!("cannot create {}: {note}", dir.display())));
+            }
+            for skill in &offered {
+                let folder = dir.join(&skill.name);
+                if igris::application::skills::skill_digest(&folder) == skill.digest {
+                    continue;
+                }
+                if let Err(note) = fetch_skill(&contact, &organization, skill, &dir) {
+                    notes.push(note);
+                }
+            }
+            for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                if !offered.iter().any(|skill| skill.name == name) {
+                    let _ = std::fs::remove_dir_all(entry.path());
+                }
+            }
+        }
+        Ok((403 | 404, _)) => {
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+        _ => notes.push(format!(
+            "the node of {organization} did not answer: its skills stay as last received"
+        )),
+    }
+    let mut skills: Vec<(String, PathBuf)> = std::fs::read_dir(&dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
+        .map(|entry| {
+            (
+                entry.file_name().to_string_lossy().into_owned(),
+                entry.path(),
+            )
+        })
+        .filter(|(name, _)| igris::domain::peer::is_plain_name(name))
+        .collect();
+    skills.sort();
+    Some(Ok(SharedSkills {
+        organization,
+        skills,
+        notes,
+    }))
+}
+
+/// Brings the cached copy of `skill` to what the node sends, checked
+/// against the digest it offered; the old copy stays when that fails.
+fn fetch_skill(
+    contact: &Contact,
+    organization: &str,
+    skill: &org::SharedSkill,
+    dir: &std::path::Path,
+) -> Result<(), String> {
+    let name = &skill.name;
+    let path = format!("/peer/v1/skills/{name}?project={}", contact.project);
+    let files: org::SkillFiles = match super::request_within(
+        &contact.identity,
+        &contact.peer,
+        "GET",
+        &path,
+        None,
+        KIT_TIMEOUT,
+    ) {
+        Ok((200, body)) => serde_json::from_str(&body).map_err(|error| {
+            format!("the node of {organization} sent an unreadable skill `{name}`: {error}")
+        })?,
+        Ok((status, _)) => {
+            return Err(format!(
+                "the node of {organization} refused skill `{name}` ({status})"
+            ));
+        }
+        Err(error) => {
+            return Err(format!(
+                "the node of {organization} did not send skill `{name}`: {error}"
+            ));
+        }
+    };
+    keep_skill(&files, skill, dir, organization)
+}
+
+/// Keeps received skill files as `dir/<name>` when they match the digest
+/// the share offered; the old copy stays otherwise.
+fn keep_skill(
+    files: &org::SkillFiles,
+    skill: &org::SharedSkill,
+    dir: &std::path::Path,
+    organization: &str,
+) -> Result<(), String> {
+    let name = &skill.name;
+    let incoming = dir.join(format!(".incoming-{name}"));
+    let _ = std::fs::remove_dir_all(&incoming);
+    org::write_files(&files.files, &incoming)?;
+    if igris::application::skills::skill_digest(&incoming) != skill.digest {
+        let _ = std::fs::remove_dir_all(&incoming);
+        return Err(format!(
+            "skill `{name}` from {organization} does not match what its share offers"
+        ));
+    }
+    let folder = dir.join(name);
+    let _ = std::fs::remove_dir_all(&folder);
+    std::fs::rename(&incoming, &folder)
+        .map_err(|error| format!("cannot keep skill `{name}`: {error}"))
 }
 
 /// How long a contributor waits for a shared kit's files.
@@ -892,6 +1114,179 @@ mod tests {
         assert!(!copies.exists(), "its copies are removed");
         shutdown.notify_one();
         handle.join().expect("join");
+    }
+
+    #[test]
+    fn shared_skills_follow_the_share_and_stay_when_the_node_is_away() {
+        let (org_dir, server, org_registry) = organization("skills", true);
+        let root = org_dir.0.join("acme");
+        put(
+            &root.join("skills/review/SKILL.md"),
+            "---\nname: review\ndescription: Review the Acme way.\n---\n# Review\n",
+        );
+        put(
+            &root.join("shares/engineering.toml"),
+            "type = \"share\"\nschema = 1\nid = \"engineering\"\naudience = \"contributors\"\nprojects = [\"billing\"]\ninclude = [\"AGENTS.md\", \"skills/review\"]\n",
+        );
+        let (address, shutdown, handle) = serve(&server, &org_registry);
+        let (_me, laptop, registry, checkout) = contributor_machine("skills", &server, &address);
+        let skills = || {
+            super::shared_skills(&registry, &checkout)
+                .expect("named")
+                .expect("reached")
+        };
+        assert!(skills().skills.is_empty(), "not granted yet");
+
+        let join = r#"{"node":"laptop","person":"Doni","project":"billing","invitation":"tok"}"#;
+        let hq = target(&server, &address);
+        assert_eq!(
+            request(&laptop, &hq, "POST", "/peer/v1/join", Some(join))
+                .expect("join")
+                .0,
+            200
+        );
+        let shared = skills();
+        assert_eq!(shared.organization, "acme");
+        assert_eq!(shared.skills.len(), 1, "{shared:?}");
+        let (name, folder) = &shared.skills[0];
+        assert_eq!(name, "review");
+        assert!(
+            folder.starts_with(
+                registry
+                    .parent()
+                    .expect("dir")
+                    .join("cache/organizations/acme")
+            )
+        );
+        assert!(
+            fs::read_to_string(folder.join("SKILL.md"))
+                .expect("copy")
+                .contains("the Acme way")
+        );
+
+        let said = |registry: &Path| {
+            super::organization_shares(registry, &checkout)
+                .expect("named")
+                .items
+                .into_iter()
+                .filter(|item| item.label == "acme share engineering, skill")
+                .map(|item| item.text)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            said(&registry),
+            ["Skill `review` is installed in this checkout's skill folders."]
+        );
+        // The person has a `review` of their own: the package says so.
+        let space = registry.parent().expect("dir").join("space");
+        igris::application::space::init(
+            &space,
+            igris::domain::space::WorkspaceKind::Personal,
+            "Doni",
+        )
+        .expect("init");
+        put(
+            &space.join("skills/review/SKILL.md"),
+            "---\nname: review\ndescription: My own review.\n---\n# Mine\n",
+        );
+        let mut text = fs::read_to_string(&registry).expect("registry");
+        text.push_str(&format!("[workspace]\npath = '{}'\n", space.display()));
+        fs::write(&registry, text).expect("workspace");
+        assert!(
+            said(&registry)[0].contains("as `acme-review`"),
+            "{:?}",
+            said(&registry)
+        );
+        put(
+            &root.join("skills/review/SKILL.md"),
+            "---\nname: review\ndescription: Review the new Acme way.\n---\n# Review\n",
+        );
+        let updated = skills();
+        assert!(
+            fs::read_to_string(updated.skills[0].1.join("SKILL.md"))
+                .expect("copy")
+                .contains("new Acme way"),
+            "a changed skill is brought up to date"
+        );
+
+        // Taken out of the share while it is still granted: gone too.
+        let share = root.join("shares/engineering.toml");
+        let text = fs::read_to_string(&share).expect("share");
+        put(&share, &text.replace(", \"skills/review\"", ""));
+        assert!(skills().skills.is_empty(), "no longer included");
+        put(&share, &text);
+        assert_eq!(skills().skills.len(), 1);
+
+        node::revoke(&org_registry, "laptop", Some("acme"), &[]).expect("revoke");
+        assert!(
+            skills().skills.is_empty(),
+            "a revoked share takes its skills"
+        );
+        assert!(!folder.exists());
+
+        // Granted again, then the node goes away: the skills stay.
+        let invitation = org::Invitation {
+            id: "i2".to_owned(),
+            token_sha256: org::token_hash("tok2"),
+            organization: "acme".to_owned(),
+            projects: vec!["billing".to_owned()],
+            shares: Vec::new(),
+            expires: None,
+            uses: 1,
+            grant_expires: None,
+        };
+        org::invite(&org::state_dir(&org_registry), invitation).expect("invite");
+        let join = r#"{"node":"laptop","person":"Doni","project":"billing","invitation":"tok2"}"#;
+        assert_eq!(
+            request(&laptop, &hq, "POST", "/peer/v1/join", Some(join))
+                .expect("join")
+                .0,
+            200
+        );
+        assert_eq!(skills().skills.len(), 1);
+        shutdown.notify_one();
+        handle.join().expect("join");
+        let away = skills();
+        assert_eq!(
+            away.skills.len(),
+            1,
+            "kept while the node is away: {away:?}"
+        );
+        assert!(
+            away.notes
+                .iter()
+                .any(|note| note.contains("did not answer")),
+            "{away:?}"
+        );
+    }
+
+    #[test]
+    fn a_received_skill_that_is_not_what_was_offered_is_not_kept() {
+        let dir = std::env::temp_dir().join(format!("igris-keep-skill-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        put(&dir.join("review/SKILL.md"), "old\n");
+        let files = org::SkillFiles {
+            skill: org::SharedSkill {
+                name: "review".to_owned(),
+                digest: String::new(),
+            },
+            files: vec![org::KitFile {
+                path: "SKILL.md".to_owned(),
+                data: "bmV3Cg==".to_owned(),
+            }],
+        };
+        let offered = org::SharedSkill {
+            name: "review".to_owned(),
+            digest: "not-this".to_owned(),
+        };
+        let error = super::keep_skill(&files, &offered, &dir, "acme").expect_err("mismatch");
+        assert!(error.contains("does not match"), "{error}");
+        assert_eq!(
+            fs::read_to_string(dir.join("review/SKILL.md")).expect("old"),
+            "old\n"
+        );
+        assert!(!dir.join(".incoming-review").exists());
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

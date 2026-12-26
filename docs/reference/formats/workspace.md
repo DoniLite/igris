@@ -243,11 +243,12 @@ schema = 1
 id = "engineering"
 audience = "contributors"          # the people working on the projects below
 projects = ["billing-api"]
-include = ["AGENTS.md", "documents/glossary.md", "policies/engineering.toml"]
+include = ["AGENTS.md", "documents/glossary.md", "policies/engineering.toml", "skills/review"]
 cache = true                       # contributors may keep a copy on their machine
 ```
 
 - Only `audience = "contributors"` is served for now; members, roles, and named people come later.
 - `include` names typed rules, documents, and policies of the workspace; other files, secret-like files or content, links, and paths outside the workspace are left out. Each file is cut at 16 KB and an answer at 64 KB.
+- `include` may also name a skill folder of the workspace (`skills/review`). Each contributor's machine installs it in the harness project skill folders of its checkouts of the covered projects, never in a user folder. It is renamed `<organization>-<name>` when the person has a skill of that name, and the package says so. Its `skill.toml` stays in the organization workspace, and a skill holding a file that may not leave the workspace is not offered. `igris skill sync`, `igris setup`, and the background reconcile bring the copies up to date when the skill changes, and remove them when the share no longer covers the project. Copies stay as they are while the node does not answer.
 - A contributor receives a share only with a `shares` grant of the organization's node for the project (`igris org invite`, `igris org approve`), narrowed to named shares or covering every share of the project.
 - Without `cache = true`, nothing is kept on the contributor's machine. A cache keeps the end of the grant it came with and is dropped once it has passed. One answer carries at most 50 shares. Shared policies are shown in the package; Igris does not enforce them yet.
