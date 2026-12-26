@@ -142,12 +142,13 @@ igris mcp serve [--root PATH] [--harness NAME] [--path PATH]
 
 ## The daemon
 
-### igris daemon run / igris daemon start / igris daemon stop / igris daemon status
+### igris daemon run / igris daemon start / igris daemon stop / igris daemon status / igris daemon log
 
-The daemon serves the loopback HTTP API, runs tasks, and listens to peers. `igris daemon run` runs it in the foreground; `igris daemon start` and `igris daemon stop` manage the background one; `igris daemon status` reports it.
+The daemon serves the loopback HTTP API, runs tasks, and listens to peers. `igris daemon run` runs it in the foreground; `igris daemon start` and `igris daemon stop` manage the background one; `igris daemon status` reports it, with the problems it found in the background and what fixes each: a workspace file that does not go out, a sync conflict, a failed push, a harness to connect, lines Hermes needs by hand. A problem clears once the daemon no longer finds it. `igris daemon log` prints the last lines of its activity log (40, or `--lines N`): each commit, push, fetch, harness change, and problem.
 
 ```sh
 igris daemon run|start|stop|status [--path PATH] [--state DIR] [--policies DIR] [--port PORT]
+igris daemon log [--lines N] [--path PATH] [--state DIR]
 ```
 
 ## Workspace

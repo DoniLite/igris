@@ -1,4 +1,4 @@
-//! `igris daemon run|start|stop|status`.
+//! `igris daemon run|start|stop|status|log`.
 
 use ::daemon::lifecycle::{self, Status};
 use ::daemon::runtime::Paths;
@@ -62,10 +62,25 @@ pub(super) fn run(command: &str, args: &[String]) -> Result<(), String> {
                 }
                 Status::NotRunning => println!("not running"),
             }
+            for line in problem_lines(&places.state) {
+                println!("{line}");
+            }
+            Ok(())
+        }
+        "log" => {
+            let lines = match option_value(args, "--lines") {
+                Some(count) => count
+                    .parse()
+                    .map_err(|_| format!("invalid line count `{count}`"))?,
+                None => LOG_LINES,
+            };
+            for line in log_tail(&places.state, lines) {
+                println!("{line}");
+            }
             Ok(())
         }
         _ => Err(format!(
-            "unknown daemon command `{command}`; use run, start, stop, or status"
+            "unknown daemon command `{command}`; use run, start, stop, status, or log"
         )),
     }
 }
@@ -195,6 +210,38 @@ pub(super) fn detach(command: &mut Command) {
 #[cfg(not(any(windows, unix)))]
 pub(super) fn detach(_command: &mut Command) {}
 
+/// The problems the daemon keeps, under a `problems:` heading; nothing
+/// when there are none.
+fn problem_lines(state: &std::path::Path) -> Vec<String> {
+    let found = igris::application::problems::load(state);
+    if found.is_empty() {
+        return Vec::new();
+    }
+    std::iter::once("problems:".to_owned())
+        .chain(
+            found
+                .iter()
+                .map(|problem| format!("  - {}", problem.line())),
+        )
+        .collect()
+}
+
+/// The last `lines` lines of the activity log.
+fn log_tail(state: &std::path::Path, lines: usize) -> Vec<String> {
+    // The daemon keeps the log under 256 KB: reading it whole is bounded.
+    let Ok(text) = std::fs::read_to_string(::daemon::activity_log(state)) else {
+        return vec!["no activity yet".to_owned()];
+    };
+    let all: Vec<&str> = text.lines().collect();
+    all[all.len().saturating_sub(lines)..]
+        .iter()
+        .map(|line| (*line).to_owned())
+        .collect()
+}
+
+/// Lines `igris daemon log` prints without `--lines`.
+const LOG_LINES: usize = 40;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -223,5 +270,50 @@ mod tests {
                 "C:/custom/policies",
             ]
         );
+    }
+
+    fn scratch(name: &str) -> std::path::PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("igris-cli-daemon-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("dir");
+        dir
+    }
+
+    #[test]
+    fn status_lists_the_problems_on_record_with_their_fix() {
+        use igris::application::problems::{self, Problem};
+        let state = scratch("problems");
+        assert!(problem_lines(&state).is_empty());
+        problems::replace(
+            &state,
+            "workspace:",
+            vec![Problem::new(
+                "workspace:round",
+                "a conflict",
+                "run `igris space sync`",
+            )],
+            "2026-12-26T10:00:00Z",
+        )
+        .expect("problems");
+        assert_eq!(
+            problem_lines(&state),
+            [
+                "problems:",
+                "  - a conflict; run `igris space sync` (since 2026-12-26T10:00:00Z)"
+            ]
+        );
+        let _ = std::fs::remove_dir_all(&state);
+    }
+
+    #[test]
+    fn the_log_prints_its_last_lines() {
+        let state = scratch("log");
+        assert_eq!(log_tail(&state, 3), ["no activity yet"]);
+        let text: String = (1..=50).map(|n| format!("line {n}\n")).collect();
+        std::fs::write(::daemon::activity_log(&state), text).expect("log");
+        assert_eq!(log_tail(&state, 3), ["line 48", "line 49", "line 50"]);
+        assert_eq!(log_tail(&state, 0).len(), 0);
+        let _ = std::fs::remove_dir_all(&state);
     }
 }

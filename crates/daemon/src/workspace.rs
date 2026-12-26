@@ -79,7 +79,7 @@ impl Watch {
 }
 
 /// The activity log: one line per reaction, kept under `LOG_LIMIT`.
-pub(crate) fn activity_log(state_dir: &Path) -> PathBuf {
+pub fn activity_log(state_dir: &Path) -> PathBuf {
     state_dir.join("activity.log")
 }
 
@@ -128,6 +128,39 @@ pub(crate) fn round_lines(round: &igris::application::space_sync::Round) -> Vec<
         lines.push(format!("workspace: {problem}"));
     }
     lines
+}
+
+/// Keeps what a round could not do as problems (spec 0025 R3): each file
+/// left out, and the conflict or failed exchange that stopped it. They
+/// replace the round's problems on record, so a fixed one clears.
+pub(crate) fn keep_round_problems(
+    state_dir: &Path,
+    round: &igris::application::space_sync::Round,
+    now: &str,
+) {
+    use igris::application::problems::{self, Problem};
+    let mut found: Vec<Problem> = round
+        .skipped
+        .iter()
+        .map(|(path, reason)| {
+            Problem::new(
+                format!("workspace:skipped:{path}"),
+                format!("the workspace file {path} does not go out: {reason}"),
+                "fix it or move it out of the workspace; `igris space check` says why",
+            )
+        })
+        .collect();
+    if let Some(problem) = &round.problem {
+        let fix = if problem.contains("igris space sync") {
+            "run `igris space sync`, which keeps both versions"
+        } else {
+            "check the workspace remote (network, rights); `igris space sync` tries again now"
+        };
+        found.push(Problem::new("workspace:round", problem.clone(), fix));
+    }
+    if let Err(error) = problems::replace(state_dir, "workspace:", found, now) {
+        note(state_dir, &format!("problems could not be kept: {error}"));
+    }
 }
 
 /// Takes what `igris setup --reconcile --json` answered: each change is a
@@ -218,6 +251,60 @@ mod tests {
         watch.ran("?? notes.md", at(60));
         assert_eq!(watch.decide("?? notes.md", at(179), false), Action::Wait);
         assert_eq!(watch.decide("?? notes.md", at(180), false), Action::Round);
+    }
+
+    #[test]
+    fn a_round_s_problems_are_kept_until_a_round_no_longer_finds_them() {
+        use igris::application::{problems, space_sync::Round};
+        let dir = std::env::temp_dir().join(format!("igris-round-problems-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let round = Round {
+            skipped: vec![("rules/x.md".to_owned(), "missing `applies`".to_owned())],
+            problem: Some(
+                "the workspace changed here and on another machine in the same files: run `igris space sync` to keep both versions".to_owned(),
+            ),
+            ..Round::default()
+        };
+        keep_round_problems(&dir, &round, "t1");
+        let found = problems::load(&dir);
+        let ids: Vec<&str> = found.iter().map(|problem| problem.id.as_str()).collect();
+        assert_eq!(ids, ["workspace:skipped:rules/x.md", "workspace:round"]);
+        assert!(
+            found[0].message.contains("rules/x.md")
+                && found[0].message.contains("missing `applies`")
+        );
+        assert_eq!(
+            found[1].fix,
+            "run `igris space sync`, which keeps both versions"
+        );
+        let push = Round {
+            problem: Some(
+                "the push to the workspace remote failed (denied); changes stay committed here"
+                    .to_owned(),
+            ),
+            ..Round::default()
+        };
+        keep_round_problems(&dir, &push, "t1");
+        let found = problems::load(&dir);
+        assert!(
+            found[0].fix.starts_with("check the workspace remote"),
+            "{found:?}"
+        );
+        // A setup problem is another source: a round leaves it alone.
+        problems::replace(
+            &dir,
+            "setup:",
+            vec![problems::Problem::new("setup:connect:x", "m", "f")],
+            "t1",
+        )
+        .expect("setup");
+        keep_round_problems(&dir, &Round::default(), "t2");
+        let ids: Vec<String> = problems::load(&dir)
+            .into_iter()
+            .map(|problem| problem.id)
+            .collect();
+        assert_eq!(ids, ["setup:connect:x"]);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
