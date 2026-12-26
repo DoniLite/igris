@@ -1224,6 +1224,19 @@ mod tests {
             Some(r#"{"text":"hi"}"#),
         );
         assert_eq!(status, 403, "messaged without a control grant");
+        let for_context = r#"{"harness":"fake","context":"acme","title":"t","instruction":"go"}"#;
+        assert_eq!(
+            call(
+                &client,
+                &server,
+                "POST",
+                "/peer/v1/tasks",
+                Some(for_context)
+            )
+            .0,
+            403,
+            "no context task from a peer yet"
+        );
         let elsewhere = SPAWN.replace("\"go\"", "\"go\",\"organization\":\"OBAAS\"");
         assert_eq!(
             call(&client, &server, "POST", "/peer/v1/tasks", Some(&elsewhere)).0,

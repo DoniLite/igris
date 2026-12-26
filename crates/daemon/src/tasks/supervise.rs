@@ -150,6 +150,11 @@ fn run(entry: &Arc<Entry>, launch: &Launch, result_file: &Path) -> Result<Ended,
     command
         .env("IGRIS_TASK_ID", &launch.task.id)
         .env("IGRIS_PROJECT", &launch.task.project);
+    // A context task (spec 0027 C3) names its context beside the reserved
+    // project id, for `igris mcp serve`, `secret run`, and `mcp run`.
+    if launch.task.project == igris::domain::context::CONTEXT_PLACE {
+        command.env("IGRIS_CONTEXT", &launch.task.organization);
+    }
     if let Some(group) = &launch.task.group {
         command.env("IGRIS_GROUP", group);
     }

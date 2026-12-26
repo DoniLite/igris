@@ -16,6 +16,7 @@ pub(crate) fn tools() -> Vec<Value> {
             "title":{"type":"string","description":"Short name of the task (at most 120 characters)."},
             "instruction":{"type":"string","description":"What the task must do, self-contained: the other agent does not see this conversation. Never include secrets."},
             "project":{"type":"string","description":"A project id of this organization; default: the current project."},
+            "context":{"type":"string","description":"Instead of a project: a context of the workspace, worked for with no project (its rules, documents, MCP servers, and secrets). The task runs in a fresh folder. Default in a context folder: that context."},
             "base":{"type":"string","description":"The commit or branch the worktree starts from; default: the current head."},
             "protected":{"type":"boolean","description":"Protect the task: a cancel by an agent then waits for a person to confirm it."},
             "model":{"type":"string","description":"A model profile id the node offers for this harness (igris_node_list shows them); the node runs the model its owner mapped to it. Default: the harness's own model."},
@@ -325,12 +326,21 @@ impl Server {
         let creator = self.actor();
         let mut body = json!({
             "harness": required("harness")?,
-            "project": field("project").unwrap_or(&context.project.id),
             "title": required("title")?,
             "instruction": required("instruction")?,
             "organization": context.project.organization,
             "created_by": creator,
         });
+        // A project, or a context with no project (spec 0027 C3); a session
+        // in a context folder works for its context by default.
+        let in_place = igris::application::context::is_context_place(&context.project);
+        match (field("project"), field("context")) {
+            (Some(_), Some(_)) => return Err("name a project or a context, not both".to_owned()),
+            (Some(project), None) => body["project"] = json!(project),
+            (None, Some(named)) => body["context"] = json!(named),
+            (None, None) if in_place => body["context"] = json!(context.project.organization),
+            (None, None) => body["project"] = json!(context.project.id),
+        }
         if let Some(base) = field("base") {
             body["base"] = json!(base);
         }
@@ -523,6 +533,39 @@ mod tests {
         );
     }
     use crate::testing::*;
+
+    #[test]
+    fn a_task_for_a_context_names_it_instead_of_a_project() {
+        let dir = TempDir::new("context-tasks");
+        let task = json!({"id":"t-2","status":"running","harness":"codex","project":"_context","title":"Draft"});
+        let (daemon, calls) = recording(201, task);
+        let mut place = context(&dir.0, igris::domain::context::CONTEXT_PLACE);
+        place.project.organization = "acme".into();
+        let mut server =
+            Server::new(Some(place), Some("claude-code".into())).with_daemon(daemon, None);
+        let spawn = |server: &mut Server, extra: Value| {
+            let mut args =
+                json!({"harness":"codex","title":"Draft","instruction":"Draft the offer"});
+            for (key, value) in extra.as_object().expect("object") {
+                args[key] = value.clone();
+            }
+            call(server, "igris_task_spawn", args)
+        };
+        assert!(!spawn(&mut server, json!({})).0);
+        assert!(
+            spawn(&mut server, json!({"project":"app","context":"acme"})).0,
+            "both"
+        );
+        let calls = calls.borrow();
+        let body = calls[0].2.as_ref().expect("body");
+        assert_eq!(
+            body["context"], "acme",
+            "a context folder's session works for it"
+        );
+        assert!(body.get("project").is_none(), "{body}");
+        assert_eq!(body["organization"], "acme");
+        assert_eq!(calls.len(), 1, "the refused call never reached the daemon");
+    }
 
     #[test]
     fn task_requests_carry_the_project_organization() {

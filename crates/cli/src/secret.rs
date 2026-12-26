@@ -125,6 +125,19 @@ pub(super) fn project_here(
     registry_path: &std::path::Path,
     args: &[String],
 ) -> Result<Option<igris::domain::registry::Project>, String> {
+    let variable = |name: &str| std::env::var(name).ok().filter(|value| !value.is_empty());
+    if let Some(own) = super::context::task_context(variable) {
+        // A context task receives only its context's secrets and servers.
+        let flag = option_value(args, "--context");
+        if option_value(args, "--project").is_some() || flag.as_ref().is_some_and(|id| *id != own) {
+            return Err(format!(
+                "this task works for context `{own}`: it receives only that context's secrets and servers"
+            ));
+        }
+        let registry = registry::load(registry_path)?;
+        let cwd = std::env::current_dir().map_err(|error| error.to_string())?;
+        return place_for(&registry, None, Some(own), &cwd);
+    }
     let named = chosen(
         option_value(args, "--project"),
         std::env::var("IGRIS_TASK_ID")

@@ -105,6 +105,7 @@ pub(crate) fn request(organization: Option<&str>) -> Request {
         route: None,
         remote: None,
         model: None,
+        context: None,
     }
 }
 

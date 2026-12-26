@@ -693,6 +693,8 @@ igris task cancel t-20261222-183005-codex-3f2a
 
 Each task runs in its own Git worktree on branch `igris/task/<id>`, created from the current head (or `--base`), never in your checkout; the worktree and branch stay when the task ends, for you to review and merge. The harness and every process it starts run as one group (a Job Object on Windows, a process group elsewhere): cancelling a task, reaching its time limit (two hours by default), or stopping the daemon ends the whole tree. The harness inherits your environment as if you had started it; Igris adds `IGRIS_TASK_ID`, `IGRIS_PROJECT`, and, for a task of a group, `IGRIS_GROUP`.
 
+A task can also work for a context with no project: `igris task spawn --harness codex --context obaas --title "Draft the offer" --instruction "..."` (or `context` in `igris_task_spawn`; a session in a context folder uses its context by default). It runs in a fresh folder, `tasks/<id>/place/`, holding only the MCP files `igris setup` wrote in the context's folder of the workspace. It has no worktree or branch. It gets the context's secrets and policy, and its Igris MCP server gives it the context's package. Igris sets `IGRIS_PROJECT` to `_context` and `IGRIS_CONTEXT` to the context. A peer cannot start a context task yet.
+
 Igris passes no flag that skips approvals or widens a sandbox. If you want one, set it yourself, per harness, in the registry; a task request can never add arguments:
 
 ```toml
@@ -1726,10 +1728,11 @@ igris trust off SESSION
 Starts a harness on a task in its own worktree and branch, here or on peers.
 
 ```sh
-igris task spawn --harness ID --project ID --title TEXT [--instruction TEXT | --instruction-file FILE] [--base REF] [--protected] [--model PROFILE] [--node PEER|auto]... [--nodes A,B] [--group NAME]
+igris task spawn --harness ID --project ID|--context ID --title TEXT [--instruction TEXT | --instruction-file FILE] [--base REF] [--protected] [--model PROFILE] [--node PEER|auto]... [--nodes A,B] [--group NAME]
 igris task spawn --harness codex --project app --title "Fix the login test" --instruction "..." --node vps
 ```
 
+- `--context ID` works for a context of your workspace with no project, instead of `--project`: the task runs in a fresh folder holding the context's MCP files.
 - `--base REF` starts from another revision; `--protected` makes cancelling it need your confirmation.
 - `--model PROFILE` runs it with a model profile from the workspace (`igris models list`). The node that runs it maps the profile to its harness's model string and passes it with the harness's model flag; a node that does not offer the profile for that harness refuses with the profiles it does offer. Without it, the harness uses its own default.
 - `--node PEER` (repeatable) or `--nodes A,B` runs it on peers; `--node auto` picks a node holding the project and the harness, by fewest running tasks.
@@ -1999,6 +2002,7 @@ This tool needs the daemon.
 | Parameter | Type | Required | Description |
 |---|---|---|---|
 | `base` | string | no | The commit or branch the worktree starts from; default: the current head. |
+| `context` | string | no | Instead of a project: a context of the workspace, worked for with no project (its rules, documents, MCP servers, and secrets). The task runs in a fresh folder. Default in a context folder: that context. |
 | `group` | string | no | A group name gathering tasks launched together (letters, digits, `-`, `_`, `.`); follow them with igris_fleet. Default with several nodes: a new group. |
 | `harness` | string | yes | The executor: claude-code, codex, hermes, opencode, or one the owner defined in the registry. An unknown name is refused with the list the node knows. |
 | `instruction` | string | yes | What the task must do, self-contained: the other agent does not see this conversation. Never include secrets. |

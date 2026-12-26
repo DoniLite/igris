@@ -131,6 +131,7 @@ This tool needs the daemon.
 | Parameter | Type | Required | Description |
 |---|---|---|---|
 | `base` | string | no | The commit or branch the worktree starts from; default: the current head. |
+| `context` | string | no | Instead of a project: a context of the workspace, worked for with no project (its rules, documents, MCP servers, and secrets). The task runs in a fresh folder. Default in a context folder: that context. |
 | `group` | string | no | A group name gathering tasks launched together (letters, digits, `-`, `_`, `.`); follow them with igris_fleet. Default with several nodes: a new group. |
 | `harness` | string | yes | The executor: claude-code, codex, hermes, opencode, or one the owner defined in the registry. An unknown name is refused with the list the node knows. |
 | `instruction` | string | yes | What the task must do, self-contained: the other agent does not see this conversation. Never include secrets. |

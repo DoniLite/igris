@@ -68,6 +68,14 @@ fn launched_project(
     PathBuf,
 )> {
     variable("IGRIS_TASK_ID").filter(|id| igris::domain::task::is_task_id(id))?;
+    if let Some(context) = super::context::task_context(&variable) {
+        let place = registry.space_root().and_then(|space| {
+            igris::application::context::context_place_named(space, &context)
+                .ok()
+                .flatten()
+        })?;
+        return Some((registry, place, root.to_path_buf()));
+    }
     let id = variable("IGRIS_PROJECT")?;
     let project = registry
         .projects

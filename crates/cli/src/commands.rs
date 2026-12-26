@@ -274,7 +274,7 @@ pub(crate) const COMMANDS: &[Command] = &[
         summary: "Read the requests peers made to this node.",
     },
     Command {
-        form: "task spawn --harness ID --project ID --title TEXT [--instruction TEXT | --instruction-file FILE] [--base REF] [--protected] [--model PROFILE] [--node PEER|auto]... [--nodes A,B] [--group NAME]",
+        form: "task spawn --harness ID --project ID|--context ID --title TEXT [--instruction TEXT | --instruction-file FILE] [--base REF] [--protected] [--model PROFILE] [--node PEER|auto]... [--nodes A,B] [--group NAME]",
         topic: Topic::Tasks,
         common: true,
         summary: "Start a harness on a task in its own worktree.",

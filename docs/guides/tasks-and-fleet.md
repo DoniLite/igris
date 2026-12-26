@@ -26,6 +26,8 @@ igris task cancel t-20261222-183005-codex-3f2a
 
 Each task runs in its own Git worktree on branch `igris/task/<id>`, created from the current head (or `--base`), never in your checkout; the worktree and branch stay when the task ends, for you to review and merge. The harness and every process it starts run as one group (a Job Object on Windows, a process group elsewhere): cancelling a task, reaching its time limit (two hours by default), or stopping the daemon ends the whole tree. The harness inherits your environment as if you had started it; Igris adds `IGRIS_TASK_ID`, `IGRIS_PROJECT`, and, for a task of a group, `IGRIS_GROUP`.
 
+A task can also work for a context with no project: `igris task spawn --harness codex --context obaas --title "Draft the offer" --instruction "..."` (or `context` in `igris_task_spawn`; a session in a context folder uses its context by default). It runs in a fresh folder, `tasks/<id>/place/`, holding only the MCP files `igris setup` wrote in the context's folder of the workspace. It has no worktree or branch. It gets the context's secrets and policy, and its Igris MCP server gives it the context's package. Igris sets `IGRIS_PROJECT` to `_context` and `IGRIS_CONTEXT` to the context. A peer cannot start a context task yet.
+
 Igris passes no flag that skips approvals or widens a sandbox. If you want one, set it yourself, per harness, in the registry; a task request can never add arguments:
 
 ```toml
