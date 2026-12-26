@@ -1,7 +1,8 @@
 //! MCP servers of the workspace in harness configuration (spec 0018 S3).
 //! A stdio server's entry runs `<igris> mcp run <id>`, which adds the
 //! server's secrets itself: no secret is ever written here. A remote
-//! server's entry is its URL; the harness handles any sign-in.
+//! server's entry is its URL, and the harness handles any sign-in; one
+//! that needs secrets has no URL here and runs through `igris mcp run`.
 
 use crate::setup::{self, Format, PreparedFile, Registration, Setup, SetupFile};
 use crate::skills::{self as installs, ProjectFile};
@@ -43,7 +44,7 @@ pub struct McpFormat {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Server {
     pub id: String,
-    /// A remote server's URL; none for a stdio server.
+    /// A remote server's URL; none for a stdio server or one Igris relays.
     pub url: Option<String>,
 }
 

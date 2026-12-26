@@ -30,8 +30,8 @@ pub(super) fn user_servers(args: &[String]) -> Result<Vec<Server>, String> {
         .into_iter()
         .filter(|(entry, _)| entry.scope.clone().unwrap_or(Scope::All) == Scope::All)
         .map(|(_, file)| Server {
+            url: file.url.clone().filter(|_| !file.relayed()),
             id: file.id,
-            url: file.url,
         })
         .collect())
 }
@@ -159,8 +159,8 @@ fn project_wanted(
             (scope != Scope::All).then_some((
                 scope,
                 Server {
+                    url: file.url.clone().filter(|_| !file.relayed()),
                     id: file.id,
-                    url: file.url,
                 },
             ))
         })

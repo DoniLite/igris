@@ -90,6 +90,7 @@ fn server(id: &str, secrets: &[&str], scope: Option<&str>) -> McpFile {
         secrets: secrets.iter().map(|s| (*s).to_owned()).collect(),
         env: [("LOG_LEVEL".to_owned(), "info".to_owned())].into(),
         scope: scope.map(str::to_owned),
+        headers: BTreeMap::new(),
     }
 }
 
@@ -291,4 +292,139 @@ fn a_url_is_one_plain_address() {
         let error = add(&m.root, &file, "m").unwrap_err();
         assert!(error.contains("url"), "{url:?}: {error}");
     }
+}
+
+fn relayed(id: &str, scope: Option<&str>) -> McpFile {
+    McpFile {
+        id: id.to_owned(),
+        command: None,
+        url: Some(format!(
+            "https://{id}.example.com/mcp?team={{secret:team.id}}"
+        )),
+        secrets: Vec::new(),
+        env: BTreeMap::new(),
+        scope: scope.map(str::to_owned),
+        headers: [(
+            "Authorization".to_owned(),
+            "Bearer {secret:coolify.token}".to_owned(),
+        )]
+        .into(),
+    }
+}
+
+#[test]
+fn a_remote_server_with_secrets_is_relayed_with_their_values() {
+    let m = machine("relay");
+    secret(
+        &m,
+        "coolify.token",
+        Some("context:work"),
+        "COOLIFY_TOKEN",
+        "c00l-v4lue/xyz",
+    );
+    secret(&m, "team.id", None, "TEAM_ID", "ops team");
+    let path = add(&m.root, &relayed("coolify", Some("context:work")), "m").expect("add");
+    let text = fs::read_to_string(m.root.join(&path)).expect("file");
+    assert!(
+        text.contains("{secret:coolify.token}") && !text.contains("v4lue"),
+        "{text}"
+    );
+    let listed = list(&m.root, &m.state, &m.os).expect("list");
+    assert_eq!(
+        listed[0].secrets,
+        vec![
+            ("team.id".to_owned(), true),
+            ("coolify.token".to_owned(), true)
+        ]
+    );
+    let Start::Relay(relay) = start(
+        &m.root,
+        &m.state,
+        &m.os,
+        "coolify",
+        Some(&project("job", "work")),
+    )
+    .expect("start") else {
+        panic!("a relay");
+    };
+    assert_eq!(relay.url, "https://coolify.example.com/mcp?team=ops%20team");
+    assert_eq!(
+        relay.headers,
+        vec![(
+            "Authorization".to_owned(),
+            "Bearer c00l-v4lue/xyz".to_owned()
+        )]
+    );
+    assert_eq!(relay.secrets, ["team.id", "coolify.token"]);
+    assert!(
+        !format!("{relay:?}").contains("v4lue") && !format!("{relay:?}").contains("ops%20team"),
+        "Debug hides values: {relay:?}"
+    );
+    let error = start(
+        &m.root,
+        &m.state,
+        &m.os,
+        "coolify",
+        Some(&project("app", "personal")),
+    )
+    .unwrap_err();
+    assert!(error.contains("context:work"), "{error}");
+}
+
+#[test]
+fn a_relayed_server_without_its_secret_here_is_not_started() {
+    let m = machine("relay-missing");
+    secret(&m, "team.id", None, "TEAM_ID", "ops-team");
+    let error = add(&m.root, &relayed("coolify", None), "m").unwrap_err();
+    assert!(
+        error.contains("coolify.token") && error.contains("igris secret set"),
+        "a named secret is declared first: {error}"
+    );
+    secret(
+        &m,
+        "coolify.token",
+        Some("context:work"),
+        "COOLIFY_TOKEN",
+        "c00l-v4lue",
+    );
+    add(&m.root, &relayed("coolify", None), "m").expect("add");
+    let error = start(
+        &m.root,
+        &m.state,
+        &m.os,
+        "coolify",
+        Some(&project("app", "personal")),
+    )
+    .unwrap_err();
+    assert!(
+        error.contains("coolify.token") && error.contains("igris secret set coolify.token"),
+        "{error}"
+    );
+    assert!(matches!(
+        start(
+            &m.root,
+            &m.state,
+            &m.os,
+            "coolify",
+            Some(&project("job", "work"))
+        ),
+        Ok(Start::Relay(_))
+    ));
+}
+
+#[test]
+fn a_plain_remote_server_or_a_command_starts_as_before() {
+    let m = machine("start");
+    let mut plain = server("direct", &[], None);
+    plain.command = None;
+    plain.env = BTreeMap::new();
+    plain.url = Some("https://direct.example.com/mcp".to_owned());
+    add(&m.root, &plain, "m").expect("add");
+    let error = start(&m.root, &m.state, &m.os, "direct", None).unwrap_err();
+    assert!(error.contains("the harness connects"), "{error}");
+    add(&m.root, &server("local", &[], None), "m").expect("add");
+    assert!(matches!(
+        start(&m.root, &m.state, &m.os, "local", None),
+        Ok(Start::Command(launch)) if launch.program == "npx"
+    ));
 }

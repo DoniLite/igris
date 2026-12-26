@@ -48,7 +48,7 @@ Files without a type are ignored: READMEs, notes, and assets can sit next to typ
 | `idea` | Markdown | `id`, `status` (`review`, `ripe`, `promoted`, `dropped`) | `scope` (default `all`), `captured`, `from`, `promoted_to`, `reason` |
 | `secret` | TOML | `id`, `env` (a variable name) | `scope` (default `all`), `description`; never a value |
 | `skill` | a folder: `SKILL.md` and its files | `SKILL.md` with `name` and `description` | `skill.toml` beside it: `scope` (default `all`), `imported_from`, `command`, `[source]` |
-| `mcp` | TOML | `id`, `command` (a list) or `url` | `secrets` (ids of declared secrets), `env` (plain values), `scope` (default `all`); never a secret value |
+| `mcp` | TOML | `id`, `command` (a list) or `url` | `secrets` (ids of declared secrets), `env` (plain values), `headers` (a remote server's, may name `{secret:ID}`), `scope` (default `all`); never a secret value |
 | `node` | TOML | `id` (the node id), `fingerprint` (`sha256:` and 64 lowercase hex digits) | `name` |
 
 - Ids are plain names: letters, digits, `-`, `_`, `.`, at most 64 characters, not starting with a dot. An id is defined once per type.
@@ -79,7 +79,8 @@ scope = "context:acme"        # default all
 ```
 
 - `command` (a stdio server) or `url` (a remote one), never both. The id `igris` is Igris's own.
-- `secrets` names secrets declared with `igris secret set`; their values stay in each machine's store. A remote server takes no secrets: a static token header is not supported yet.
+- `secrets` names secrets declared with `igris secret set`; their values stay in each machine's store. A remote server takes no `secrets`: it names them as `{secret:ID}` in `[headers]` values or in its `url`, and `igris mcp run` relays to it with the values filled in. Such a server needs `https://` (plain `http://` only to this machine). Igris sets `Host`, `Accept`, `Content-Type`, `Content-Length`, `Mcp-Session-Id`, `Transfer-Encoding` and `Connection` itself.
+- A header value or a URL query holding what looks like a plain token makes the file invalid.
 - An `env` value or a `command` word that looks like a secret makes the file invalid, as does a variable Igris or the system relies on (`PATH`, `IGRIS_*`, `LD_*`, ...).
 
 ## Your machines

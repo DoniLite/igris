@@ -18,6 +18,7 @@ An MCP server gives an agent tools: a forge, a database, a documentation search.
 igris mcp add github --secret github -- npx -y @modelcontextprotocol/server-github     # everywhere (scope all)
 igris mcp add acme-db --scope context:acme --env LOG_LEVEL=info -- acme-db-mcp          # only in Acme's projects
 igris mcp add docs --url https://mcp.example.com/mcp                                    # a remote server
+igris mcp add coolify --scope context:acme --url https://coolify.example.com/mcp --header "Authorization=Bearer {secret:coolify}"
 ```
 
 Igris writes `mcp/<id>.toml` in your workspace and commits it:
@@ -30,7 +31,22 @@ command = ["npx", "-y", "@modelcontextprotocol/server-github"]
 secrets = ["github"]
 ```
 
-`env` takes plain values only: Igris refuses a value that looks like a secret, so declare it as a secret instead. A remote server that needs a static token header is not supported yet; the harness handles a remote server's sign-in itself.
+`env` takes plain values only: Igris refuses a value that looks like a secret, so declare it as a secret instead.
+
+A remote server that needs a token names its secret as `{secret:ID}` in a header or in its URL (for a server that takes the token in a query, such as `?token={secret:penpot}`):
+
+```toml
+type = "mcp"
+schema = 1
+id = "coolify"
+url = "https://coolify.example.com/mcp"
+scope = "context:acme"
+
+[headers]
+Authorization = "Bearer {secret:coolify}"
+```
+
+A header or URL holding what looks like a plain token is refused. Such a server needs `https://` (plain `http://` only to this machine). A remote server without secrets keeps a direct entry, and the harness handles its sign-in itself.
 
 ```powershell
 igris mcp list          # scope, command or URL, and whether each secret is present on this machine
@@ -56,3 +72,5 @@ After you add, change, or remove a server, run `igris setup --apply` again.
 ## How a server starts
 
 The harness runs `igris mcp run ID` (with `--project ID` in a project file). Igris reads the declaration, checks that the server's scope covers the project, adds each listed secret whose scope matches, and starts the command with the standard streams inherited: Igris is not between the harness and the server. When the scope does not cover the project, or a listed secret has no value here, it stops before starting and says which `igris secret set` to run.
+
+A remote server with secrets is registered the same way, as `igris mcp run ID`, so its token is never written in a harness file. Igris then relays: it sends each message from the harness to the server with the headers filled in and the session id the server gave, and writes back the answers. It reads nothing else and follows no redirect. When the server refuses the token, the harness gets an error and Igris names the secret (`secret `coolify` refused by the server (HTTP 401)`), never its value.

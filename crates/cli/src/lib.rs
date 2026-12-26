@@ -17,6 +17,7 @@ mod idea;
 mod kit;
 mod mcp;
 mod mcp_install;
+mod mcp_relay;
 mod mcp_servers;
 mod memory;
 mod models;
