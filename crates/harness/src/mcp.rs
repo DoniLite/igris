@@ -49,7 +49,17 @@ pub struct Server {
 
 /// The entry for `server`; `project` pins a stdio server to the project
 /// whose file holds the entry.
-pub fn entry(style: McpStyle, exe: &str, server: &Server, project: Option<&str>) -> Value {
+/// What a project file's entries start their servers for.
+#[derive(Debug, Clone, Copy)]
+pub enum Place<'a> {
+    /// A registered project, in its checkout.
+    Project(&'a str),
+    /// A context without a project (spec 0027 C2), in its folder of the
+    /// workspace, whose Git repository is the checkout.
+    Context { id: &'a str, folder: &'a Path },
+}
+
+pub fn entry(style: McpStyle, exe: &str, server: &Server, place: Option<Place<'_>>) -> Value {
     if let Some(url) = &server.url {
         return match style {
             McpStyle::Claude => json!({"type": "http", "url": url}),
@@ -59,8 +69,10 @@ pub fn entry(style: McpStyle, exe: &str, server: &Server, project: Option<&str>)
         };
     }
     let mut args = vec!["mcp".to_owned(), "run".to_owned(), server.id.clone()];
-    if let Some(project) = project {
-        args.extend(["--project".to_owned(), project.to_owned()]);
+    match place {
+        Some(Place::Project(project)) => args.extend(["--project".to_owned(), project.to_owned()]),
+        Some(Place::Context { id, .. }) => args.extend(["--context".to_owned(), id.to_owned()]),
+        None => {}
     }
     match style {
         McpStyle::OpenCode => {
@@ -186,6 +198,9 @@ pub struct ProjectEntries {
     pub harness: &'static str,
     pub file: PathBuf,
     pub keys: Vec<ManagedKey>,
+    /// Kept out of the checkout's Git when Igris creates it: a file for
+    /// this machine only, in a context folder of the workspace.
+    pub hidden: bool,
 }
 
 /// What happens to a project file.
@@ -208,6 +223,8 @@ pub struct PlannedFile {
     pub prepared: Option<PreparedFile>,
     /// The file does not exist yet: Igris creates it.
     pub created: bool,
+    /// See `ProjectEntries::hidden`.
+    pub hidden: bool,
 }
 
 /// The entries of the scoped `servers` that cover `project`, for
@@ -218,10 +235,13 @@ pub fn project_entries(
     harness: &'static str,
     exe: &str,
     checkout: &Path,
-    project: &str,
+    place: Place<'_>,
     servers: &[Server],
 ) -> Option<ProjectEntries> {
-    let file = checkout.join(format.project_file?);
+    let file = match place {
+        Place::Project(_) => checkout.join(format.project_file?),
+        Place::Context { folder, .. } => folder.join(format.project_file?),
+    };
     let keys = servers
         .iter()
         .map(|server| {
@@ -229,7 +249,7 @@ pub fn project_entries(
             key.push(server.id.clone());
             ManagedKey {
                 path: key,
-                value: entry(format.style, exe, server, Some(project)),
+                value: entry(format.style, exe, server, Some(place)),
             }
         })
         .collect();
@@ -238,6 +258,7 @@ pub fn project_entries(
         harness,
         file,
         keys,
+        hidden: matches!(place, Place::Context { .. }),
     })
 }
 
@@ -300,6 +321,7 @@ pub fn plan_projects(
                 harness,
                 file: known.path.clone(),
                 keys: Vec::new(),
+                hidden: false,
             });
         }
     }
@@ -335,6 +357,7 @@ pub fn plan_projects(
             harness: item.harness.to_owned(),
             step,
             prepared,
+            hidden: item.hidden,
         });
     }
     Ok(planned)
@@ -400,7 +423,7 @@ pub fn apply_projects(planned: &[PlannedFile], state_dir: &Path) -> Result<(), S
                         Some(at) => state.project_files[at] = entry,
                         None => state.project_files.push(entry),
                     }
-                    if created && state.hidden.contains(&item.checkout) {
+                    if created && (item.hidden || state.hidden.contains(&item.checkout)) {
                         let line = installs::file_exclude_line(&item.checkout, &item.path);
                         installs::exclude_entry(&mut state, &item.checkout, line)?;
                     }

@@ -50,7 +50,7 @@ You can work for one of your contexts without a project checkout: start the harn
 
 There the package says `Context <id> (from your workspace, no project)`. It carries your rules from `me/`, the context's rules, its documents and ideas, and its policy. It leaves out the other contexts' items and everything that belongs to a checkout: Git facts, repository instruction files, project kits. `igris_context` and `igris_session_save` work there, and the session records of that folder are filed under the context, so the next session there picks up where the last one stopped.
 
-In that folder, or with `--context ID` from anywhere, `igris secret run` and `igris mcp run` work for the context. They get the secrets and MCP servers scoped `all` or to that context, never another context's.
+In that folder, or with `--context ID` from anywhere, `igris secret run` and `igris mcp run` work for the context. `igris setup` writes the context's MCP servers in the folder's project files for each harness, kept out of the workspace's Git, and the pre-tool hook applies the context's policy there. They get the secrets and MCP servers scoped `all` or to that context, never another context's.
 
 Any other folder outside a checkout stays outside every project. The project id `_context` is reserved for these records; the registry refuses a project with that id.
 
