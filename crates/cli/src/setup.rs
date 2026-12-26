@@ -171,7 +171,11 @@ fn run_headless(args: &[String]) -> Result<(), String> {
         }
         super::registry::init(&init_args)?;
     }
-    super::node::initialize_for_headless(&places.registry, &listen)?;
+    super::node::initialize_for_headless(
+        &places.registry,
+        option_value(args, "--id").as_deref(),
+        &listen,
+    )?;
     let attached = registry::load(&places.registry)?.workspace.is_some();
     if let (false, Some(url)) = (attached, option_value(args, "--workspace")) {
         let dir = places
@@ -270,6 +274,16 @@ fn plan_headless_with_listen(args: &[String], listen: &str, os: &str) -> Result<
             identity_dir.display()
         ));
     }
+    let existing_id = registry::load_if_exists(&places.registry)?.map(|registry| {
+        registry
+            .node
+            .map(|node| node.id)
+            .unwrap_or(registry.machine.id)
+    });
+    let node_id = option_value(args, "--id")
+        .or(existing_id)
+        .unwrap_or_else(registry::machine_name);
+    plan.push_str(&format!("  node id: {node_id}\n"));
     plan.push_str(&format!("  peer listener: {listen}\n"));
     let attached = registry::load_if_exists(&places.registry)?
         .and_then(|registry| registry.workspace)
@@ -410,7 +424,11 @@ fn daemon_setup_for_os(
     let registry = std::path::absolute(registry_path)
         .map_err(|error| format!("cannot resolve {}: {error}", registry_path.display()))?;
     let registry = registry.display().to_string().replace('\\', "/");
-    Ok(autostart::setup(os, exe, &registry, &home))
+    let path = (os != "windows")
+        .then(|| env::var("PATH").ok())
+        .flatten()
+        .map(|current| autostart::service_path(&current, &home, Path::is_dir));
+    Ok(autostart::setup(os, exe, &registry, &home, path.as_deref()))
 }
 
 /// Whether registrations call the harness's CLI. With `--home` they are
@@ -919,6 +937,13 @@ mod tests {
         }
         assert!(!fixture.0.join("config/registry.toml").exists());
         assert!(!fixture.0.join("home").exists());
+    }
+
+    #[test]
+    fn headless_dry_run_names_the_node_after_an_explicit_id() {
+        let fixture = HeadlessFixture::new("id");
+        let plan = plan_headless(&fixture.args(&["--id", "mini-pc"]), "linux").expect("plan");
+        assert!(plan.contains("  node id: mini-pc\n"), "{plan}");
     }
 
     #[test]
