@@ -278,13 +278,24 @@ pub fn organization_shares(
     let path = format!("/peer/v1/shares?project={}", found.id);
     // The person's own skills: a shared skill of the same name is
     // installed under `<organization>-<name>` (spec 0029 O1).
-    let own: Vec<String> = registry::load(registry_path)
+    let space = registry::load(registry_path)
         .ok()
-        .and_then(|registry| registry.space_root().map(std::path::Path::to_path_buf))
-        .and_then(|root| igris::application::skills::list(&root).ok())
+        .and_then(|registry| registry.space_root().map(std::path::Path::to_path_buf));
+    let own: Vec<String> = space
+        .as_deref()
+        .and_then(|root| igris::application::skills::list(root).ok())
         .unwrap_or_default()
         .into_iter()
         .map(|skill| skill.name)
+        .collect();
+    // The person's own model profiles come before shared ones (spec 0029
+    // O2).
+    let own_models: Vec<String> = space
+        .as_deref()
+        .and_then(|root| igris::application::task_models::list(root).ok())
+        .unwrap_or_default()
+        .into_iter()
+        .map(|model| model.id)
         .collect();
     let items = |shares: &[org::Served]| -> Vec<igris::domain::context::Instruction> {
         let mut items = Vec::new();
@@ -302,6 +313,23 @@ pub fn organization_shares(
                 items.push(igris::domain::context::Instruction {
                     path: format!("skills/{name}"),
                     label: format!("{label}, skill"),
+                    text,
+                });
+            }
+            for model in &share.models {
+                let id = &model.id;
+                let text = if own_models.iter().any(|mine| mine == id) {
+                    format!(
+                        "Model profile `{id}` is not used here: your own profile `{id}` comes first."
+                    )
+                } else {
+                    format!(
+                        "Model profile `{id}` can be used for tasks in this project (`--model {id}`)."
+                    )
+                };
+                items.push(igris::domain::context::Instruction {
+                    path: format!("models/{id}.toml"),
+                    label: format!("{label}, model profile"),
                     text,
                 });
             }
@@ -501,6 +529,59 @@ pub fn server_offers(
             live,
         }),
     )
+}
+
+/// The model profiles an organization's shares offer a checkout's project.
+#[derive(Debug, Clone)]
+pub struct ModelOffers {
+    pub organization: String,
+    pub models: Vec<org::SharedModel>,
+    pub live: bool,
+}
+
+/// The model profiles the organization node of `checkout` offers its
+/// project (spec 0029 O2), kept like [`kit_offers`]. `None` when the
+/// checkout names no accepted organization node.
+pub fn model_offers(
+    registry_path: &std::path::Path,
+    checkout: &std::path::Path,
+) -> Option<Result<ModelOffers, String>> {
+    Some(
+        offered(
+            registry_path,
+            checkout,
+            "models",
+            |share| share.models,
+            |model| model.id.clone(),
+        )?
+        .map(|(organization, models, live)| ModelOffers {
+            organization,
+            models,
+            live,
+        }),
+    )
+}
+
+/// The valid model profiles the organization of `project`'s checkout
+/// shares for it; none for a context or a checkout naming no node.
+pub fn shared_models(
+    registry_path: &std::path::Path,
+    project: &igris::domain::registry::Project,
+) -> Vec<igris::domain::task_model::TaskModel> {
+    if igris::application::context::is_context_place(project) {
+        return Vec::new();
+    }
+    model_offers(registry_path, std::path::Path::new(&project.path))
+        .and_then(Result::ok)
+        .map(|offers| {
+            offers
+                .models
+                .iter()
+                .filter_map(|model| igris::domain::task_model::parse(&model.text).ok())
+                .filter(|model| igris::domain::task_model::is_profile_id(&model.id))
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// What the shares of `checkout`'s organization node offer its project,
@@ -1329,8 +1410,12 @@ mod tests {
             "type = \"share\"\nschema = 1\nid = \"engineering\"\naudience = \"contributors\"\nprojects = [\"billing\"]\ninclude = [\"mcp/penpot.toml\"]\n",
         );
         put(
+            &root.join("models/glm.toml"),
+            "type = \"model\"\nschema = 1\nid = \"glm\"\n[harnesses]\nopencode = \"zai/glm-4\"\n",
+        );
+        put(
             &root.join("shares/design.toml"),
-            "type = \"share\"\nschema = 1\nid = \"design\"\naudience = \"contributors\"\nprojects = [\"billing\"]\ninclude = [\"mcp/penpot.toml\"]\n",
+            "type = \"share\"\nschema = 1\nid = \"design\"\naudience = \"contributors\"\nprojects = [\"billing\"]\ninclude = [\"mcp/penpot.toml\", \"models/glm.toml\"]\n",
         );
         let (address, shutdown, handle) = serve(&server, &org_registry);
         let (_me, laptop, registry, checkout) = contributor_machine("servers", &server, &address);
@@ -1354,6 +1439,57 @@ mod tests {
             ("acme", 1, true)
         );
         assert_eq!(live.servers[0].id, "penpot");
+        let project = igris::domain::registry::Project {
+            id: "billing".to_owned(),
+            organization: "acme".to_owned(),
+            remote: "r".to_owned(),
+            revision: "main".to_owned(),
+            path: checkout.display().to_string(),
+            active: true,
+        };
+        let models = super::shared_models(&registry, &project);
+        assert_eq!(models.len(), 1, "{models:?}");
+        assert_eq!(models[0].harnesses["opencode"], "zai/glm-4");
+        let said: Vec<String> = super::organization_shares(&registry, &checkout)
+            .expect("named")
+            .items
+            .into_iter()
+            .filter(|item| item.label.ends_with(", model profile"))
+            .map(|item| item.text)
+            .collect();
+        assert_eq!(
+            said,
+            ["Model profile `glm` can be used for tasks in this project (`--model glm`)."]
+        );
+        // The person has a `glm` of their own: theirs comes first.
+        let space = registry.parent().expect("dir").join("space");
+        igris::application::space::init(
+            &space,
+            igris::domain::space::WorkspaceKind::Personal,
+            "Doni",
+        )
+        .expect("init");
+        put(
+            &space.join("models/glm.toml"),
+            "type = \"model\"\nschema = 1\nid = \"glm\"\n[harnesses]\nopencode = \"mine/glm\"\n",
+        );
+        let text = fs::read_to_string(&registry).expect("registry");
+        fs::write(
+            &registry,
+            format!("{text}[workspace]\npath = '{}'\n", space.display()),
+        )
+        .expect("workspace");
+        let said: Vec<String> = super::organization_shares(&registry, &checkout)
+            .expect("named")
+            .items
+            .into_iter()
+            .filter(|item| item.label.ends_with(", model profile"))
+            .map(|item| item.text)
+            .collect();
+        assert_eq!(
+            said,
+            ["Model profile `glm` is not used here: your own profile `glm` comes first."]
+        );
         node::revoke(&org_registry, "laptop", Some("acme"), &[]).expect("revoke");
         assert!(
             offers().servers.is_empty(),

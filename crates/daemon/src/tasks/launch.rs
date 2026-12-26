@@ -173,6 +173,29 @@ pub fn prepare(
     request: Request,
     random: u16,
 ) -> Result<Launch, Refusal> {
+    prepare_with_shared(
+        registry,
+        tasks_dir,
+        policies_dir,
+        executors,
+        request,
+        random,
+        &|_| Vec::new(),
+    )
+}
+
+/// [`prepare`], where a requested model profile may also be one that
+/// `shared` gives for the project (spec 0029 O2): its organization's
+/// shares. A profile of this node's workspace with the same id comes first.
+pub fn prepare_with_shared(
+    registry: &Registry,
+    tasks_dir: &Path,
+    policies_dir: &Path,
+    executors: &[Executor],
+    request: Request,
+    random: u16,
+    shared: &dyn Fn(&igris::domain::registry::Project) -> Vec<igris::domain::task_model::TaskModel>,
+) -> Result<Launch, Refusal> {
     task::validate_request(&request.title, &request.instruction).map_err(Refusal::Invalid)?;
     if let Some(group) = &request.group
         && !task::is_group_name(group)
@@ -311,7 +334,7 @@ pub fn prepare(
     // A profile names what this node's owner listed; the string it maps to
     // goes to the harness with its flag, never anything from the request.
     let model_args = match &request.model {
-        Some(profile) => model_args(registry, &executor, profile)?,
+        Some(profile) => model_args(registry, &executor, profile, &shared(project))?,
         None => Vec::new(),
     };
     let now = clock::now();
@@ -457,18 +480,24 @@ fn model_args(
     registry: &Registry,
     executor: &Executor,
     profile: &str,
+    shared: &[igris::domain::task_model::TaskModel],
 ) -> Result<Vec<String>, Refusal> {
     if !igris::domain::task_model::is_profile_id(profile) {
         return Err(Refusal::Invalid(format!(
             "model profile `{profile}` is not a plain name: a request names a profile, never a model"
         )));
     }
-    let models = registry
+    let mut models = registry
         .space_root()
         .map(igris::application::task_models::list)
         .transpose()
         .map_err(Refusal::Failed)?
         .unwrap_or_default();
+    for model in shared {
+        if !models.iter().any(|own| own.id == model.id) {
+            models.push(model.clone());
+        }
+    }
     let harness = &executor.harness;
     let Some(value) = models
         .iter()
@@ -635,6 +664,91 @@ mod tests {
             Err(Refusal::Invalid(message)) => assert!(message.contains("profile"), "{message}"),
             other => panic!("{:?}", other.err()),
         }
+    }
+
+    #[test]
+    fn a_profile_shared_with_the_project_runs_and_one_s_own_comes_first() {
+        let (scratch, mut registry) = scratch("shared-model", "");
+        let space = scratch.dir.join("space");
+        igris::application::space::init(
+            &space,
+            igris::domain::space::WorkspaceKind::Personal,
+            "Doni",
+        )
+        .expect("workspace");
+        fs::create_dir_all(space.join("models")).expect("models");
+        fs::write(
+            space.join("models/kimi.toml"),
+            "type = \"model\"\nschema = 1\nid = \"kimi\"\n[harnesses]\nfake = \"kimi-k2\"\n",
+        )
+        .expect("kimi");
+        registry.workspace = Some(igris::domain::registry::WorkspaceConfig {
+            path: space.display().to_string(),
+            remote: None,
+            keep_days: None,
+            auto_sync: None,
+        });
+        let project = registry.projects[0].id.clone();
+        let shared = |asked: &igris::domain::registry::Project| {
+            if asked.id != project {
+                return Vec::new();
+            }
+            ["kimi = \"shared-kimi\"", "glm = \"glm-4\""]
+                .iter()
+                .map(|line| {
+                    let (id, _) = line.split_once(' ').expect("line");
+                    igris::domain::task_model::parse(&format!(
+                        "type = \"model\"\nschema = 1\nid = \"{id}\"\n[harnesses]\nfake = {}\n",
+                        line.split_once("= ").expect("value").1
+                    ))
+                    .expect("profile")
+                })
+                .collect()
+        };
+        let mut flagged = fake(&scratch.dir, "echo", "echo", Output::Text);
+        flagged.model_flag = Some("--model".to_owned());
+        let launch_with = |model: &str, suffix: u16| {
+            let mut asked = request(None);
+            asked.model = Some(model.to_owned());
+            prepare_with_shared(
+                &registry,
+                &scratch.dir.join("tasks"),
+                &scratch.dir.join("policies"),
+                std::slice::from_ref(&flagged),
+                asked,
+                suffix,
+                &shared,
+            )
+        };
+        assert_eq!(
+            launch_with("glm", 31).expect("shared").extra,
+            ["--model", "glm-4"]
+        );
+        assert_eq!(
+            launch_with("kimi", 32).expect("own").extra,
+            ["--model", "kimi-k2"],
+            "the person's own profile comes first"
+        );
+        match launch_with("opus", 33) {
+            Err(Refusal::Invalid(message)) => {
+                assert!(message.ends_with("it offers: kimi, glm"), "{message}")
+            }
+            other => panic!("{:?}", other.err()),
+        }
+        let mut alone = request(None);
+        alone.model = Some("glm".to_owned());
+        assert!(
+            prepare(
+                &registry,
+                &scratch.dir.join("tasks"),
+                &scratch.dir.join("policies"),
+                std::slice::from_ref(&flagged),
+                alone,
+                34,
+            )
+            .is_err(),
+            "without the project's shares, no shared profile"
+        );
     }
 
     #[test]
