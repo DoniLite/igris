@@ -542,6 +542,14 @@ struct Read {
 }
 
 /// The secret descriptions of the workspace: path, id, and what each says.
+/// Each described secret's id and the variable it is given in.
+pub fn variables(root: &Path) -> Result<Vec<(String, String)>, String> {
+    Ok(described(root)?
+        .into_iter()
+        .filter_map(|(_, id, read)| read.env.map(|env| (id, env)))
+        .collect())
+}
+
 fn described(root: &Path) -> Result<Vec<(String, String, Read)>, String> {
     let mut found = Vec::new();
     for entry in space::entries(root)? {
