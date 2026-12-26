@@ -135,12 +135,18 @@ fn decide_pre_tool(args: &[String], harness: Harness) -> Result<(), String> {
                 .iter()
                 .map(|action| action.as_action())
                 .collect();
-            policy::decide_all(
+            // The policies the projects' organizations share (spec 0029
+            // O3), as this machine last kept them: no request on a tool call.
+            let shared = |project: &igris::domain::registry::Project| {
+                ::daemon::peer::shared_policies(&registry_path, Path::new(&project.path))
+            };
+            policy::decide_all_shared(
                 &registry,
                 &policies_dir,
                 &request.cwd,
                 focused.as_deref(),
                 &actions,
+                &shared,
             )?
         }
         None => igris::domain::policy::Decision::NoObjection,

@@ -14,7 +14,7 @@ use axum::{Extension, Json, Router};
 use igris::adapters::clock;
 use igris::application::{org, registry};
 use igris::domain::peer::Peer;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -274,6 +274,7 @@ pub fn organization_shares(
         Err(note) => return unavailable(note),
     };
     let cache = cache_dir.join(format!("{project}.json"));
+    let kept = policies_file(&cache_dir, &project);
     let found = FoundProject { id: project };
     let path = format!("/peer/v1/shares?project={}", found.id);
     // The person's own skills: a shared skill of the same name is
@@ -343,9 +344,7 @@ pub fn organization_shares(
             for item in &share.policies {
                 items.push(igris::domain::context::Instruction {
                     path: item.path.clone(),
-                    label: format!(
-                        "{label}, policy (shown; Igris does not enforce shared policies yet)"
-                    ),
+                    label: format!("{label}, policy (applied by Igris)"),
                     text: item.text.clone(),
                 });
             }
@@ -357,6 +356,7 @@ pub fn organization_shares(
             let answer: serde_json::Value = serde_json::from_str(&body).unwrap_or_default();
             let shares: Vec<org::Served> =
                 serde_json::from_value(answer["shares"].clone()).unwrap_or_default();
+            keep_policies(&kept, &shares);
             let cacheable: Vec<&org::Served> = shares.iter().filter(|share| share.cache).collect();
             if cacheable.is_empty() {
                 let _ = std::fs::remove_file(&cache);
@@ -379,24 +379,123 @@ pub fn organization_shares(
         }
         Ok((403 | 404, _)) => {
             let _ = std::fs::remove_file(&cache);
+            let _ = std::fs::remove_file(&kept);
             unavailable(format!(
                 "its node has not granted this machine shares for `{}`; ask an admin or join with an invitation (`igris org join`)",
                 found.id
             ))
         }
-        Ok((status, _)) => cached(
-            &cache,
-            &organization,
-            &format!("the node answered {status}"),
-            &items,
+        Ok((status, _)) => without_policies(
+            cached(
+                &cache,
+                &organization,
+                &format!("the node answered {status}"),
+                &items,
+            ),
+            &kept,
         ),
-        Err(_) => cached(
-            &cache,
-            &organization,
-            "the node did not answer in time",
-            &items,
+        Err(_) => without_policies(
+            cached(
+                &cache,
+                &organization,
+                "the node did not answer in time",
+                &items,
+            ),
+            &kept,
         ),
     }
+}
+
+/// A policy one of an organization's shares carries for a project (spec
+/// 0029 O3), as this machine keeps it for the pre-tool hook.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KeptPolicy {
+    pub share: String,
+    pub path: String,
+    pub text: String,
+}
+
+/// Where this machine keeps the shared policies of `project`, whether or
+/// not its shares may be cached: they only ever restrict.
+fn policies_file(cache_dir: &std::path::Path, project: &str) -> PathBuf {
+    cache_dir.join(format!("{project}.policies.json"))
+}
+
+/// Keeps the policies of the node's answer, even none: the hook then
+/// knows they were loaded.
+fn keep_policies(file: &std::path::Path, shares: &[org::Served]) {
+    let policies: Vec<KeptPolicy> = shares
+        .iter()
+        .flat_map(|share| {
+            share.policies.iter().map(|item| KeptPolicy {
+                share: share.id.clone(),
+                path: item.path.clone(),
+                text: item.text.clone(),
+            })
+        })
+        .collect();
+    if let Some(dir) = file.parent()
+        && std::fs::create_dir_all(dir).is_ok()
+    {
+        let _ = std::fs::write(file, json!({ "policies": policies }).to_string());
+    }
+}
+
+/// The package from the cache, saying so when no shared policy was ever
+/// kept: the hook then applies none.
+fn without_policies(
+    shares: Option<igris::domain::context::OrganizationShares>,
+    kept: &std::path::Path,
+) -> Option<igris::domain::context::OrganizationShares> {
+    let mut shares = shares?;
+    if !kept.exists() {
+        let warning = format!(
+            "{}'s policies could not be loaded: Igris applies none of them until its node answers",
+            shares.organization
+        );
+        shares.note = Some(match shares.note.take() {
+            Some(note) => format!("{note}; {warning}"),
+            None => warning,
+        });
+    }
+    Some(shares)
+}
+
+/// The policies the shares of `checkout`'s organization carry for its
+/// project, as this machine last kept them, with the organization; never
+/// a request to the node, so the pre-tool hook stays fast. `None` when
+/// none were kept, or the checkout names no accepted node.
+pub fn kept_policies(
+    registry_path: &std::path::Path,
+    checkout: &std::path::Path,
+) -> Option<(String, Vec<KeptPolicy>)> {
+    let (organization, contact) = contact(registry_path, checkout)?;
+    let contact = contact.ok()?;
+    let text = std::fs::read_to_string(policies_file(&contact.cache_dir, &contact.project)).ok()?;
+    let saved: serde_json::Value = serde_json::from_str(&text).ok()?;
+    let policies = serde_json::from_value(saved["policies"].clone()).ok()?;
+    Some((organization, policies))
+}
+
+/// The kept policies of `checkout`'s organization, ready for the
+/// pre-tool hook, each named by its share; one that cannot be read is
+/// left out.
+pub fn shared_policies(
+    registry_path: &std::path::Path,
+    checkout: &std::path::Path,
+) -> Vec<igris::application::policy::SharedPolicy> {
+    let Some((organization, kept)) = kept_policies(registry_path, checkout) else {
+        return Vec::new();
+    };
+    kept.iter()
+        .filter_map(|kept| {
+            Some(igris::application::policy::SharedPolicy {
+                label: format!("{organization} / {} share", kept.share),
+                policy: igris::application::project_files::shared_policy(checkout, &kept.text)
+                    .ok()?,
+            })
+        })
+        .collect()
 }
 
 /// The project id a checkout's `.igris/` names.
@@ -1518,6 +1617,115 @@ mod tests {
         handle.join().expect("join");
         let away = offers();
         assert_eq!((away.servers.len(), away.live), (1, false), "{away:?}");
+    }
+
+    #[test]
+    fn shared_policies_are_kept_for_the_hook_and_go_with_the_share() {
+        let (org_dir, server, org_registry) = organization("policies", true);
+        let root = org_dir.0.join("acme");
+        put(
+            &root.join("policies/engineering.toml"),
+            "type = \"policy\"\nschema = 1\n[paths]\ndeny = [\"secrets/**\"]\n",
+        );
+        put(
+            &root.join("shares/engineering.toml"),
+            "type = \"share\"\nschema = 1\nid = \"engineering\"\naudience = \"contributors\"\nprojects = [\"billing\"]\ninclude = [\"policies/engineering.toml\"]\n",
+        );
+        let (address, shutdown, handle) = serve(&server, &org_registry);
+        let (_me, laptop, registry, checkout) = contributor_machine("policies", &server, &address);
+        let shares = || super::organization_shares(&registry, &checkout).expect("named");
+        let kept = || super::kept_policies(&registry, &checkout);
+        shares();
+        assert!(
+            kept().is_none_or(|(_, policies)| policies.is_empty()),
+            "not granted yet"
+        );
+        let join = r#"{"node":"laptop","person":"Doni","project":"billing","invitation":"tok"}"#;
+        let hq = target(&server, &address);
+        assert_eq!(
+            request(&laptop, &hq, "POST", "/peer/v1/join", Some(join))
+                .expect("join")
+                .0,
+            200
+        );
+        let package = shares();
+        assert!(
+            package
+                .items
+                .iter()
+                .any(|item| item.label == "acme share engineering, policy (applied by Igris)"),
+            "{package:?}"
+        );
+        let (organization, policies) = kept().expect("kept");
+        assert_eq!(organization, "acme");
+        assert_eq!(policies.len(), 1);
+        assert_eq!(
+            (policies[0].share.as_str(), policies[0].path.as_str()),
+            ("engineering", "policies/engineering.toml")
+        );
+        let ready = super::shared_policies(&registry, &checkout);
+        assert_eq!(ready.len(), 1);
+        assert_eq!(ready[0].label, "acme / engineering share");
+        let secret = checkout.join("secrets/prod.key").display().to_string();
+        assert!(matches!(
+            ready[0]
+                .policy
+                .evaluate(igris::domain::policy::Action::Read(
+                    &secret.replace('\\', "/")
+                )),
+            igris::domain::policy::Decision::Deny(_)
+        ));
+        node::revoke(&org_registry, "laptop", Some("acme"), &[]).expect("revoke");
+        shares();
+        assert!(kept().is_none(), "a revoked share takes its policies");
+        // Granted again and loaded, then the node goes away: they stay.
+        let invitation = org::Invitation {
+            id: "i2".to_owned(),
+            token_sha256: org::token_hash("tok2"),
+            organization: "acme".to_owned(),
+            projects: vec!["billing".to_owned()],
+            shares: Vec::new(),
+            expires: None,
+            uses: 1,
+            grant_expires: None,
+        };
+        org::invite(&org::state_dir(&org_registry), invitation).expect("invite");
+        let join = r#"{"node":"laptop","person":"Doni","project":"billing","invitation":"tok2"}"#;
+        assert_eq!(
+            request(&laptop, &hq, "POST", "/peer/v1/join", Some(join))
+                .expect("join")
+                .0,
+            200
+        );
+        shares();
+        shutdown.notify_one();
+        handle.join().expect("join");
+        let away = shares();
+        assert!(
+            away.note
+                .as_deref()
+                .is_some_and(|note| !note.contains("policies could not be loaded")),
+            "{away:?}"
+        );
+        assert_eq!(
+            kept().expect("kept").1.len(),
+            1,
+            "kept while the node is away"
+        );
+        // With nothing kept and no node, the package says so.
+        let file = registry
+            .parent()
+            .expect("dir")
+            .join("cache/organizations/acme/billing.policies.json");
+        fs::remove_file(&file).expect("kept file");
+        let lost = shares();
+        assert!(
+            lost.note
+                .as_deref()
+                .is_some_and(|note| note.contains("acme's policies could not be loaded")),
+            "{lost:?}"
+        );
+        assert!(kept().is_none());
     }
 
     #[test]

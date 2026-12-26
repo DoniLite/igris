@@ -16,8 +16,9 @@ mod workspace;
 
 pub use identity::{Identity, fingerprint, verification_code};
 pub use org::{
-    KitOffers, ModelOffers, ServerOffers, SharedSkills, kit_offers, model_offers,
-    organization_shares, server_offers, shared_kit_files, shared_models, shared_skills,
+    KeptPolicy, KitOffers, ModelOffers, ServerOffers, SharedSkills, kept_policies, kit_offers,
+    model_offers, organization_shares, server_offers, shared_kit_files, shared_models,
+    shared_policies, shared_skills,
 };
 pub use tls::{request, request_as, request_within, server_config};
 
