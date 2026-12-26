@@ -15,6 +15,8 @@ use std::time::Duration;
 #[serde(deny_unknown_fields)]
 pub struct Request {
     pub harness: String,
+    /// Empty for a context task.
+    #[serde(default)]
     pub project: String,
     pub title: String,
     pub instruction: String,
@@ -41,6 +43,39 @@ pub struct Request {
     /// refuses a project id that is another repository there (spec 0022).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub remote: Option<String>,
+    /// A context of this node's workspace to work for, with no project
+    /// (spec 0027 C3); exclusive with `project`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context: Option<String>,
+}
+
+/// The project MCP files a context task's folder gets from its context's
+/// folder of the workspace, as `igris setup` wrote them there.
+const PLACE_FILES: &[&str] = &[
+    ".mcp.json",
+    ".codex/config.toml",
+    "opencode.json",
+    ".agents/mcp_config.json",
+];
+
+/// Copies the context's project files from `folder` into `workdir`; never
+/// through a link.
+fn copy_place_files(folder: &Path, workdir: &Path) -> Result<(), String> {
+    fs::create_dir_all(workdir)
+        .map_err(|error| format!("cannot create {}: {error}", workdir.display()))?;
+    for name in PLACE_FILES {
+        let from = folder.join(name);
+        if !fs::symlink_metadata(&from).is_ok_and(|metadata| metadata.is_file()) {
+            continue;
+        }
+        let to = workdir.join(name);
+        if let Some(parent) = to.parent() {
+            fs::create_dir_all(parent)
+                .map_err(|error| format!("cannot create {}: {error}", parent.display()))?;
+        }
+        fs::copy(&from, &to).map_err(|error| format!("cannot copy {}: {error}", from.display()))?;
+    }
+    Ok(())
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -82,11 +117,19 @@ pub fn give_secrets(
     let Some(root) = registry.space_root() else {
         return;
     };
-    let Some(project) = registry
-        .projects
-        .iter()
-        .find(|project| project.id == launch.task.project)
-    else {
+    let place = (launch.task.project == igris::domain::context::CONTEXT_PLACE)
+        .then(|| {
+            igris::application::context::context_place_named(root, &launch.task.organization)
+                .ok()
+                .flatten()
+        })
+        .flatten();
+    let Some(project) = place.as_ref().or_else(|| {
+        registry
+            .projects
+            .iter()
+            .find(|project| project.id == launch.task.project)
+    }) else {
         return;
     };
     match igris::application::secrets::for_project(root, state_dir, keystore, project) {
@@ -112,6 +155,10 @@ fn task_policies(
         igris::application::policy::load_rules(policies_dir, &project.organization)?
             .into_iter()
             .collect();
+    // A context place has no project policies.
+    if igris::application::context::is_context_place(project) {
+        return Ok((rules, Vec::new()));
+    }
     let own = igris::application::project_files::policy_rules(Path::new(&project.path), workdir);
     rules.extend(own.rules);
     Ok((rules, own.skipped))
@@ -134,20 +181,41 @@ pub fn prepare(
             "group `{group}` is not a plain name of at most 64 letters, digits, `-`, `_`, or `.`"
         )));
     }
-    let project = registry
-        .projects
-        .iter()
-        .find(|project| project.id == request.project)
-        .ok_or_else(|| Refusal::NotFound(format!("no project `{}`", request.project)))?;
+    let place = match &request.context {
+        Some(_) if !request.project.is_empty() => {
+            return Err(Refusal::Invalid(
+                "name a project or a context, not both".to_owned(),
+            ));
+        }
+        Some(id) => Some(
+            registry
+                .space_root()
+                .map(|space| igris::application::context::context_place_named(space, id))
+                .transpose()
+                .map_err(Refusal::Failed)?
+                .flatten()
+                .ok_or_else(|| Refusal::NotFound(format!("no context `{id}`")))?,
+        ),
+        None => None,
+    };
+    let project = match &place {
+        Some(place) => place,
+        None => registry
+            .projects
+            .iter()
+            .find(|project| project.id == request.project)
+            .ok_or_else(|| Refusal::NotFound(format!("no project `{}`", request.project)))?,
+    };
+    let named = request.context.as_deref().map_or_else(
+        || format!("no project `{}`", request.project),
+        |id| format!("no context `{id}`"),
+    );
     if let Some(scope) = &request.organization
         && scope != &project.organization
     {
         // Answer as if it did not exist: a scoped requester does not learn
-        // about other organizations' projects.
-        return Err(Refusal::NotFound(format!(
-            "no project `{}`",
-            request.project
-        )));
+        // about other organizations' projects or contexts.
+        return Err(Refusal::NotFound(named));
     }
     // An alias names the built-in harness it stands for.
     let mut request = request;
@@ -251,7 +319,7 @@ pub fn prepare(
     let dir = tasks_dir.join(&id);
     fs::create_dir_all(&dir)
         .map_err(|error| Refusal::Failed(format!("cannot create {}: {error}", dir.display())))?;
-    let workdir = dir.join("worktree");
+    let workdir = dir.join(if place.is_some() { "place" } else { "worktree" });
     let mut extra = Vec::new();
     let mut policy_gaps = Vec::new();
     // A task runs outside the project's folder, where the harness's hooks
@@ -283,10 +351,15 @@ pub fn prepare(
             .unwrap_or_default(),
     );
     extra.extend(model_args);
-    if let Err(message) = worktree::add(Path::new(&project.path), &workdir, &branch, base) {
+    let made = match &place {
+        Some(place) => copy_place_files(Path::new(&place.path), &workdir),
+        None => worktree::add(Path::new(&project.path), &workdir, &branch, base),
+    };
+    if let Err(message) = made {
         let _ = fs::remove_dir_all(&dir);
         return Err(Refusal::Failed(message));
     }
+    let branch = place.is_none().then_some(branch);
     Ok(Launch {
         task: Task {
             id,
@@ -299,7 +372,7 @@ pub fn prepare(
             created_by: request.created_by.unwrap_or_else(|| "cli".to_owned()),
             parent: None,
             worktree: Some(workdir.display().to_string()),
-            branch: Some(branch),
+            branch,
             status: TaskStatus::Queued,
             created: now,
             started: None,
@@ -829,6 +902,101 @@ mod tests {
             ),
             Err(Refusal::Failed(_))
         ));
+    }
+
+    #[test]
+    fn a_context_task_runs_in_a_fresh_folder_with_the_context_s_files() {
+        let base = std::env::temp_dir().join(format!("igris-tasks-place-{}", std::process::id()));
+        let space = base.join("space");
+        let (scratch, registry) = scratch(
+            "place",
+            &format!("[workspace]\npath = '{}'\n", space.display()),
+        );
+        igris::application::space::init(
+            &space,
+            igris::domain::space::WorkspaceKind::Personal,
+            "Doni",
+        )
+        .expect("space");
+        let folder = space.join("contexts/acme");
+        fs::create_dir_all(folder.join(".codex")).expect("folder");
+        fs::write(
+            folder.join("context.toml"),
+            "type = \"context\"\nschema = 1\nid = \"acme\"\nkind = \"client\"\n",
+        )
+        .expect("context");
+        fs::write(folder.join(".mcp.json"), "{\"mcpServers\":{}}").expect("mcp");
+        fs::write(folder.join(".codex/config.toml"), "[mcp_servers]\n").expect("codex");
+        fs::write(folder.join("notes.md"), "not copied").expect("notes");
+        igris::application::space::check(&space).expect("check");
+        igris::application::space_sync::init_repo(&space).expect("repo");
+        let keystore = crate::api::fixture::Memory::default();
+        let state = scratch.dir.join("state");
+        for (id, scope, env) in [
+            ("acme.key", "context:acme", "ACME_KEY"),
+            ("personal.key", "context:personal", "PERSONAL_KEY"),
+        ] {
+            let wanted = igris::application::secrets::Description {
+                id: id.to_owned(),
+                scope: Some(scope.to_owned()),
+                env: Some(env.to_owned()),
+                description: None,
+            };
+            igris::application::secrets::set(
+                &space,
+                &state,
+                &keystore,
+                &wanted,
+                "v4lue-xyz-123",
+                "m",
+            )
+            .expect("secret");
+        }
+        let executors = [fake(&scratch.dir, "echo", "echo", Output::Text)];
+        let tasks = scratch.dir.join("tasks");
+        let policies = scratch.dir.join("policies");
+        let for_context = |context: &str, project: &str, organization: Option<&str>, suffix| {
+            let mut asked = request(organization);
+            asked.project = project.to_owned();
+            asked.context = Some(context.to_owned());
+            prepare(&registry, &tasks, &policies, &executors, asked, suffix)
+        };
+        let mut launch = for_context("acme", "", None, 21).expect("prepare");
+        give_secrets(&mut launch, &registry, &state, &keystore);
+        let given: Vec<&str> = launch
+            .secrets
+            .iter()
+            .map(|secret| secret.id.as_str())
+            .collect();
+        assert_eq!(given, ["acme.key"], "only the context's own");
+        assert_eq!(launch.task.project, igris::domain::context::CONTEXT_PLACE);
+        assert_eq!(launch.task.organization, "acme");
+        assert_eq!(launch.task.branch, None, "no worktree, no branch");
+        assert!(
+            launch.workdir.ends_with("place"),
+            "{}",
+            launch.workdir.display()
+        );
+        assert!(launch.workdir.join(".mcp.json").is_file());
+        assert!(launch.workdir.join(".codex/config.toml").is_file());
+        assert!(
+            !launch.workdir.join("notes.md").exists(),
+            "only the project files"
+        );
+        assert!(!launch.workdir.join("context.toml").exists());
+        assert!(matches!(
+            for_context("nobody", "", None, 22),
+            Err(Refusal::NotFound(_))
+        ));
+        assert!(matches!(
+            for_context("acme", "app", None, 23),
+            Err(Refusal::Invalid(_))
+        ));
+        assert!(matches!(
+            for_context("acme", "", Some("other"), 24),
+            Err(Refusal::NotFound(_))
+        ));
+        let _ = fs::remove_dir_all(&base);
     }
 
     #[test]
