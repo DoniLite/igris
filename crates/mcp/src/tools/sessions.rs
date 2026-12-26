@@ -99,7 +99,25 @@ impl Server {
         }
         let (shared, silent) = self.peer_sessions(&project.project.id);
         package.add_peers(&shared, &silent);
+        // A harness without a session-start hook (Hermes) learns the
+        // notices here; one already shown by the hook is not due again
+        // (spec 0025 R4). A task's session gets none.
+        if self.task.is_none() {
+            package.add_notices(&self.due_notices(&project.registry_path));
+        }
         Ok(package.render())
+    }
+
+    fn due_notices(&self, registry_path: &std::path::Path) -> Vec<String> {
+        use igris::application::{notices, problems};
+        let state = problems::beside(registry_path);
+        let registry = igris::application::registry::load_if_exists(registry_path)
+            .ok()
+            .flatten();
+        let found = notices::gather(&state, registry.as_ref(), None);
+        let due =
+            notices::due(&state, &found, igris::adapters::clock::unix_now()).unwrap_or_default();
+        notices::for_package(&state, &due)
     }
 
     /// What peers share of `project`, through the daemon; nothing when the
@@ -311,6 +329,39 @@ mod tests {
             text.contains("handed over work") && !text.contains("my own work"),
             "{text}"
         );
+    }
+
+    #[test]
+    fn the_context_carries_the_notices_due_except_in_a_task() {
+        let dir = TempDir::new("notices");
+        fs::create_dir_all(dir.0.join("checkout")).expect("checkout");
+        igris::application::problems::replace(
+            &igris::application::problems::beside(&dir.0.join("registry.toml")),
+            "workspace:",
+            vec![igris::application::problems::Problem::new(
+                "workspace:round",
+                "a sync conflict",
+                "run `igris space sync`",
+            )],
+            "t",
+        )
+        .expect("problems");
+        let daemon: crate::Daemon = Box::new(|_, _, _| Err("no daemon".to_owned()));
+        let mut task = Server::new(Some(context(&dir.0, "app")), None)
+            .with_daemon(daemon, Some("t1".to_owned()));
+        initialize(&mut task, "hermes");
+        let (_, text) = call(&mut task, "igris_context", json!({}));
+        assert!(!text.contains("## Notices"), "a task gets none: {text}");
+        let mut server = Server::new(Some(context(&dir.0, "app")), None);
+        initialize(&mut server, "hermes");
+        let (_, text) = call(&mut server, "igris_context", json!({}));
+        assert!(text.contains("## Notices"), "{text}");
+        assert!(
+            text.contains("- no Igris workspace on this machine yet"),
+            "{text}"
+        );
+        let (_, again) = call(&mut server, "igris_context", json!({}));
+        assert!(!again.contains("## Notices"), "shown once a day: {again}");
     }
 
     #[test]

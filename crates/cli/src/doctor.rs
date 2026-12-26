@@ -30,6 +30,8 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
                 println!("install");
             } else if finding.project == HARNESSES {
                 println!("harnesses");
+            } else if finding.project == SECRETS {
+                println!("secrets");
             } else if finding.project == BACKGROUND {
                 println!("found in the background");
             } else if finding.project == super::skill_install::DOCTOR_GROUP {
@@ -98,6 +100,13 @@ fn findings(args: &[String]) -> Result<(PathBuf, Vec<doctor::Finding>), String> 
     )));
     findings.extend(super::skill_install::findings(args)?);
     findings.push(install_finding());
+    findings.extend(update_finding(&state_dir, env!("CARGO_PKG_VERSION")));
+    if let Some(root) = registry.space_root() {
+        let os = igris::adapters::keystore::Os::for_registry(&registry_path);
+        findings.extend(secret_findings(
+            &igris::application::secrets::list(root, &state_dir, &os).unwrap_or_default(),
+        ));
+    }
     Ok((registry_path, findings))
 }
 
@@ -138,6 +147,38 @@ fn background_findings(found: &[igris::application::problems::Problem]) -> Vec<d
             project: BACKGROUND.to_owned(),
             harness: None,
             message: problem.line(),
+        })
+        .collect()
+}
+
+/// A newer release the daemon's daily check found (spec 0025 R4): the
+/// doctor only reads what the check kept, it never asks the network.
+fn update_finding(state_dir: &Path, current: &str) -> Option<doctor::Finding> {
+    let latest = super::update::checked_latest(state_dir)?;
+    ::update::is_newer(&latest, current).then(|| doctor::Finding {
+        severity: Severity::Notice,
+        project: INSTALL.to_owned(),
+        harness: None,
+        message: format!("igris {latest} is available (installed: {current}): `igris update`"),
+    })
+}
+
+/// The doctor group of secrets described in the workspace.
+const SECRETS: &str = "secrets";
+
+/// Secrets the workspace describes whose value this machine lacks.
+fn secret_findings(listed: &[igris::application::secrets::Listed]) -> Vec<doctor::Finding> {
+    listed
+        .iter()
+        .filter(|secret| secret.state == igris::application::secrets::State::Missing)
+        .map(|secret| doctor::Finding {
+            severity: Severity::Notice,
+            project: SECRETS.to_owned(),
+            harness: None,
+            message: format!(
+                "secret {} (scope {}) has no value on this machine: `igris secret set {}`",
+                secret.id, secret.scope, secret.id
+            ),
         })
         .collect()
 }
@@ -534,6 +575,45 @@ mod tests {
         assert!(
             problem.contains("ModuleNotFoundError: No module named 'yaml'"),
             "the line that names the error, not the traceback header: {problem}"
+        );
+    }
+
+    #[test]
+    fn a_newer_release_kept_by_the_daily_check_is_a_notice() {
+        let state =
+            std::env::temp_dir().join(format!("igris-doctor-update-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&state);
+        assert!(update_finding(&state, "0.2.0").is_none(), "never checked");
+        super::super::update::keep_checked(&state, "0.3.0", 1).expect("keep");
+        let finding = update_finding(&state, "0.2.0").expect("newer");
+        assert_eq!(finding.severity, Severity::Notice);
+        assert_eq!(
+            finding.message,
+            "igris 0.3.0 is available (installed: 0.2.0): `igris update`"
+        );
+        assert!(update_finding(&state, "0.3.0").is_none(), "up to date");
+        let _ = std::fs::remove_dir_all(&state);
+    }
+
+    #[test]
+    fn a_described_secret_without_a_value_here_is_a_notice() {
+        use igris::application::secrets::{Listed, State};
+        let secret = |id: &str, state| Listed {
+            id: id.to_owned(),
+            scope: "project:app".to_owned(),
+            env: None,
+            description: None,
+            path: format!("secrets/{id}.toml"),
+            state,
+        };
+        let findings = secret_findings(&[
+            secret("token", State::Missing),
+            secret("key", State::Present),
+        ]);
+        assert_eq!(findings.len(), 1);
+        assert_eq!(
+            findings[0].message,
+            "secret token (scope project:app) has no value on this machine: `igris secret set token`"
         );
     }
 

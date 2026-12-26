@@ -165,7 +165,7 @@ pub(super) fn session_start(args: &[String]) -> Result<(), String> {
     let super::Locations {
         registry: registry_path,
         policies: policies_dir,
-        ..
+        state: state_dir,
     } = super::locations(args)?;
     let mut messages = String::new();
     let mut focused = None;
@@ -194,6 +194,15 @@ pub(super) fn session_start(args: &[String]) -> Result<(), String> {
         Some(found) => Some(found),
         None => super::context::locate(&registry_path, &cwd)?,
     };
+    // A session started by an Igris task gets no notice (spec 0025 R4):
+    // its harness, and so this hook, carries the task's id.
+    let in_task = std::env::var("IGRIS_TASK_ID").is_ok_and(|id| !id.is_empty());
+    let due = if in_task {
+        Vec::new()
+    } else {
+        session_notices(&registry_path, &state_dir, &cwd, located.is_none())
+    };
+    let notice_lines = igris::application::notices::for_package(&state_dir, &due);
     let package = match located {
         Some((registry, project, cwd)) => {
             let mut package =
@@ -223,6 +232,7 @@ pub(super) fn session_start(args: &[String]) -> Result<(), String> {
             ) {
                 package.add_organization(&shares);
             }
+            package.add_notices(&notice_lines);
             package.render()
         }
         None => String::new(),
@@ -232,8 +242,64 @@ pub(super) fn session_start(args: &[String]) -> Result<(), String> {
         .filter(|part| !part.is_empty())
         .collect::<Vec<_>>()
         .join("\n\n");
-    if !text.is_empty() {
-        print!("{}", hooks::render_session_start(harness, &text));
+    let message = (!due.is_empty()).then(|| igris::application::notices::message(&due));
+    let output = hooks::render_session_start_with(harness, &text, message.as_deref());
+    if !output.is_empty() {
+        print!("{output}");
     }
     Ok(())
+}
+
+/// The notices due for a session in `cwd`: each is shown again only once
+/// it changed or a day passed.
+fn session_notices(
+    registry_path: &std::path::Path,
+    state_dir: &std::path::Path,
+    cwd: &std::path::Path,
+    outside_projects: bool,
+) -> Vec<igris::application::notices::Notice> {
+    let found = current_notices(registry_path, state_dir, cwd, outside_projects);
+    igris::application::notices::due(state_dir, &found, igris::adapters::clock::unix_now())
+        .unwrap_or_default()
+}
+
+/// Every notice for a session in `cwd`: what the daemon found in the
+/// background, a stopped daemon, unfinished setup.
+pub(super) fn current_notices(
+    registry_path: &std::path::Path,
+    state_dir: &std::path::Path,
+    cwd: &std::path::Path,
+    outside_projects: bool,
+) -> Vec<igris::application::notices::Notice> {
+    use igris::application::notices::{self, Notice};
+    let registry = registry::load_if_exists(registry_path).ok().flatten();
+    let space = registry.as_ref().and_then(|registry| registry.space_root());
+    let unregistered = if outside_projects {
+        cwd.ancestors()
+            .find(|dir| dir.join(".git").exists())
+            .filter(|root| space.is_none_or(|space| !same_dir(space, root)))
+    } else {
+        None
+    };
+    let mut found = notices::gather(state_dir, registry.as_ref(), unregistered);
+    let running = ::daemon::runtime::Paths::for_registry(registry_path)
+        .and_then(|paths| ::daemon::lifecycle::status(&paths))
+        .is_ok_and(|status| matches!(status, ::daemon::lifecycle::Status::Running(_)));
+    if !running {
+        found.insert(
+            0,
+            Notice::new(
+                "daemon:stopped",
+                "the Igris daemon is not running, so nothing is synced or checked in the background: `igris daemon start`",
+            ),
+        );
+    }
+    found
+}
+
+fn same_dir(a: &std::path::Path, b: &std::path::Path) -> bool {
+    match (a.canonicalize(), b.canonicalize()) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => a == b,
+    }
 }

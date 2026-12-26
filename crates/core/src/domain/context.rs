@@ -75,6 +75,19 @@ impl ContextPackage {
 impl ContextPackage {
     /// Adds the sessions peers shared and the peers that did not answer in
     /// time; nothing when there are neither.
+    /// The notices the person was just shown (spec 0025 R4), for the
+    /// agent to mention once and never act on alone.
+    pub fn add_notices(&mut self, notices: &[String]) {
+        if notices.is_empty() {
+            return;
+        }
+        let mut lines = vec![
+            "Igris showed the person these notices as the session started: mention them once, briefly, at the start; never act on them without the person.".to_owned(),
+        ];
+        lines.extend(notices.iter().map(|notice| format!("- {notice}")));
+        self.sections.push(section("Notices", lines, 7, 1200));
+    }
+
     pub fn add_organization(&mut self, shares: &OrganizationShares) {
         let title = format!(
             "Organization `{}` (served by its node: data labeled with its source)",
@@ -809,6 +822,40 @@ mod tests {
             section.lines.last().expect("total").contains("8 in all"),
             "{:?}",
             section.lines
+        );
+    }
+
+    #[test]
+    fn notices_shown_to_the_person_are_told_to_the_agent() {
+        let mut package = package(&Sources {
+            project: &project(),
+            checkout: &Checkout::default(),
+            policy: None,
+            instructions: &[],
+            workspace_rules: &[],
+            documents: &[],
+            project_files: &[],
+            workspace: None,
+            ideas_waiting: 0,
+            kits: 0,
+            evolution: None,
+            skills: None,
+            problems: &[],
+            records: &[],
+            limit: PACKAGE_LIMIT,
+        });
+        package.add_notices(&[]);
+        assert!(!titles(&package).contains(&"Notices"));
+        package.add_notices(&["start the daemon: `igris daemon start`".to_owned()]);
+        let text = package.render();
+        assert!(text.contains("## Notices"), "{text}");
+        assert!(
+            text.contains("never act on them without the person"),
+            "{text}"
+        );
+        assert!(
+            text.contains("- start the daemon: `igris daemon start`"),
+            "{text}"
         );
     }
 

@@ -287,6 +287,10 @@ igris memory reindex
 igris memory search "loopback token" --organization Gurren
 ```
 
+## Notices at session start
+
+When a session starts, Igris also tells you what is worth doing, each with the command that settles it: problems the daemon found in the background, a stopped daemon, no workspace yet, a checkout that is not an Igris project, a harness installed but not connected, a secret described but not set on this machine, a newer release, ideas waiting for review, a harness whose last run failed. The daemon runs its doctor in the background at start and after each change to the workspace (and checks for a newer release once a day), so the hook only reads the result and adds no delay. Claude Code and Codex show the notices to you as the hook's message; the agent gets them in a "Notices" section of the package, to mention once and never act on alone. Hermes gets the section through `igris_context`. A notice comes back only once it changed or a day passed, a session started by an Igris task gets none, and `igris notices mute ID` hides one until it changes.
+
 ## Context package size
 
 The package is 16 KB at most by default, about 4,000 tokens. For a model with a small context window, ask for less; for a large one, more (4 to 64):
@@ -1322,6 +1326,16 @@ igris doctor [--path PATH] [--policies DIR] [--state DIR]
 ```
 
 Under `harnesses`, it starts each harness command found on PATH with `--version` (10 seconds at most, all at once) and reports one that fails with the line that names the error. It reads no login: a harness that starts can still be signed out. It also lists the failures this machine recorded from its last task runs (see [igris fleet](#igris-fleet)).
+
+### igris notices
+
+Lists the notices harnesses show you when a session starts, each with the command that settles it: what the daemon found in the background (workspace problems, a harness to connect, its doctor's problems), a stopped daemon, no workspace yet, a checkout that is not an Igris project, ideas waiting for review. A session shows a notice again only once it changed or a day passed; a session started by an Igris task shows none. Claude Code and Codex show them to you as the hook's message, and the agent gets them in the context package to mention once.
+
+```sh
+igris notices [mute ID] [--path PATH] [--state DIR]
+```
+
+- `mute ID` hides a notice until its text changes.
 
 ### igris update
 

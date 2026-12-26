@@ -124,6 +124,12 @@ pub(crate) const COMMANDS: &[Command] = &[
         summary: "Run, start, stop, or check the background daemon.",
     },
     Command {
+        form: "notices [mute ID] [--path PATH] [--state DIR]",
+        topic: Topic::Start,
+        common: false,
+        summary: "List what harnesses tell you at session start, or hide one.",
+    },
+    Command {
         form: "daemon log [--lines N] [--path PATH] [--state DIR]",
         topic: Topic::Advanced,
         common: false,

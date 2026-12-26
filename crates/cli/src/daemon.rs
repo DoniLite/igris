@@ -22,8 +22,11 @@ pub(super) fn run(command: &str, args: &[String]) -> Result<(), String> {
                     .unwrap_or(0),
             };
             let doctor_args = args.to_vec();
-            let doctor: ::daemon::server::Doctor =
-                std::sync::Arc::new(move || super::doctor::report(&doctor_args));
+            let doctor_state = places.state.clone();
+            let doctor: ::daemon::server::Doctor = std::sync::Arc::new(move || {
+                super::update::check_daily(&doctor_state);
+                super::doctor::report(&doctor_args)
+            });
             let executors = super::harnesses::ALL
                 .iter()
                 .filter_map(|harness| harness.executor.map(|executor| executor()))

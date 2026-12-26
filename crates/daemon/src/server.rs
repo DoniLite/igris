@@ -139,6 +139,7 @@ pub fn serve(listener: TcpListener, config: Config) -> Result<(), String> {
         tokio::spawn(follow_workspace(
             state.config.registry_path.clone(),
             state.config.state_dir.clone(),
+            state.config.doctor.clone(),
         ));
         tokio::spawn(keep_boards(state.clone()));
         axum::serve(listener, router(state))
@@ -163,22 +164,37 @@ pub fn serve(listener: TcpListener, config: Config) -> Result<(), String> {
 /// are written to the activity log. Whenever the workspace's commit
 /// changes, and once at start, it has the CLI install the workspace's
 /// skills again (spec 0018 S2); the installing itself is the CLI's.
-async fn follow_workspace(registry_path: std::path::PathBuf, state_dir: std::path::PathBuf) {
+async fn follow_workspace(
+    registry_path: std::path::PathBuf,
+    state_dir: std::path::PathBuf,
+    doctor: Option<Doctor>,
+) {
     use crate::workspace::{WATCH_EVERY, Watch};
     let mut watch = Watch::new(std::time::Instant::now());
     let mut installed_for: Option<String> = None;
+    let mut checked = false;
     loop {
         tokio::time::sleep(WATCH_EVERY).await;
-        let (path, state) = (registry_path.clone(), state_dir.clone());
+        let (path, state, doctor) = (registry_path.clone(), state_dir.clone(), doctor.clone());
         let done = tokio::task::spawn_blocking(move || {
+            let before = installed_for.clone();
             let installed = follow_step(&mut watch, &path, &state, installed_for);
-            (watch, installed)
+            // The doctor runs in the background at start and after each
+            // reconcile; hooks only read its result (spec 0025 R4).
+            if needs_doctor(checked, before.as_deref(), installed.as_deref()) {
+                if let Some(doctor) = &doctor {
+                    background_doctor(doctor, &state);
+                }
+                checked = true;
+            }
+            (watch, installed, checked)
         })
         .await;
         match done {
-            Ok((kept, installed)) => {
+            Ok((kept, installed, done)) => {
                 watch = kept;
                 installed_for = installed;
+                checked = done;
             }
             // A panicking step loses its memory; the next one starts over.
             Err(_) => {
@@ -281,6 +297,24 @@ fn follow_step(
 /// not installed for.
 fn needs_skill_sync(installed_for: Option<&str>, head: Option<&str>) -> bool {
     head.is_some() && head != installed_for
+}
+
+/// The background doctor runs at the first step and after each reconcile
+/// (the reconciled head changed).
+fn needs_doctor(checked: bool, before: Option<&str>, after: Option<&str>) -> bool {
+    !checked || before != after
+}
+
+/// Runs the doctor and keeps its report for the session-start hooks.
+fn background_doctor(doctor: &Doctor, state_dir: &std::path::Path) {
+    let kept =
+        doctor().and_then(|report| igris::application::notices::save_doctor(state_dir, &report));
+    if let Err(error) = kept {
+        crate::workspace::note(
+            state_dir,
+            &format!("doctor: the background run failed: {error}"),
+        );
+    }
 }
 
 fn reconcile_command(
@@ -433,6 +467,40 @@ mod tests {
                 "skill", "sync", "--apply", "--path", "r.toml", "--state", "st"
             ]
         );
+    }
+
+    #[test]
+    fn the_doctor_runs_at_start_and_after_each_reconcile() {
+        assert!(needs_doctor(false, None, None), "first step");
+        assert!(
+            !needs_doctor(true, Some("a"), Some("a")),
+            "nothing reconciled"
+        );
+        assert!(needs_doctor(true, Some("a"), Some("b")), "reconciled");
+    }
+
+    #[test]
+    fn the_background_doctor_keeps_its_report_or_logs_why_not() {
+        let state = std::env::temp_dir().join(format!("igris-bg-doctor-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&state);
+        let report = serde_json::json!({"findings": [{"severity": "notice", "scope": "daemon", "message": "m"}]});
+        let given = report.clone();
+        let doctor: Doctor = Arc::new(move || Ok(given.clone()));
+        background_doctor(&doctor, &state);
+        let kept: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(igris::application::notices::doctor_path(&state))
+                .expect("kept"),
+        )
+        .expect("json");
+        assert_eq!(kept, report);
+        let failing: Doctor = Arc::new(|| Err("no registry".to_owned()));
+        background_doctor(&failing, &state);
+        let log = std::fs::read_to_string(crate::workspace::activity_log(&state)).expect("log");
+        assert!(
+            log.contains("doctor: the background run failed: no registry"),
+            "{log}"
+        );
+        let _ = std::fs::remove_dir_all(&state);
     }
 
     #[test]

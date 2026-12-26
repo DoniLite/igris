@@ -379,6 +379,23 @@ pub fn session_start_cwd(harness: Harness, input: &str) -> Result<String, String
         .ok_or_else(|| "hook payload has no `cwd`".to_owned())
 }
 
+/// The session-start hook response that adds `context` for the model and
+/// shows `message` to the person where the harness documents a field for
+/// it (`systemMessage` in Claude Code and Codex; spec 0025 R4).
+pub fn render_session_start_with(harness: Harness, context: &str, message: Option<&str>) -> String {
+    let message = message.filter(|text| !text.is_empty());
+    let shows_message = matches!(harness, Harness::ClaudeCode | Harness::Codex);
+    let Some(message) = message.filter(|_| shows_message) else {
+        return render_session_start(harness, context);
+    };
+    let mut output = serde_json::json!({"systemMessage": message});
+    if !context.is_empty() {
+        output["hookSpecificOutput"] =
+            serde_json::json!({"hookEventName": "SessionStart", "additionalContext": context});
+    }
+    output.to_string()
+}
+
 /// The session-start hook response that adds `context` for the model.
 /// Empty context produces no output.
 pub fn render_session_start(harness: Harness, context: &str) -> String {
@@ -401,6 +418,27 @@ pub fn render_session_start(harness: Harness, context: &str) -> String {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_message_for_the_person_rides_along_where_the_harness_shows_it() {
+        for harness in [Harness::ClaudeCode, Harness::Codex] {
+            let output: Value =
+                serde_json::from_str(&render_session_start_with(harness, "ctx", Some("Igris: x")))
+                    .expect("json");
+            assert_eq!(output["systemMessage"], "Igris: x");
+            assert_eq!(output["hookSpecificOutput"]["additionalContext"], "ctx");
+            let alone: Value =
+                serde_json::from_str(&render_session_start_with(harness, "", Some("Igris: x")))
+                    .expect("json");
+            assert_eq!(alone, json!({"systemMessage": "Igris: x"}));
+        }
+        assert_eq!(
+            render_session_start_with(Harness::Antigravity, "ctx", Some("Igris: x")),
+            render_session_start(Harness::Antigravity, "ctx"),
+            "no documented field: the package carries the notices"
+        );
+        assert_eq!(render_session_start_with(Harness::ClaudeCode, "", None), "");
+    }
 
     #[test]
     fn session_context_stays_under_each_harness_cap() {
