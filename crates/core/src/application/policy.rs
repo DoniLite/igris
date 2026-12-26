@@ -65,6 +65,30 @@ pub fn decide_focused(
     focus: Option<&str>,
     action: Action<'_>,
 ) -> Result<Decision, String> {
+    decide_shared(registry, dir, cwd, focus, action, &|_| Vec::new())
+}
+
+/// A policy an organization shares with a project (spec 0029 O3), and
+/// what names it in a decision: `<organization> / <share> share`.
+pub struct SharedPolicy {
+    pub label: String,
+    pub policy: Policy,
+}
+
+/// The policies the projects' organizations share, by project.
+pub type Shared<'a> = dyn Fn(&crate::domain::registry::Project) -> Vec<SharedPolicy> + 'a;
+
+/// As [`decide_focused`], with the policies `shared` gives each project
+/// involved, applied like its own: the strictest decision wins, and one a
+/// shared policy makes names its share.
+fn decide_shared(
+    registry: &Registry,
+    dir: &Path,
+    cwd: &str,
+    focus: Option<&str>,
+    action: Action<'_>,
+    shared: &Shared<'_>,
+) -> Result<Decision, String> {
     let working = registry.project_containing(cwd);
     let focused = focus.and_then(|id| registry.projects.iter().find(|project| project.id == id));
     let (path, target) = match action {
@@ -95,12 +119,14 @@ pub fn decide_focused(
         .collect();
     organizations.dedup();
     let mut checkouts: Vec<&str> = Vec::new();
+    let mut labeled: Vec<SharedPolicy> = Vec::new();
     for project in [working, focused, target].into_iter().flatten() {
         if !organizations.contains(&project.organization.as_str()) {
             organizations.push(&project.organization);
         }
         if !checkouts.contains(&project.path.as_str()) {
             checkouts.push(&project.path);
+            labeled.extend(shared(project));
         }
     }
     let mut policies = Vec::new();
@@ -111,13 +137,19 @@ pub fn decide_focused(
     for checkout in checkouts {
         policies.extend(project_files::policies(Path::new(checkout))?);
     }
+    let judge = |policy: &Policy| match (action, path.as_deref()) {
+        (Action::Read(_), Some(path)) => policy.evaluate(Action::Read(path)),
+        (Action::Write(_), Some(path)) => policy.evaluate(Action::Write(path)),
+        _ => policy.evaluate(action),
+    };
     let decisions = policies
         .iter()
-        .map(|policy| match (action, path.as_deref()) {
-            (Action::Read(_), Some(path)) => policy.evaluate(Action::Read(path)),
-            (Action::Write(_), Some(path)) => policy.evaluate(Action::Write(path)),
-            _ => policy.evaluate(action),
-        });
+        .map(judge)
+        .chain(labeled.iter().map(|shared| match judge(&shared.policy) {
+            Decision::Deny(why) => Decision::Deny(format!("denied by {}: {why}", shared.label)),
+            Decision::Ask(why) => Decision::Ask(format!("asked by {}: {why}", shared.label)),
+            Decision::NoObjection => Decision::NoObjection,
+        }));
     Ok(Decision::strictest(decisions))
 }
 
@@ -129,9 +161,21 @@ pub fn decide_all(
     focus: Option<&str>,
     actions: &[Action<'_>],
 ) -> Result<Decision, String> {
+    decide_all_shared(registry, dir, cwd, focus, actions, &|_| Vec::new())
+}
+
+/// As [`decide_all`], with the policies `shared` gives each project.
+pub fn decide_all_shared(
+    registry: &Registry,
+    dir: &Path,
+    cwd: &str,
+    focus: Option<&str>,
+    actions: &[Action<'_>],
+    shared: &Shared<'_>,
+) -> Result<Decision, String> {
     let decisions = actions
         .iter()
-        .map(|action| decide_focused(registry, dir, cwd, focus, *action))
+        .map(|action| decide_shared(registry, dir, cwd, focus, *action, shared))
         .collect::<Result<Vec<_>, _>>()?;
     Ok(Decision::strictest(decisions))
 }
@@ -244,6 +288,89 @@ ask = ["git push*"]
         )
         .expect("decision");
         assert!(matches!(command, Decision::Ask(_)), "{command:?}");
+    }
+
+    #[test]
+    fn a_shared_policy_decides_in_its_project_only_and_names_its_share() {
+        let dir = TempDir::new("shared");
+        let registry = registry();
+        let text = "type = \"policy\"\nschema = 1\nscope = \"organization:gurren\"\n[paths]\ndeny = [\"secrets/**\"]\n[commands]\nask = [\"kubectl *\"]\n";
+        let shared = |project: &crate::domain::registry::Project| {
+            if project.id != "app" {
+                return Vec::new();
+            }
+            vec![SharedPolicy {
+                label: "gurren / engineering share".to_owned(),
+                policy: project_files::shared_policy(Path::new(&project.path), text)
+                    .expect("policy"),
+            }]
+        };
+        let decide = |cwd: &str, action: Action<'_>| {
+            decide_all_shared(&registry, &dir.0, cwd, None, &[action], &shared).expect("decision")
+        };
+        assert_eq!(
+            decide(
+                "C:/Projects/Gurren/app",
+                Action::Read("C:/Projects/Gurren/app/secrets/prod.key")
+            ),
+            Decision::Deny(
+                "denied by gurren / engineering share: path denied by Igris rule `C:/Projects/Gurren/app/secrets/**`"
+                    .to_owned()
+            )
+        );
+        assert_eq!(
+            decide(
+                "C:/Users/me",
+                Action::Write("C:/Projects/Gurren/app/secrets/a")
+            ),
+            decide("C:/Projects/Gurren/app", Action::Write("secrets/a")),
+            "judged by the project holding the path, from anywhere"
+        );
+        assert_eq!(
+            decide("C:/Projects/Gurren/app", Action::Command("kubectl delete pod x")),
+            Decision::Ask(
+                "asked by gurren / engineering share: command needs confirmation (Igris rule `kubectl *`)"
+                    .to_owned()
+            )
+        );
+        assert_eq!(
+            decide(
+                "C:/Projects/OBAAS/api",
+                Action::Read("C:/Projects/OBAAS/api/secrets/x")
+            ),
+            Decision::NoObjection,
+            "nowhere else"
+        );
+        assert_eq!(
+            decide_all(
+                &registry,
+                &dir.0,
+                "C:/Projects/Gurren/app",
+                None,
+                &[Action::Read("secrets/x")]
+            )
+            .expect("decision"),
+            Decision::NoObjection,
+            "without shares, as before"
+        );
+    }
+
+    #[test]
+    fn a_shared_policy_keeps_its_paths_inside_the_repository() {
+        let checkout = Path::new("C:/Projects/Gurren/app");
+        for bad in ["/etc/**", "C:/x/**", "../other/**"] {
+            let text = format!("type = \"policy\"\nschema = 1\n[paths]\ndeny = [\"{bad}\"]\n");
+            assert!(
+                project_files::shared_policy(checkout, &text).is_err(),
+                "{bad}"
+            );
+        }
+        let unknown = "type = \"policy\"\nschema = 1\n[paths]\nallow = [\"x\"]\n";
+        assert!(
+            project_files::shared_policy(checkout, unknown).is_err(),
+            "no allow rule, nor any other unknown field"
+        );
+        assert!(project_files::shared_policy(checkout, "type = \"policy\"\nschema = 1\n").is_ok());
     }
 
     #[test]

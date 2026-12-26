@@ -320,6 +320,24 @@ pub fn policy_rules(checkout: &Path, root: &Path) -> ProjectRules {
     found
 }
 
+/// A policy an organization's share carries (spec 0029 O3), for the
+/// project in `checkout`: a workspace `policy` file, whose path patterns
+/// are relative to the repository, as a project's own policies are.
+pub fn shared_policy(checkout: &Path, text: &str) -> Result<Policy, String> {
+    let mut table: toml::Table =
+        toml::from_str(text).map_err(|error| error.message().to_owned())?;
+    for key in ["type", "schema", "scope"] {
+        table.remove(key);
+    }
+    table
+        .entry("schema_version")
+        .or_insert(toml::Value::Integer(i64::from(
+            crate::domain::policy::SCHEMA_VERSION,
+        )));
+    let text = toml::to_string(&table).map_err(|error| error.to_string())?;
+    policy(checkout, &text)
+}
+
 fn policy(checkout: &Path, text: &str) -> Result<Policy, String> {
     Policy::compile(&anchored(checkout, text)?)
 }
