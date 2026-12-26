@@ -156,7 +156,11 @@ pub(crate) fn keep_round_problems(
         } else {
             "check the workspace remote (network, rights); `igris space sync` tries again now"
         };
-        found.push(Problem::new("workspace:round", problem.clone(), fix));
+        // The round's text may already say what to do: the fix says it once.
+        let message = problem
+            .split_once(": run `igris space sync`")
+            .map_or(problem.as_str(), |(what, _)| what);
+        found.push(Problem::new("workspace:round", message, fix));
     }
     if let Err(error) = problems::replace(state_dir, "workspace:", found, now) {
         note(state_dir, &format!("problems could not be kept: {error}"));
@@ -276,6 +280,10 @@ mod tests {
         assert_eq!(
             found[1].fix,
             "run `igris space sync`, which keeps both versions"
+        );
+        assert_eq!(
+            found[1].message,
+            "the workspace changed here and on another machine in the same files"
         );
         let push = Round {
             problem: Some(
