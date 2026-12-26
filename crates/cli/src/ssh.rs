@@ -171,7 +171,7 @@ impl Run {
         let (identity, agent) = {
             let identity = dir.join("id.pub");
             write_private(&identity, &format!("{}\n", public.line))?;
-            (identity, Agent::start(&dir, &key, untrusted)?)
+            (identity, Agent::start(&key, untrusted)?)
         };
         #[cfg(not(unix))]
         let identity = {
@@ -260,11 +260,15 @@ fn write_private(path: &Path, text: &str) -> Result<(), String> {
 struct Agent {
     child: std::process::Child,
     socket: PathBuf,
+    /// A private folder under `/tmp` holding only the socket: a socket
+    /// path is limited to about 104 bytes, which the state folder can
+    /// pass on macOS.
+    dir: PathBuf,
 }
 
 #[cfg(unix)]
 impl Agent {
-    fn start(dir: &Path, key: &str, untrusted: &[PathBuf]) -> Result<Self, String> {
+    fn start(key: &str, untrusted: &[PathBuf]) -> Result<Self, String> {
         use igris::adapters::program::find_trusted;
         use std::io::Write;
         use std::process::{Command, Stdio};
@@ -272,8 +276,14 @@ impl Agent {
             .ok_or("igris ssh uses the system's ssh-agent, which is not on PATH")?;
         let add = find_trusted("ssh-add", untrusted)
             .ok_or("igris ssh uses the system's ssh-add, which is not on PATH")?;
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|elapsed| elapsed.subsec_nanos())
+            .unwrap_or(0);
+        let dir = PathBuf::from(format!("/tmp/igris-ssh-{}-{nanos}", std::process::id()));
+        create_private_dir(&dir)?;
         let socket = dir.join("agent.sock");
-        let child = Command::new(agent)
+        let child = match Command::new(agent)
             .arg("-D")
             .arg("-a")
             .arg(&socket)
@@ -281,8 +291,14 @@ impl Agent {
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
-            .map_err(|error| format!("cannot start ssh-agent: {error}"))?;
-        let mut agent = Agent { child, socket };
+        {
+            Ok(child) => child,
+            Err(error) => {
+                let _ = std::fs::remove_dir_all(&dir);
+                return Err(format!("cannot start ssh-agent: {error}"));
+            }
+        };
+        let mut agent = Agent { child, socket, dir };
         let started = std::time::Instant::now();
         while !agent.socket.exists() {
             if started.elapsed() > std::time::Duration::from_secs(5) {
@@ -321,6 +337,7 @@ impl Agent {
     fn stop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
+        let _ = std::fs::remove_dir_all(&self.dir);
     }
 }
 
@@ -452,6 +469,30 @@ mod tests {
                 0,
                 "nothing left"
             );
+        }
+        // The agent's socket stays short however long the state folder
+        // is (macOS keeps it under ~/Library/Application Support).
+        #[cfg(unix)]
+        if igris::adapters::program::find_trusted("ssh-agent", &[]).is_some()
+            && igris::adapters::program::find_trusted("ssh-keygen", &[]).is_some()
+        {
+            std::fs::create_dir_all(&state).expect("state");
+            let made = state.join("user");
+            let status = std::process::Command::new("ssh-keygen")
+                .args(["-q", "-t", "ed25519", "-N", "", "-C", "test", "-f"])
+                .arg(&made)
+                .status()
+                .expect("ssh-keygen");
+            assert!(status.success());
+            access.key = std::fs::read_to_string(&made).expect("key");
+            let deep = state.join("a".repeat(120));
+            let run = Run::prepare(&deep, &access, &[]).expect("prepare");
+            let socket = run.files().agent.expect("agent");
+            assert!(socket.exists(), "{}", socket.display());
+            assert!(socket.as_os_str().len() < 100, "{}", socket.display());
+            let folder = socket.parent().expect("folder").to_path_buf();
+            drop(run);
+            assert!(!folder.exists(), "the agent's folder stays");
         }
         let _ = std::fs::remove_dir_all(&state);
     }
