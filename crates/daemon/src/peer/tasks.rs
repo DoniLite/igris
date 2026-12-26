@@ -52,33 +52,42 @@ async fn spawn(
             );
         }
     };
-    // A context task from a peer needs the grant's `context` field (spec
-    // 0027 C3), which this node does not offer yet.
-    if request.context.is_some() {
-        return error(
-            StatusCode::FORBIDDEN,
-            "this node does not take context tasks from peers yet",
-        );
-    }
     let outcome = tokio::task::spawn_blocking(move || {
         let tasks = service(&state)?;
         let registry = registry::load_if_exists(&state.registry_path)
             .map_err(|message| error(StatusCode::INTERNAL_SERVER_ERROR, &message))?
             .ok_or_else(|| not_found("registry"))?;
-        let organization = registry
-            .projects
-            .iter()
-            .find(|project| project.id == request.project)
-            .map(|project| project.organization.clone())
-            .filter(|organization| {
-                peer.allows(
-                    organization,
-                    &request.project,
-                    Capability::Tasks,
-                    &clock::now(),
-                )
-            })
-            .ok_or_else(|| not_found(&format!("project `{}`", request.project)))?;
+        // A context task (spec 0027 C3): always from one of my machines;
+        // from a foreign node, only with `context` on its `tasks` grant.
+        let organization = match request.context.clone() {
+            Some(context) => {
+                let relation = relation_of(&relation);
+                registry
+                    .space_root()
+                    .and_then(|space| {
+                        igris::application::context::context_place_named(space, &context)
+                            .ok()
+                            .flatten()
+                    })
+                    .filter(|place| context_allowed(&peer, relation, &place.organization))
+                    .map(|place| place.organization)
+                    .ok_or_else(|| not_found(&format!("context `{context}`")))?
+            }
+            None => registry
+                .projects
+                .iter()
+                .find(|project| project.id == request.project)
+                .map(|project| project.organization.clone())
+                .filter(|organization| {
+                    peer.allows(
+                        organization,
+                        &request.project,
+                        Capability::Tasks,
+                        &clock::now(),
+                    )
+                })
+                .ok_or_else(|| not_found(&format!("project `{}`", request.project)))?,
+        };
         // The requester may narrow the scope to its agent's organization;
         // what it may reach is decided here, by the grant.
         if request
@@ -188,6 +197,13 @@ async fn list(
 }
 
 /// How the admission saw the peer; foreign when it was not recorded.
+/// Whether `peer` may start a task for a context of `organization` (spec
+/// 0027 C3): always from one of my machines, from a foreign node only with
+/// `context` on its `tasks` grant.
+pub(super) fn context_allowed(peer: &Peer, relation: Relation, organization: &str) -> bool {
+    relation == Relation::Mine || peer.allows_context(organization, &clock::now())
+}
+
 fn relation_of(relation: &Option<Extension<Relation>>) -> Relation {
     relation
         .as_ref()

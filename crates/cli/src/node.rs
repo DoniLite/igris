@@ -15,7 +15,7 @@ const CODE_PREFIX: &str = "igris-pair:";
 /// How long a session grant lasts when the peer never reports the session's end.
 const SESSION_GRANT: &str = "12h";
 /// Options that take no value.
-const FLAGS: [&str; 4] = ["--replace", "--yes", "--refuse", "--secrets"];
+const FLAGS: [&str; 5] = ["--replace", "--yes", "--refuse", "--secrets", "--context"];
 /// Audit lines `igris node audit` prints by default.
 const AUDIT_LINES: usize = 50;
 
@@ -126,6 +126,12 @@ pub(crate) fn run(command: &str, args: &[String]) -> Result<(), String> {
             let organization =
                 option_value(args, "--organization").ok_or("--organization is required")?;
             let capabilities = capabilities(args)?;
+            let context = args.iter().any(|arg| arg == "--context");
+            if capabilities.is_empty() && context {
+                node::set_context(&registry_path, &peer, &organization, true)?;
+                println!("{peer} may start tasks for contexts of {organization}");
+                return Ok(());
+            }
             if capabilities.is_empty() {
                 return Err(
                     "--capability is required (context, workspace, tasks, control, shares, all, or admin)"
@@ -156,6 +162,9 @@ pub(crate) fn run(command: &str, args: &[String]) -> Result<(), String> {
                 },
                 &clock::now(),
             )?;
+            if context {
+                node::set_context(&registry_path, &peer, &organization, true)?;
+            }
             let until = ends
                 .map(|ends| format!(" (the grant ends {ends})"))
                 .unwrap_or_default();
@@ -178,6 +187,12 @@ pub(crate) fn run(command: &str, args: &[String]) -> Result<(), String> {
                 return Ok(());
             }
             let organization = option_value(args, "--organization");
+            if args.iter().any(|arg| arg == "--context") {
+                let organization = organization.ok_or("--organization is required")?;
+                node::set_context(&registry_path, &peer, &organization, false)?;
+                println!("{peer} no longer starts tasks for contexts of {organization}");
+                return Ok(());
+            }
             let capabilities = capabilities(args)?;
             node::revoke(
                 &registry_path,
@@ -1247,6 +1262,66 @@ mod tests {
         assert!(own.contains(&identity.fingerprint()), "{own}");
         run("disown", &path(&["cloud-1"])).expect("disown");
         assert!(!root.join("nodes/cloud-1.toml").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn context_tasks_are_granted_and_revoked_on_their_own() {
+        let dir = scratch_node("context");
+        let path = dir.join("registry.toml").display().to_string();
+        let run = |words: &[&str]| {
+            let mut args: Vec<String> = std::iter::once("node")
+                .chain(words.iter().copied())
+                .map(str::to_owned)
+                .collect();
+            args.extend(["--path".to_owned(), path.clone()]);
+            crate::dispatch(&args)
+        };
+        let context = |dir: &std::path::Path| {
+            registry::load(&dir.join("registry.toml"))
+                .expect("registry")
+                .peer("cloud-1")
+                .expect("peer")
+                .grants
+                .iter()
+                .any(|grant| grant.context)
+        };
+        run(&[
+            "grant",
+            "cloud-1",
+            "--organization",
+            "acme",
+            "--capability",
+            "context",
+        ])
+        .expect("grant");
+        let refused = run(&["grant", "cloud-1", "--organization", "acme", "--context"])
+            .expect_err("no tasks grant");
+        assert!(refused.contains("grant `tasks` first"), "{refused}");
+        assert!(
+            run(&["grant", "cloud-1", "--context"]).is_err(),
+            "--organization is required"
+        );
+        run(&[
+            "grant",
+            "cloud-1",
+            "--organization",
+            "acme",
+            "--capability",
+            "tasks",
+            "--context",
+        ])
+        .expect("tasks with context");
+        assert!(context(&dir));
+        run(&["revoke", "cloud-1", "--organization", "acme", "--context"]).expect("revoke");
+        assert!(!context(&dir));
+        let registry = registry::load(&dir.join("registry.toml")).expect("registry");
+        assert!(
+            !registry.peer("cloud-1").expect("peer").grants.is_empty(),
+            "the grant stays, without its context tasks"
+        );
+        run(&["grant", "cloud-1", "--organization", "acme", "--context"]).expect("on its own");
+        assert!(context(&dir));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
