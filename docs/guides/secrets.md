@@ -49,6 +49,13 @@ igris server pin stalwart
 igris server list
 ```
 
-Give the server's account only the rights your agents need: a dedicated user, not root.
+Then you, a task, or a harness reach it through the system's `ssh`, with the pinned host key and the kept key, never written to disk on Unix:
+
+```powershell
+igris ssh stalwart -- uptime     # a command; its output comes back with the key redacted
+igris ssh stalwart               # a terminal session
+```
+
+A context policy can ask before or deny `igris ssh` per server (`[ssh]` in [the policy](../reference/harnesses.md#context-policies)). Give the server's account only the rights your agents need: a dedicated user, not root.
 
 A value is never typed as an argument, never written to the workspace, synced, sent to a peer or a model, or printed. No MCP tool creates or reads one.

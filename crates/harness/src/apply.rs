@@ -111,6 +111,7 @@ pub fn prepare(
         schema_version: SCHEMA_VERSION,
         paths: Default::default(),
         commands: Default::default(),
+        ssh: Default::default(),
     };
     let Rendered { output, gaps } = (adapter.render)(rules.unwrap_or(&empty))?;
     let current = read_if_exists(&target.config_path)?;
@@ -424,6 +425,7 @@ mod tests {
                 deny: vec!["C:/Projects/OBAAS/**".to_owned(), "**/.env*".to_owned()],
             },
             commands: CommandRules::default(),
+            ssh: Default::default(),
         }
     }
 

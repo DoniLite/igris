@@ -37,6 +37,7 @@ mod setup;
 mod skill;
 mod skill_install;
 mod space;
+mod ssh;
 mod start;
 mod style;
 mod task;
@@ -296,6 +297,7 @@ fn dispatch(args: &[String]) -> Result<(), String> {
         [group, command, rest @ ..] if group == "server" => server::run(command, rest),
         [group, command, rest @ ..] if group == "skill" => skill::run(command, rest),
         [command, rest @ ..] if command == "update" => update::run(rest),
+        [command, rest @ ..] if command == "ssh" => ssh::run(rest),
         [command, rest @ ..] if command == "fleet" => fleet::run(rest),
         [command, rest @ ..] if command == "notices" => notices::run(rest),
         [command, rest @ ..] if command == "extensions" => extension::list(rest),

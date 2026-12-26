@@ -198,6 +198,7 @@ mod tests {
                 ask: vec!["git push*".into()],
                 deny: Vec::new(),
             },
+            ssh: Default::default(),
         })
         .expect("render");
         let Output::JsonLists(lists) = rendered.output else {
