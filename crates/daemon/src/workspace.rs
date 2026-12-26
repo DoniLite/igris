@@ -130,6 +130,43 @@ pub(crate) fn round_lines(round: &igris::application::space_sync::Round) -> Vec<
     lines
 }
 
+/// Takes what `igris setup --reconcile --json` answered: each change is a
+/// line of the activity log, and its problems replace the setup problems
+/// on record (a new one is logged once). `false` when the answer cannot
+/// be read.
+pub(crate) fn take_reconcile(state_dir: &Path, answer: &str, now: &str) -> bool {
+    use igris::application::problems::{self, Problem};
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(answer) else {
+        return false;
+    };
+    for line in value["changed"].as_array().into_iter().flatten() {
+        if let Some(line) = line.as_str() {
+            note(state_dir, &format!("harnesses: {line}"));
+        }
+    }
+    let found: Vec<Problem> = value["problems"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|problem| serde_json::from_value(problem.clone()).ok())
+        .collect();
+    match problems::replace(state_dir, "setup:", found, now) {
+        Ok(fresh) => {
+            for problem in fresh {
+                note(
+                    state_dir,
+                    &format!("problem: {}; {}", problem.message, problem.fix),
+                );
+            }
+            true
+        }
+        Err(error) => {
+            note(state_dir, &format!("problems could not be kept: {error}"));
+            false
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -181,6 +218,40 @@ mod tests {
         watch.ran("?? notes.md", at(60));
         assert_eq!(watch.decide("?? notes.md", at(179), false), Action::Wait);
         assert_eq!(watch.decide("?? notes.md", at(180), false), Action::Round);
+    }
+
+    #[test]
+    fn a_reconcile_answer_is_logged_and_its_problems_kept() {
+        let dir =
+            std::env::temp_dir().join(format!("igris-reconcile-answer-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("dir");
+        let answer = r#"{"changed":["codex: C:/h/.codex/config.toml (1 added, 0 removed)"],"problems":[{"id":"setup:connect:opencode","message":"opencode is installed but not connected to Igris","fix":"connect it with `igris setup --harness opencode --apply`"}]}"#;
+        assert!(take_reconcile(&dir, answer, "2026-12-26T10:00:00Z"));
+        let log = std::fs::read_to_string(activity_log(&dir)).expect("log");
+        assert!(
+            log.contains("harnesses: codex: C:/h/.codex/config.toml (1 added, 0 removed)"),
+            "{log}"
+        );
+        assert!(
+            log.contains("problem: opencode is installed but not connected to Igris"),
+            "{log}"
+        );
+        let problems = igris::application::problems::load(&dir);
+        assert_eq!(problems.len(), 1);
+        assert_eq!(problems[0].at, "2026-12-26T10:00:00Z");
+        // Found again: kept, not logged again; then cleared.
+        assert!(take_reconcile(&dir, answer, "2026-12-26T11:00:00Z"));
+        let log = std::fs::read_to_string(activity_log(&dir)).expect("log");
+        assert_eq!(log.matches("problem: opencode").count(), 1, "{log}");
+        assert!(take_reconcile(
+            &dir,
+            r#"{"changed":[],"problems":[]}"#,
+            "later"
+        ));
+        assert!(igris::application::problems::load(&dir).is_empty());
+        assert!(!take_reconcile(&dir, "not json", "later"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

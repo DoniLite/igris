@@ -25,6 +25,7 @@ mod org;
 mod policy;
 mod project;
 mod prompt;
+mod reconcile;
 #[cfg(test)]
 mod reference;
 mod registry;

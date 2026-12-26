@@ -118,6 +118,31 @@ pub(super) fn report_projects(
 
 /// The project files the scoped servers call for, and notes on harnesses
 /// they cannot reach.
+/// Brings the MCP servers of registered checkouts in step with the
+/// workspace (spec 0025 R2), quietly; one line per file changed.
+pub(super) fn reconcile_projects(args: &[String], exe: &str) -> Result<Vec<String>, String> {
+    let places = locations(args)?;
+    let Some(root) = workspace(args)? else {
+        return Ok(Vec::new());
+    };
+    let (wanted, _) = project_wanted(args, &root, exe)?;
+    let planned = entries::plan_projects(&wanted, &places.state, false)?;
+    let changed = planned
+        .iter()
+        .filter_map(|item| match (&item.step, &item.prepared) {
+            (FileStep::Write, Some(prepared)) if !prepared.plan.changes_nothing() => Some(format!(
+                "checkout: {} ({} added, {} removed)",
+                item.path.display().to_string().replace('\\', "/"),
+                prepared.plan.added.len(),
+                prepared.plan.removed.len()
+            )),
+            _ => None,
+        })
+        .collect();
+    entries::apply_projects(&planned, &places.state)?;
+    Ok(changed)
+}
+
 fn project_wanted(
     args: &[String],
     root: &Path,

@@ -106,6 +106,12 @@ pub(crate) const COMMANDS: &[Command] = &[
         summary: "Connect Igris to your harnesses: preview, then --apply.",
     },
     Command {
+        form: "setup --reconcile [--json] [--path PATH] [--state DIR] [--home DIR] [--exe PATH]",
+        topic: Topic::Advanced,
+        common: false,
+        summary: "Keep connected harnesses in step with the workspace.",
+    },
+    Command {
         form: "setup --headless [--id NODE] [--listen HOST:PORT] [--workspace URL] [--apply] [--path REGISTRY] [--home DIR] [--exe PATH]",
         topic: Topic::Start,
         common: false,

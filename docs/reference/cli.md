@@ -38,6 +38,7 @@ Connects your harnesses: adds the Igris MCP server, hooks, and policies to their
 
 ```sh
 igris setup [--harness claude-code|codex|opencode|hermes|antigravity|daemon]... [--apply] [--remove] [--verbose] [--home DIR] [--exe PATH] [--path PATH] [--state DIR]
+igris setup --reconcile [--json] [--path PATH] [--state DIR] [--home DIR] [--exe PATH]
 igris setup --headless [--id NODE] [--listen HOST:PORT] [--workspace URL] [--apply] [--path REGISTRY] [--home DIR] [--exe PATH]
 ```
 
@@ -46,6 +47,7 @@ igris setup --headless [--id NODE] [--listen HOST:PORT] [--workspace URL] [--app
 - `--slim` keeps only the essential workspace files on this machine (with `--apply`), like `igris space slim`; the preview says how many files could stay on the remote.
 - `--verbose` lists each raw entry the preview would add or remove; without it the preview says what they do (policy before each tool, context at session start, session tracking, Igris's MCP server, tools that ask first).
 - `--home DIR` uses another home folder (for tests); `--exe PATH` names the Igris executable harnesses should run; `--state DIR` the daemon's state folder.
+- `--reconcile` keeps the harnesses already connected in step: an MCP server added to the workspace reaches them, one removed leaves them, and hooks follow the Igris program when it moves. It writes only entries Igris owns and never connects a harness on its own: a harness installed since setup, or a line Hermes needs by hand, is listed as a problem with the command that fixes it. The daemon runs it at start and each time the workspace moves; `--json` prints `{"changed": [...], "problems": [...]}` for it.
 - `--headless` prepares a server node without a desktop: the node, a peer listener (`--listen`, else the existing one, else `127.0.0.1:7843` with tunnel guidance), the daemon at boot, and a headless doctor. The node is named `--id`, else its existing id, else the machine's name: `COMPUTERNAME` or `HOSTNAME`, then `/etc/hostname` and `uname -n`, which still work over SSH.
 - On Linux and macOS, the daemon's service gets a `PATH`: setup's own, without relative entries, plus `~/.local/bin`, `~/.npm-global/bin`, `~/.bun/bin`, and `~/.cargo/bin` when they exist, so the daemon finds harnesses their installers put there. Run `igris setup` again after installing a harness elsewhere.
 

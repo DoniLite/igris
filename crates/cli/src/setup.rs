@@ -23,6 +23,9 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
     if args.iter().any(|arg| arg == "--headless") {
         return run_headless(args);
     }
+    if args.iter().any(|arg| arg == "--reconcile") {
+        return super::reconcile::run(args);
+    }
     let apply = args.iter().any(|arg| arg == "--apply");
     let remove = args.iter().any(|arg| arg == "--remove");
     let verbose = args.iter().any(|arg| arg == "--verbose");
@@ -504,6 +507,17 @@ fn report(
     if !remove {
         for step in &setup.manual {
             println!("   to do by hand: {}", step.replace('\n', "\n     "));
+        }
+        // Shown to the person: the reconcile reports them again only once
+        // they change (spec 0025 R2).
+        if apply && !setup.manual.is_empty() {
+            let record = super::reconcile::manual_record(state_dir, setup.harness);
+            if let Some(parent) = record.parent() {
+                std::fs::create_dir_all(parent)
+                    .map_err(|error| format!("cannot create {}: {error}", parent.display()))?;
+            }
+            std::fs::write(&record, setup.manual.join("\n\n"))
+                .map_err(|error| format!("cannot write {}: {error}", record.display()))?;
         }
         for note in &setup.notes {
             println!("   note: {note}");
