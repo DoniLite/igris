@@ -121,7 +121,7 @@ pub fn sync(root: &Path, machine: &str) -> Result<SyncReport, String> {
     init_repo(root)?;
     let mut report = SyncReport::default();
     let message = format!("igris: sync from {}", plain(machine));
-    report.committed = commit_changes(root, machine, &message, &mut report)?;
+    report.committed = commit_changes(root, machine, &|_| message.clone(), &mut report)?;
     exchange(root, machine, &mut report)?;
     refresh_sparse(root)?;
     Ok(report)
@@ -161,8 +161,180 @@ pub fn written_here(root: &Path, path: &str, machine: &str) -> bool {
     if changed {
         return true;
     }
-    git(root, &["log", "-1", "--format=%s", "--", path])
-        .is_ok_and(|subject| subject.trim() == format!("igris: sync from {}", plain(machine)))
+    git(root, &["log", "-1", "--format=%s", "--", path]).is_ok_and(|subject| {
+        let subject = subject.trim();
+        subject == format!("igris: sync from {}", plain(machine))
+            || subject.starts_with(&format!("igris: {} — ", plain(machine)))
+    })
+}
+
+/// The workspace's Git status, as the daemon's watcher compares it
+/// between looks; empty outside a Git repository.
+pub fn status(root: &Path) -> String {
+    if !root.join(".git").exists() {
+        return String::new();
+    }
+    git(root, &["status", "--porcelain=v1", "--untracked-files=all"]).unwrap_or_default()
+}
+
+/// What one automatic round did (spec 0025 R1).
+#[derive(Debug, Default, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct Round {
+    /// The commit made from this machine's changes, if any.
+    pub committed: Option<String>,
+    /// Files left out of the commit, and why.
+    pub skipped: Vec<(String, String)>,
+    pub pushed: bool,
+    /// The workspace commit changed: this machine's or the remote's.
+    pub moved: bool,
+    /// Why the round stopped short, with what to do.
+    pub problem: Option<String>,
+}
+
+/// One automatic round (spec 0025 R1): commits this machine's valid
+/// changes as `igris: <machine> — <files>`, takes the remote's commits
+/// (fast-forward, or this machine's commits replayed on them), and
+/// pushes. On a conflict it stops and leaves the tree as it was; a
+/// person resolves it with `igris space sync`.
+pub fn auto_round(root: &Path, machine: &str) -> Result<Round, String> {
+    let mut round = Round::default();
+    if !root.join(".git").exists() {
+        return Ok(round);
+    }
+    let before = git(root, &["rev-parse", "-q", "--verify", "HEAD"]).ok();
+    let mut report = SyncReport::default();
+    let name = plain(machine);
+    round.committed = commit_changes(
+        root,
+        machine,
+        &|paths| format!("igris: {name} — {}", short_list(paths)),
+        &mut report,
+    )?;
+    round.skipped = report.skipped;
+    if has_remote(root) {
+        round.problem = take_remote(root, &mut round);
+    }
+    refresh_sparse(root)?;
+    round.moved = git(root, &["rev-parse", "-q", "--verify", "HEAD"]).ok() != before;
+    Ok(round)
+}
+
+/// The fetch, integration and push of a round; the problem that stopped
+/// it, if any.
+fn take_remote(root: &Path, round: &mut Round) -> Option<String> {
+    if let Err(error) = git(root, &["fetch", "-q", "origin"]) {
+        return Some(format!(
+            "the workspace remote did not answer ({}); changes stay committed here and go out at the next round",
+            first_line(&error)
+        ));
+    }
+    let branch = git(root, &["symbolic-ref", "--short", "HEAD"])
+        .ok()?
+        .trim()
+        .to_owned();
+    let upstream = format!("origin/{branch}");
+    let count = |range: String| {
+        git(root, &["rev-list", "--count", &range])
+            .ok()
+            .and_then(|count| count.trim().parse::<u32>().ok())
+            .unwrap_or(0)
+    };
+    let known = git(root, &["rev-parse", "--verify", "-q", &upstream]).is_ok();
+    let (ahead, behind) = if known {
+        (
+            count(format!("{upstream}..HEAD")),
+            count(format!("HEAD..{upstream}")),
+        )
+    } else {
+        (1, 0)
+    };
+    if behind > 0 {
+        let integrated = if ahead == 0 {
+            git(
+                root,
+                &["merge", "-q", "--ff-only", "--autostash", &upstream],
+            )
+        } else {
+            replay(root, &upstream)
+        };
+        if integrated.is_err() {
+            return Some(
+                "the workspace changed here and on another machine in the same files: run `igris space sync` to keep both versions".to_owned(),
+            );
+        }
+    }
+    if ahead > 0 {
+        match git(
+            root,
+            &["push", "-q", "-u", "origin", &format!("HEAD:{branch}")],
+        ) {
+            Ok(_) => round.pushed = true,
+            Err(error) => {
+                return Some(format!(
+                    "the push to the workspace remote failed ({}); changes stay committed here",
+                    first_line(&error)
+                ));
+            }
+        }
+    }
+    None
+}
+
+/// Replays this machine's commits on `upstream`. The catalog, which both
+/// sides rewrite, takes the entries of both (a machine holding part of the
+/// workspace cannot rebuild it from its files); any other conflict aborts.
+fn replay(root: &Path, upstream: &str) -> Result<String, String> {
+    if git(root, &["rebase", "-q", "--autostash", upstream]).is_ok() {
+        return Ok(String::new());
+    }
+    for _ in 0..100 {
+        let conflicted = git(root, &["diff", "--name-only", "--diff-filter=U"])?;
+        let conflicted: Vec<&str> = conflicted.lines().filter(|line| !line.is_empty()).collect();
+        if conflicted != [CATALOG] {
+            break;
+        }
+        merge_catalogs(root)?;
+        git(root, &["add", "--", CATALOG])?;
+        if git(root, &["-c", "core.editor=true", "rebase", "--continue"]).is_ok() {
+            return Ok(String::new());
+        }
+    }
+    let _ = git(root, &["rebase", "--abort"]);
+    Err("conflict".to_owned())
+}
+
+/// Writes the catalog in conflict as the union of both sides' entries, the
+/// replayed commit's winning for the same path.
+fn merge_catalogs(root: &Path) -> Result<(), String> {
+    let side = |stage: &str| -> Result<space::Catalog, String> {
+        let text = git(root, &["show", &format!(":{stage}:{CATALOG}")])?;
+        serde_json::from_str(&text).map_err(|error| format!("{CATALOG}: {error}"))
+    };
+    let (mut base, replayed) = (side("2")?, side("3")?);
+    for entry in replayed.entries {
+        base.entries.retain(|known| known.path != entry.path);
+        base.entries.push(entry);
+    }
+    base.entries.sort_by(|a, b| a.path.cmp(&b.path));
+    let text = serde_json::to_string_pretty(&base).map_err(|error| error.to_string())?;
+    fs::write(root.join(CATALOG), text).map_err(|error| format!("cannot write {CATALOG}: {error}"))
+}
+
+/// At most three of `paths`, the catalog left out, then how many more.
+fn short_list(paths: &[String]) -> String {
+    let named: Vec<&str> = paths
+        .iter()
+        .map(String::as_str)
+        .filter(|path| *path != CATALOG)
+        .collect();
+    let mut list = named.iter().take(3).copied().collect::<Vec<_>>().join(", ");
+    if named.len() > 3 {
+        list.push_str(&format!(" and {} more", named.len() - 3));
+    }
+    if list.is_empty() {
+        list = "catalog".to_owned();
+    }
+    list
 }
 
 /// Why a file must not leave this machine, if it must not: secret-like by
@@ -456,7 +628,7 @@ fn integrate(
 fn commit_changes(
     root: &Path,
     machine: &str,
-    message: &str,
+    message: &dyn Fn(&[String]) -> String,
     report: &mut SyncReport,
 ) -> Result<Option<String>, String> {
     let scan = space::check(root)?;
@@ -532,7 +704,7 @@ fn commit_changes(
     if run(root, &["diff", "--cached", "--quiet"], None, None, false).is_ok() {
         return Ok(None);
     }
-    git_as(root, machine, &["commit", "-q", "-m", message])?;
+    git_as(root, machine, &["commit", "-q", "-m", &message(&paths)])?;
     Ok(Some(
         git(root, &["rev-parse", "--short", "HEAD"])?
             .trim()
@@ -1159,6 +1331,122 @@ mod tests {
                 .is_empty()
         );
         assert!(a.join(&recent).is_file());
+    }
+
+    fn subject(root: &Path) -> String {
+        git(root, &["log", "-1", "--format=%s"])
+            .expect("log")
+            .trim()
+            .to_owned()
+    }
+
+    #[test]
+    fn a_round_commits_and_pushes_valid_changes_and_leaves_invalid_ones() {
+        let dir = scratch("round");
+        let (a, b) = two_machines(&dir.0);
+        let (_, mcp, _) = typed_files(&a);
+        put(&a, "mcp/broken.toml", "type = \"mcp\"\nschema = 1\n");
+        let round = auto_round(&a, "laptop").expect("round");
+        assert!(round.committed.is_some() && round.pushed, "{round:?}");
+        assert_eq!(
+            round.skipped,
+            vec![(
+                "mcp/broken.toml".to_owned(),
+                "invalid: see `igris space check`".to_owned()
+            )]
+        );
+        assert!(
+            subject(&a).starts_with("igris: laptop — "),
+            "{}",
+            subject(&a)
+        );
+        assert!(subject(&a).contains("mcp/context7.toml"), "{}", subject(&a));
+        assert!(
+            written_here(&a, "mcp/context7.toml", "laptop"),
+            "a round's commit is this machine's"
+        );
+        assert!(!written_here(&a, "mcp/context7.toml", "desktop"));
+        // Nothing changed since: a round does nothing.
+        let idle = auto_round(&a, "laptop").expect("idle");
+        assert_eq!(idle.committed, None);
+        assert!(!idle.moved);
+        // The other machine takes it: fast-forward, nothing of its own.
+        let taken = auto_round(&b, "desktop").expect("b");
+        assert!(taken.moved && taken.committed.is_none(), "{taken:?}");
+        let head = |root: &Path| git(root, &["rev-parse", "HEAD"]).expect("head");
+        assert_eq!(head(&b), head(&a), "a fast-forward, no merge commit");
+        assert!(
+            b.join(&mcp).is_file(),
+            "an essential file arrives with the commit"
+        );
+        assert!(!b.join("mcp/broken.toml").exists());
+    }
+
+    #[test]
+    fn a_round_replays_this_machine_s_commit_on_the_remote_s() {
+        let dir = scratch("round-both");
+        let (a, b) = two_machines(&dir.0);
+        put(
+            &a,
+            "models/a.toml",
+            "type = \"model\"\nschema = 1\nid = \"a\"\n[harnesses]\ncodex = \"x\"\n",
+        );
+        assert!(auto_round(&a, "laptop").expect("a").pushed);
+        put(
+            &b,
+            "models/b.toml",
+            "type = \"model\"\nschema = 1\nid = \"b\"\n[harnesses]\ncodex = \"y\"\n",
+        );
+        let round = auto_round(&b, "desktop").expect("b");
+        assert!(
+            round.pushed && round.moved && round.problem.is_none(),
+            "{round:?}"
+        );
+        assert!(b.join("models/a.toml").is_file() && b.join("models/b.toml").is_file());
+        let catalog = space::entries(&b).expect("catalog");
+        let paths: BTreeSet<&str> = catalog.iter().map(|entry| entry.path.as_str()).collect();
+        assert_eq!(paths.len(), catalog.len(), "each file once in the catalog");
+        assert!(paths.contains("models/a.toml") && paths.contains("models/b.toml"));
+        assert!(auto_round(&a, "laptop").expect("a again").moved);
+        assert!(a.join("models/b.toml").is_file());
+    }
+
+    #[test]
+    fn a_conflict_stops_the_round_and_leaves_the_tree_as_it_was() {
+        let dir = scratch("round-conflict");
+        let (a, b) = two_machines(&dir.0);
+        let rules = "me/AGENTS.md";
+        let text = |line: &str| format!("---\ntype: rules\nschema: 1\n---\n{line}\n");
+        put(&a, rules, &text("From the laptop."));
+        assert!(auto_round(&a, "laptop").expect("a").pushed);
+        put(&b, rules, &text("From the desktop."));
+        let round = auto_round(&b, "desktop").expect("b");
+        assert!(!round.pushed, "{round:?}");
+        let problem = round.problem.expect("a problem");
+        assert!(problem.contains("igris space sync"), "{problem}");
+        assert_eq!(
+            fs::read_to_string(b.join(rules)).expect("rules"),
+            text("From the desktop."),
+            "this machine's version stays"
+        );
+        assert!(!b.join(".git/rebase-merge").exists() && !b.join(".git/rebase-apply").exists());
+        assert!(
+            subject(&b).starts_with("igris: desktop — "),
+            "its commit stays here"
+        );
+    }
+
+    #[test]
+    fn a_round_without_a_remote_commits_here() {
+        let dir = scratch("round-local");
+        let a = dir.0.join("a");
+        space::init(&a, WorkspaceKind::Personal, "Doni").expect("init");
+        init_repo(&a).expect("repo");
+        let round = auto_round(&a, "laptop").expect("round");
+        assert!(
+            round.committed.is_some() && !round.pushed && round.problem.is_none(),
+            "{round:?}"
+        );
     }
 
     #[test]

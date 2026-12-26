@@ -1,0 +1,228 @@
+//! The daemon follows the owner's workspace (spec 0025 R1): it watches the
+//! folder, and once local changes settle it checks, commits and pushes
+//! them; it takes the remote's commits every two minutes. Each reaction
+//! is one line of the activity log beside the daemon's state.
+
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+/// How often the folder is looked at.
+pub(crate) const WATCH_EVERY: Duration = Duration::from_secs(2);
+/// How long changes must stay still before a round.
+pub(crate) const SETTLE: Duration = Duration::from_secs(5);
+/// How often the remote is asked for new commits.
+pub(crate) const REMOTE_EVERY: Duration = Duration::from_secs(2 * 60);
+/// The first look at the remote after the daemon starts.
+pub(crate) const REMOTE_FIRST: Duration = Duration::from_secs(60);
+
+/// What the watcher does at one look.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Action {
+    Wait,
+    /// Local changes settled, or the remote is due.
+    Round,
+}
+
+/// The watcher's memory between looks.
+#[derive(Debug)]
+pub(crate) struct Watch {
+    started: Instant,
+    /// The status last seen, and since when it has not changed.
+    seen: String,
+    since: Instant,
+    /// The status a round last left behind: changes it could not commit
+    /// (an invalid file) do not start another round until they change.
+    handled: String,
+    last_remote: Option<Instant>,
+}
+
+impl Watch {
+    pub(crate) fn new(now: Instant) -> Self {
+        Watch {
+            started: now,
+            seen: String::new(),
+            since: now,
+            handled: String::new(),
+            last_remote: None,
+        }
+    }
+
+    /// Given the workspace's status now, whether to run a round. With
+    /// `auto` off, only the remote is followed.
+    pub(crate) fn decide(&mut self, status: &str, now: Instant, auto: bool) -> Action {
+        if status != self.seen {
+            self.seen = status.to_owned();
+            self.since = now;
+        }
+        let local = auto
+            && !self.seen.is_empty()
+            && self.seen != self.handled
+            && now.duration_since(self.since) >= SETTLE;
+        let remote = match self.last_remote {
+            None => now.duration_since(self.started) >= REMOTE_FIRST,
+            Some(last) => now.duration_since(last) >= REMOTE_EVERY,
+        };
+        if local || remote {
+            Action::Round
+        } else {
+            Action::Wait
+        }
+    }
+
+    /// A round ran at `now` and left `status` behind.
+    pub(crate) fn ran(&mut self, status: &str, now: Instant) {
+        self.handled = status.to_owned();
+        self.seen = status.to_owned();
+        self.since = now;
+        self.last_remote = Some(now);
+    }
+}
+
+/// The activity log: one line per reaction, kept under `LOG_LIMIT`.
+pub(crate) fn activity_log(state_dir: &Path) -> PathBuf {
+    state_dir.join("activity.log")
+}
+
+const LOG_LIMIT: u64 = 256 * 1024;
+
+/// Appends `line`, dated, to the activity log; past `LOG_LIMIT`, only the
+/// newer half is kept. A log that cannot be written is not an error.
+pub(crate) fn note(state_dir: &Path, line: &str) {
+    use std::io::Write;
+    let path = activity_log(state_dir);
+    if std::fs::metadata(&path).is_ok_and(|metadata| metadata.len() > LOG_LIMIT)
+        && let Ok(text) = std::fs::read_to_string(&path)
+    {
+        let cut = text.len() / 2;
+        let start = text[cut..].find('\n').map_or(text.len(), |at| cut + at + 1);
+        let _ = std::fs::write(&path, &text[start..]);
+    }
+    let line = igris::domain::task::printable(line);
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+    {
+        let _ = writeln!(file, "{} {line}", igris::adapters::clock::now());
+    }
+}
+
+/// The lines a round adds to the activity log.
+pub(crate) fn round_lines(round: &igris::application::space_sync::Round) -> Vec<String> {
+    let mut lines = Vec::new();
+    if let Some(commit) = &round.committed {
+        lines.push(format!(
+            "workspace: committed this machine's changes as {commit}{}",
+            if round.pushed { " and pushed them" } else { "" }
+        ));
+    } else if round.pushed {
+        lines.push("workspace: pushed commits made here".to_owned());
+    }
+    for (path, reason) in &round.skipped {
+        lines.push(format!("workspace: left out {path}: {reason}"));
+    }
+    if round.moved && round.committed.is_none() {
+        lines.push("workspace: took the remote's changes".to_owned());
+    }
+    if let Some(problem) = &round.problem {
+        lines.push(format!("workspace: {problem}"));
+    }
+    lines
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_round_starts_once_changes_settle_and_not_again_for_the_same_ones() {
+        let start = Instant::now();
+        let at = |seconds: u64| start + Duration::from_secs(seconds);
+        let mut watch = Watch::new(start);
+        assert_eq!(watch.decide("", at(3), true), Action::Wait);
+        assert_eq!(watch.decide("?? mcp/x.toml", at(6), true), Action::Wait);
+        // Still changing: the settle window starts again.
+        assert_eq!(
+            watch.decide("?? mcp/x.toml\n?? mcp/y.toml", at(9), true),
+            Action::Wait
+        );
+        assert_eq!(
+            watch.decide("?? mcp/x.toml\n?? mcp/y.toml", at(12), true),
+            Action::Wait
+        );
+        assert_eq!(
+            watch.decide("?? mcp/x.toml\n?? mcp/y.toml", at(15), true),
+            Action::Round
+        );
+        // The round left an invalid file behind: no new round for it.
+        watch.ran("?? mcp/y.toml", at(15));
+        assert_eq!(watch.decide("?? mcp/y.toml", at(30), true), Action::Wait);
+        // Until it changes.
+        assert_eq!(watch.decide(" M mcp/y.toml", at(33), true), Action::Wait);
+        assert_eq!(watch.decide(" M mcp/y.toml", at(39), true), Action::Round);
+    }
+
+    #[test]
+    fn the_remote_is_followed_every_two_minutes_even_with_auto_sync_off() {
+        let start = Instant::now();
+        let at = |seconds: u64| start + Duration::from_secs(seconds);
+        let mut watch = Watch::new(start);
+        assert_eq!(
+            watch.decide("?? notes.md", at(30), false),
+            Action::Wait,
+            "no local round"
+        );
+        assert_eq!(watch.decide("?? notes.md", at(59), false), Action::Wait);
+        assert_eq!(
+            watch.decide("?? notes.md", at(60), false),
+            Action::Round,
+            "first remote look"
+        );
+        watch.ran("?? notes.md", at(60));
+        assert_eq!(watch.decide("?? notes.md", at(179), false), Action::Wait);
+        assert_eq!(watch.decide("?? notes.md", at(180), false), Action::Round);
+    }
+
+    #[test]
+    fn each_reaction_is_one_line_of_the_activity_log() {
+        let dir = std::env::temp_dir().join(format!("igris-activity-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("dir");
+        let round = igris::application::space_sync::Round {
+            committed: Some("abc1234".to_owned()),
+            skipped: vec![(
+                "mcp/y.toml".to_owned(),
+                "invalid: see `igris space check`".to_owned(),
+            )],
+            pushed: true,
+            moved: true,
+            problem: None,
+        };
+        for line in round_lines(&round) {
+            note(&dir, &line);
+        }
+        note(&dir, "forged\nline");
+        let text = std::fs::read_to_string(activity_log(&dir)).expect("log");
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines.len(), 3, "{text}");
+        assert!(
+            lines[0].ends_with(
+                "workspace: committed this machine's changes as abc1234 and pushed them"
+            ),
+            "{text}"
+        );
+        assert!(
+            lines[1].ends_with("workspace: left out mcp/y.toml: invalid: see `igris space check`"),
+            "{text}"
+        );
+        assert!(lines[2].ends_with("forged line"), "one line each: {text}");
+        // Past its limit, the log keeps its newer half.
+        let filler = "x".repeat(1024);
+        for _ in 0..300 {
+            note(&dir, &filler);
+        }
+        let size = std::fs::metadata(activity_log(&dir)).expect("log").len();
+        assert!(size <= LOG_LIMIT + 2048, "{size}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

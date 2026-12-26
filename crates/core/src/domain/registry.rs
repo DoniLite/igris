@@ -71,6 +71,10 @@ pub struct WorkspaceConfig {
     /// read before it goes back to the remote (spec 0025 R0; default 30).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub keep_days: Option<u32>,
+    /// `false` leaves local workspace changes to `igris space sync`
+    /// instead of the daemon's automatic rounds (spec 0025 R1).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_sync: Option<bool>,
 }
 
 /// The default of `[workspace] keep_days`.

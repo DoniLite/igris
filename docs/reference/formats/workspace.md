@@ -167,6 +167,7 @@ A project is defined once, in the workspace. Each machine's registry says where 
 [workspace]
 path = "C:/Users/me/AppData/Roaming/igris/workspace"
 keep_days = 30   # optional: days a file fetched on demand stays here unread
+auto_sync = true # optional: false leaves local changes to `igris space sync`
 
 [[checkouts]]
 project = "app"
