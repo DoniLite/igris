@@ -847,9 +847,12 @@ mod tests {
                 "report",
                 "run",
                 &serde_json::json!({}),
-                &checkout,
-                "",
-                "",
+                &crate::kits::Caller {
+                    cwd: &checkout,
+                    chain: "",
+                    source: "",
+                    secrets: None,
+                },
             )
         };
         let refused = call().expect_err("not granted yet");

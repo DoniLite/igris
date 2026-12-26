@@ -109,11 +109,17 @@ impl Server {
             return Err(format!("no kit `{kit}`"));
         }
         let context = self.context.as_ref().ok_or("kits need a project")?;
-        let body = json!({
+        let mut body = json!({
             "function": function,
             "arguments": args.get("arguments").cloned().unwrap_or_else(|| json!({})),
             "cwd": context.root.display().to_string(),
         });
+        // The secrets a kit lists follow this session's place (spec 0028 A2).
+        if igris::application::context::is_context_place(&context.project) {
+            body["context"] = json!(context.project.organization);
+        } else {
+            body["project"] = json!(context.project.id);
+        }
         let answer = self.task_call(
             "POST",
             &format!("/v1/kits/{kit}/call"),
@@ -157,11 +163,25 @@ mod tests {
         let body = calls[0].2.as_ref().expect("body");
         assert_eq!(body["arguments"]["check"], true);
         assert_eq!(body["cwd"], dir.0.join("checkout").display().to_string());
+        assert_eq!(body["project"], "app", "the place its secrets follow");
+        assert!(body.get("context").is_none(), "{body}");
         assert!(
             server
                 .kit_call(&json!({"kit": "../x", "function": "run"}))
                 .is_err()
         );
+        let (daemon, calls) = recording(200, json!({"exit_code": 0}));
+        let place = Server::new(
+            Some(context(&dir.0, igris::domain::context::CONTEXT_PLACE)),
+            None,
+        )
+        .with_daemon(daemon, None);
+        place
+            .kit_call(&json!({"kit": "fmt", "function": "run"}))
+            .expect("call");
+        let body = calls.borrow()[0].2.clone().expect("body");
+        assert_eq!(body["context"], "Gurren", "{body}");
+        assert!(body.get("project").is_none(), "{body}");
     }
 
     #[test]

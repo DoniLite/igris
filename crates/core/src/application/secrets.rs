@@ -614,16 +614,7 @@ pub fn for_place(
         let Some(scope) = read.scope.clone() else {
             continue;
         };
-        let covers = match Scope::parse(&scope) {
-            Ok(Scope::All) => true,
-            Ok(Scope::Project(target)) => project.is_some_and(|project| target == project.id),
-            Ok(Scope::Context(id) | Scope::Organization(id)) if place.is_some() => {
-                place.is_some_and(|place| place.organization == id)
-            }
-            Ok(other) => owner.as_ref() == Some(&other),
-            Err(_) => false,
-        };
-        if !covers {
+        if !covers(&scope, project, owner.as_ref()) {
             continue;
         }
         let Some(indexed) = index.secrets.iter().find(|known| known.id == id) else {
@@ -651,6 +642,120 @@ pub fn for_place(
         }
     }
     Ok(gift)
+}
+
+/// Whether a secret of `scope` is given in `project`, whose workspace file
+/// names `owner`; a context place is covered by its context's scope.
+fn covers(
+    scope: &str,
+    project: Option<&crate::domain::registry::Project>,
+    owner: Option<&Scope>,
+) -> bool {
+    let place = project.filter(|project| crate::application::context::is_context_place(project));
+    match Scope::parse(scope) {
+        Ok(Scope::All) => true,
+        Ok(Scope::Project(target)) => project.is_some_and(|project| target == project.id),
+        Ok(Scope::Context(id) | Scope::Organization(id)) if place.is_some() => {
+            place.is_some_and(|place| place.organization == id)
+        }
+        Ok(other) => owner == Some(&other),
+        Err(_) => false,
+    }
+}
+
+/// Where a kit comes from, which bounds the secrets it may receive.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KitOrigin<'a> {
+    /// The person's workspace or project.
+    Own,
+    /// Shared by an organization: only that organization's secrets.
+    Organization(&'a str),
+    /// Added from another workspace: never a secret scoped `all`.
+    Elsewhere,
+}
+
+/// The secrets a kit listing `wanted` receives for a call at `place`
+/// (spec 0028 A2); refused when one is not declared, is scoped elsewhere,
+/// lies outside what a kit from `origin` may receive, or has no value here.
+pub fn for_kit(
+    root: &Path,
+    state: &Path,
+    os: &dyn Keystore,
+    place: Option<&crate::domain::registry::Project>,
+    wanted: &[String],
+    origin: KitOrigin<'_>,
+) -> Result<Vec<Given>, String> {
+    if wanted.is_empty() {
+        return Ok(Vec::new());
+    }
+    let declared = described(root)?;
+    let owner = match place {
+        Some(project) if !crate::application::context::is_context_place(project) => {
+            owner_of(root, &project.id)?
+        }
+        _ => None,
+    };
+    let gift = for_place(root, state, os, place)?;
+    let mut given = Vec::new();
+    for id in wanted {
+        let read = declared
+            .iter()
+            .find(|(_, known, _)| known == id)
+            .map(|(_, _, read)| read)
+            .ok_or_else(|| {
+                format!("the kit wants secret `{id}`, which is not declared: igris secret set {id} --env NAME")
+            })?;
+        let scope = read.scope.clone().unwrap_or_else(|| "all".to_owned());
+        let allowed = match (origin, Scope::parse(&scope)) {
+            (KitOrigin::Own, _) => true,
+            (KitOrigin::Organization(org), Ok(Scope::Context(id) | Scope::Organization(id))) => {
+                id == org
+            }
+            (KitOrigin::Organization(_), _) => false,
+            (KitOrigin::Elsewhere, parsed) => parsed.is_ok_and(|parsed| parsed != Scope::All),
+        };
+        if !allowed {
+            let from = match origin {
+                KitOrigin::Organization(org) => format!("shared by {org}"),
+                _ => "from another workspace".to_owned(),
+            };
+            return Err(format!(
+                "secret `{id}` has scope {scope}: a kit {from} may not receive it"
+            ));
+        }
+        if !covers(&scope, place, owner.as_ref()) {
+            return Err(format!(
+                "secret `{id}` has scope {scope}: not given {}",
+                place_text(place)
+            ));
+        }
+        match gift.given.iter().find(|secret| &secret.id == id) {
+            Some(secret) => given.push(secret.clone()),
+            None => {
+                let note = gift
+                    .notes
+                    .iter()
+                    .find(|note| note.starts_with(&format!("{id}:")))
+                    .map(|note| format!(" ({note})"))
+                    .unwrap_or_default();
+                return Err(format!(
+                    "secret `{id}` has no value on this machine{note}: igris secret set {id}"
+                ));
+            }
+        }
+    }
+    Ok(given)
+}
+
+/// Where a call happens, for messages.
+fn place_text(place: Option<&crate::domain::registry::Project>) -> String {
+    match place {
+        None => "outside any project".to_owned(),
+        Some(place) if crate::application::context::is_context_place(place) => {
+            format!("in context {}", place.organization)
+        }
+        Some(project) => format!("in project {}", project.id),
+    }
 }
 
 /// The context or organization the workspace file of project `id` names.
@@ -1349,6 +1454,146 @@ mod tests {
             .given;
         assert_eq!(mine.len(), 2);
         assert!(mine.iter().any(|secret| secret.value == "p3rs0nal-v4lue"));
+    }
+
+    #[test]
+    fn a_kit_receives_the_secrets_it_lists_where_their_scope_covers_the_call() {
+        let m = machine("kit");
+        let os = memory(true);
+        set(&m.space, &m.state, &os, &coolify(), VALUE, "laptop").expect("acme");
+        let everywhere = Description {
+            id: "me.github".to_owned(),
+            scope: None,
+            env: Some("GITHUB_TOKEN".to_owned()),
+            description: None,
+        };
+        set(
+            &m.space,
+            &m.state,
+            &os,
+            &everywhere,
+            "gh-v4lue-xyz",
+            "laptop",
+        )
+        .expect("all");
+        let wanted = |ids: &[&str]| ids.iter().map(|id| (*id).to_owned()).collect::<Vec<_>>();
+        let billing = project("billing", "acme");
+        let given = for_kit(
+            &m.space,
+            &m.state,
+            &os,
+            Some(&billing),
+            &wanted(&["acme.coolify"]),
+            KitOrigin::Own,
+        )
+        .expect("given");
+        assert_eq!(
+            given
+                .iter()
+                .map(|g| (g.id.as_str(), g.env.as_str()))
+                .collect::<Vec<_>>(),
+            [("acme.coolify", "COOLIFY_TOKEN")],
+            "only what the kit lists"
+        );
+        os.reads.borrow_mut().clear();
+        assert!(
+            for_kit(&m.space, &m.state, &os, Some(&billing), &[], KitOrigin::Own)
+                .expect("none")
+                .is_empty()
+        );
+        assert!(
+            os.reads.borrow().is_empty(),
+            "a kit listing no secret reads no store"
+        );
+        let error = for_kit(
+            &m.space,
+            &m.state,
+            &os,
+            Some(&project("notes", "personal")),
+            &wanted(&["acme.coolify"]),
+            KitOrigin::Own,
+        )
+        .expect_err("scoped elsewhere");
+        assert!(
+            error.contains("acme.coolify")
+                && error.contains("organization:acme")
+                && error.contains("notes"),
+            "{error}"
+        );
+        let error = for_kit(
+            &m.space,
+            &m.state,
+            &os,
+            Some(&billing),
+            &wanted(&["acme.unknown"]),
+            KitOrigin::Own,
+        )
+        .expect_err("undeclared");
+        assert!(error.contains("igris secret set acme.unknown"), "{error}");
+        os.values.borrow_mut().remove("acme.coolify");
+        let error = for_kit(
+            &m.space,
+            &m.state,
+            &os,
+            Some(&billing),
+            &wanted(&["acme.coolify"]),
+            KitOrigin::Own,
+        )
+        .expect_err("no value here");
+        assert!(
+            error.contains("no value on this machine")
+                && error.contains("igris secret set acme.coolify"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn a_kit_from_someone_else_receives_only_its_own_organization_s_secrets() {
+        let m = machine("kit-shared");
+        let os = memory(true);
+        set(&m.space, &m.state, &os, &coolify(), VALUE, "laptop").expect("acme");
+        let everywhere = Description {
+            id: "me.github".to_owned(),
+            scope: None,
+            env: Some("GITHUB_TOKEN".to_owned()),
+            description: None,
+        };
+        set(
+            &m.space,
+            &m.state,
+            &os,
+            &everywhere,
+            "gh-v4lue-xyz",
+            "laptop",
+        )
+        .expect("all");
+        let billing = project("billing", "acme");
+        let call = |id: &str, origin: KitOrigin<'_>| {
+            for_kit(
+                &m.space,
+                &m.state,
+                &os,
+                Some(&billing),
+                &[id.to_owned()],
+                origin,
+            )
+        };
+        assert_eq!(
+            call("acme.coolify", KitOrigin::Organization("acme"))
+                .expect("its own")
+                .len(),
+            1
+        );
+        let error = call("me.github", KitOrigin::Organization("acme")).expect_err("all");
+        assert!(
+            error.contains("me.github") && error.contains("acme"),
+            "{error}"
+        );
+        let error = call("acme.coolify", KitOrigin::Organization("other")).expect_err("other org");
+        assert!(error.contains("acme.coolify"), "{error}");
+        call("acme.coolify", KitOrigin::Elsewhere).expect("scoped to the place");
+        let error = call("me.github", KitOrigin::Elsewhere).expect_err("never `all`");
+        assert!(error.contains("me.github"), "{error}");
     }
 
     #[test]

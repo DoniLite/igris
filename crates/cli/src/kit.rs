@@ -113,14 +113,26 @@ pub(crate) fn run(command: &str, args: &[String]) -> Result<(), String> {
             let chain = std::env::var("IGRIS_CALL").unwrap_or_default();
             // A kit from someone else calls kits from its own source only.
             let source = std::env::var("IGRIS_KIT_SOURCE").unwrap_or_default();
+            // The secrets a kit lists follow the caller's place: its
+            // project, its context folder, or the task it runs in.
+            let keystore = igris::adapters::keystore::Os::for_registry(&registry_path);
+            let state = super::locations(args)?.state;
+            let secrets = daemon::kits::KitSecrets {
+                keystore: &keystore,
+                state: &state,
+                place: super::secret::project_here(&registry_path, args)?,
+            };
             let answer = daemon::kits::invoke(
                 &registry_path,
                 name,
                 function,
                 &arguments,
-                &cwd,
-                &chain,
-                &source,
+                &daemon::kits::Caller {
+                    cwd: &cwd,
+                    chain: &chain,
+                    source: &source,
+                    secrets: Some(&secrets),
+                },
             )?;
             if as_json {
                 return print_json(serde_json::to_string_pretty(&answer));
@@ -376,6 +388,9 @@ fn accept(registry_path: &Path, args: &[String], name: &str) -> Result<(), Strin
     }
     if !manifest.uses.env.is_empty() {
         println!("  receives: {}", manifest.uses.env.join(", "));
+    }
+    if !manifest.uses.secrets.is_empty() {
+        println!("  secrets: {}", manifest.uses.secrets.join(", "));
     }
     if !super::prompt::confirm(
         &format!("Run this version of `{name}` on this machine?"),
