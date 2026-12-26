@@ -47,6 +47,10 @@ pub struct Grant {
     /// runs when unset. The grant ends with that session.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session: Option<String>,
+    /// With `tasks`: the peer may also start tasks for a context of the
+    /// organization with no project (spec 0027 C3). Off unless granted.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub context: bool,
 }
 
 impl Grant {
@@ -216,6 +220,7 @@ impl Peer {
     pub fn as_mine(&self, organizations: &[&str]) -> Peer {
         let mut peer = self.clone();
         let grant = |organization: &str, capabilities: Vec<Capability>| Grant {
+            context: false,
             organization: organization.to_owned(),
             capabilities,
             expires: None,
@@ -245,6 +250,17 @@ impl Peer {
             grant.organization == organization
                 && grant.covers(project)
                 && grant.capabilities.contains(&capability)
+                && grant.active(now)
+        })
+    }
+
+    /// Whether this peer may start a context task (no project) for
+    /// `organization` at `now`: an active `tasks` grant with `context`.
+    pub fn allows_context(&self, organization: &str, now: &str) -> bool {
+        self.grants.iter().any(|grant| {
+            grant.organization == organization
+                && grant.context
+                && grant.capabilities.contains(&Capability::Tasks)
                 && grant.active(now)
         })
     }
@@ -407,6 +423,7 @@ mod tests {
 
     fn admin(organization: &str, session: Option<&str>) -> Grant {
         Grant {
+            context: false,
             organization: organization.to_owned(),
             capabilities: vec![Capability::Admin],
             expires: None,
@@ -414,6 +431,33 @@ mod tests {
             shares: Vec::new(),
             session: session.map(str::to_owned),
         }
+    }
+
+    #[test]
+    fn context_tasks_need_an_active_tasks_grant_that_says_so() {
+        let grant = |capabilities: Vec<Capability>, expires: Option<&str>| Grant {
+            context: true,
+            capabilities,
+            expires: expires.map(str::to_owned),
+            ..admin("acme", None)
+        };
+        let tasks = vec![Capability::Tasks];
+        assert!(peer(vec![grant(tasks.clone(), None)]).allows_context("acme", NOW));
+        assert!(!peer(vec![grant(tasks.clone(), None)]).allows_context("other", NOW));
+        assert!(
+            !peer(vec![grant(vec![Capability::Context], None)]).allows_context("acme", NOW),
+            "context on a grant without tasks"
+        );
+        assert!(
+            !peer(vec![grant(tasks.clone(), Some("2026-01-01T00:00:00Z"))])
+                .allows_context("acme", NOW),
+            "an expired grant"
+        );
+        let off = Grant {
+            context: false,
+            ..grant(tasks, None)
+        };
+        assert!(!peer(vec![off]).allows_context("acme", NOW));
     }
 
     #[test]
@@ -457,6 +501,7 @@ mod tests {
     #[test]
     fn grants_are_per_organization_and_capability() {
         let peer = peer(vec![Grant {
+            context: false,
             organization: "Gurren".to_owned(),
             capabilities: vec![Capability::Context, Capability::Tasks],
             expires: None,
@@ -473,6 +518,7 @@ mod tests {
     #[test]
     fn an_expired_grant_gives_nothing() {
         let peer = peer(vec![Grant {
+            context: false,
             organization: "Gurren".to_owned(),
             capabilities: vec![Capability::Tasks],
             expires: Some("2026-12-22T12:00:00Z".to_owned()),
@@ -494,6 +540,7 @@ mod tests {
     #[test]
     fn a_session_grant_applies_only_to_requests_of_that_session() {
         let grant = |session: Option<&str>, capability| Grant {
+            context: false,
             organization: "Gurren".to_owned(),
             capabilities: vec![capability],
             expires: None,
@@ -521,6 +568,7 @@ mod tests {
     #[test]
     fn a_grant_narrowed_to_projects_covers_only_those() {
         let peer = peer(vec![Grant {
+            context: false,
             organization: "Gurren".to_owned(),
             capabilities: vec![Capability::Workspace],
             expires: None,
@@ -535,6 +583,7 @@ mod tests {
     #[test]
     fn share_grants_name_shares_per_project_and_expire() {
         let grant = |shares: Vec<&str>, expires: Option<&str>| Grant {
+            context: false,
             organization: "acme".to_owned(),
             capabilities: vec![Capability::Shares],
             expires: expires.map(str::to_owned),
@@ -565,6 +614,7 @@ mod tests {
         assert_eq!(expired.shares("acme", "billing", NOW), None);
         let context_only = super::Peer {
             grants: vec![Grant {
+                context: false,
                 capabilities: vec![Capability::Context],
                 ..grant(vec!["eng"], None)
             }],

@@ -748,6 +748,7 @@ mod tests {
         let server = Node::new("server-a");
         let client = Node::new("client-a");
         let grants = vec![Grant {
+            context: false,
             organization: "Gurren".to_owned(),
             capabilities: vec![Capability::Context],
             expires: None,
@@ -829,6 +830,7 @@ mod tests {
             address: "x".to_owned(),
             fingerprint: String::new(),
             grants: vec![Grant {
+                context: false,
                 organization: "Gurren".to_owned(),
                 capabilities: vec![Capability::Tasks],
                 expires: None,
@@ -1147,6 +1149,19 @@ mod tests {
     }
 
     #[test]
+    fn context_tasks_come_from_my_machines_and_from_foreign_peers_granted_them() {
+        use igris::domain::peer::Relation;
+        let bare = Peer {
+            id: "vps".to_owned(),
+            address: "127.0.0.1:1".to_owned(),
+            fingerprint: format!("sha256:{}", "a".repeat(64)),
+            grants: Vec::new(),
+        };
+        assert!(tasks::context_allowed(&bare, Relation::Mine, "acme"));
+        assert!(!tasks::context_allowed(&bare, Relation::Foreign, "acme"));
+    }
+
+    #[test]
     fn secrets_go_to_my_machines_and_to_foreign_peers_only_where_allowed() {
         let dir = std::env::temp_dir().join(format!("igris-peer-gift-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
@@ -1177,6 +1192,84 @@ mod tests {
             "web"
         ));
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_foreign_peer_starts_context_tasks_only_where_its_grant_says_so() {
+        let client = Node::new("client-ctx");
+        let (scratch, identity, (address, shutdown, handle)) =
+            task_node("peer-context", &client, "\"tasks\"");
+        let space = scratch.dir.join("space");
+        igris::application::space::init(
+            &space,
+            igris::domain::space::WorkspaceKind::Personal,
+            "Doni",
+        )
+        .expect("space");
+        let folder = space.join("contexts/acme");
+        fs::create_dir_all(&folder).expect("folder");
+        fs::write(
+            folder.join("context.toml"),
+            "type = \"context\"\nschema = 1\nid = \"acme\"\nkind = \"client\"\n",
+        )
+        .expect("context");
+        igris::application::space::check(&space).expect("check");
+        let registry_path = scratch.dir.join("registry.toml");
+        let text = fs::read_to_string(&registry_path).expect("registry");
+        fs::write(
+            &registry_path,
+            format!("{text}[workspace]\npath = '{}'\n", space.display()),
+        )
+        .expect("workspace");
+        let server = Peer {
+            id: "server".to_owned(),
+            address,
+            fingerprint: identity.fingerprint(),
+            grants: Vec::new(),
+        };
+        let for_context = r#"{"harness":"fake","context":"acme","title":"t","instruction":"go"}"#;
+        let (status, body) = call(
+            &client,
+            &server,
+            "POST",
+            "/peer/v1/tasks",
+            Some(for_context),
+        );
+        assert_eq!(status, 404, "a tasks grant without context: {body}");
+        let text = fs::read_to_string(&registry_path).expect("registry");
+        fs::write(
+            &registry_path,
+            text.replace(
+                "capabilities = [\"tasks\"]\n",
+                "capabilities = [\"tasks\"]\ncontext = true\n",
+            ),
+        )
+        .expect("context grant");
+        let (status, task) = call(
+            &client,
+            &server,
+            "POST",
+            "/peer/v1/tasks",
+            Some(for_context),
+        );
+        assert_eq!(status, 201, "{task}");
+        assert_eq!(task["project"], igris::domain::context::CONTEXT_PLACE);
+        assert_eq!(task["organization"], "acme");
+        let other = for_context.replace("acme", "nobody");
+        assert_eq!(
+            call(&client, &server, "POST", "/peer/v1/tasks", Some(&other)).0,
+            404
+        );
+        let id = task["id"].as_str().expect("id").to_owned();
+        let _ = call(
+            &client,
+            &server,
+            "DELETE",
+            &format!("/peer/v1/tasks/{id}"),
+            None,
+        );
+        shutdown.notify_one();
+        handle.join().expect("join");
     }
 
     #[test]
@@ -1224,19 +1317,6 @@ mod tests {
             Some(r#"{"text":"hi"}"#),
         );
         assert_eq!(status, 403, "messaged without a control grant");
-        let for_context = r#"{"harness":"fake","context":"acme","title":"t","instruction":"go"}"#;
-        assert_eq!(
-            call(
-                &client,
-                &server,
-                "POST",
-                "/peer/v1/tasks",
-                Some(for_context)
-            )
-            .0,
-            403,
-            "no context task from a peer yet"
-        );
         let elsewhere = SPAWN.replace("\"go\"", "\"go\",\"organization\":\"OBAAS\"");
         assert_eq!(
             call(&client, &server, "POST", "/peer/v1/tasks", Some(&elsewhere)).0,

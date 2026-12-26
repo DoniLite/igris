@@ -150,6 +150,39 @@ pub fn grant(
     Ok(ends)
 }
 
+/// Lets (with `on`) or stops a peer starting tasks for a context of
+/// `organization` with no project (spec 0027 C3): the `context` field of
+/// its node grant for that organization, which must give `tasks`.
+pub fn set_context(
+    registry_path: &Path,
+    peer_id: &str,
+    organization: &str,
+    on: bool,
+) -> Result<(), String> {
+    registry_file::update(registry_path, |document| {
+        let peer = peer_table(document, peer_id)?;
+        let grants = grants(peer)?;
+        let grant = grants
+            .iter_mut()
+            .find(|grant| {
+                grant.get("organization").and_then(Item::as_str) == Some(organization)
+                    && grant.get("session").is_none()
+            })
+            .ok_or_else(|| format!("{peer_id} has no grant for {organization}"))?;
+        if on && !capabilities_of(grant).contains(&Capability::Tasks) {
+            return Err(format!(
+                "{peer_id} may not start tasks for {organization}: grant `tasks` first"
+            ));
+        }
+        if on {
+            grant["context"] = value(true);
+        } else {
+            grant.remove("context");
+        }
+        Ok(())
+    })
+}
+
 /// Takes capabilities back: all of them for every organization when
 /// `organization` is `None`, all of one organization's when `capabilities`
 /// is empty.
@@ -369,6 +402,75 @@ mod tests {
             "2026-01-01T00:00:00Z"
         ));
         assert!(!peer.allows("OBAAS", "app", Capability::Tasks, "2026-01-01T00:00:00Z"));
+    }
+
+    #[test]
+    fn context_tasks_are_granted_apart_on_a_tasks_grant() {
+        let fixture = Fixture::new("context-grant");
+        add_peer(&fixture.path(), &cloud(), false).expect("pair");
+        let now = "2026-01-01T00:00:00Z";
+        let give = |capabilities: &[Capability]| {
+            grant(
+                &fixture.path(),
+                "cloud-1",
+                &GrantChange {
+                    organization: "acme",
+                    capabilities,
+                    expires: None,
+                    projects: &[],
+                    shares: &[],
+                    session: None,
+                },
+                now,
+            )
+            .expect("grant");
+        };
+        give(&[Capability::Context]);
+        let refused = set_context(&fixture.path(), "cloud-1", "acme", true).expect_err("no tasks");
+        assert!(refused.contains("tasks"), "{refused}");
+        assert!(
+            set_context(&fixture.path(), "cloud-1", "other", true).is_err(),
+            "no grant"
+        );
+        give(&[Capability::Tasks]);
+        let peer = |path: &Path| {
+            registry::load(path)
+                .expect("valid")
+                .peer("cloud-1")
+                .cloned()
+                .expect("peer")
+        };
+        assert!(
+            !peer(&fixture.path()).allows_context("acme", now),
+            "off by default"
+        );
+        set_context(&fixture.path(), "cloud-1", "acme", true).expect("on");
+        assert!(peer(&fixture.path()).allows_context("acme", now));
+        assert!(!peer(&fixture.path()).allows_context("other", now));
+        set_context(&fixture.path(), "cloud-1", "acme", false).expect("off");
+        assert!(!peer(&fixture.path()).allows_context("acme", now));
+        assert!(
+            peer(&fixture.path()).allows("acme", "app", Capability::Tasks, now),
+            "the tasks grant stays"
+        );
+        grant(
+            &fixture.path(),
+            "cloud-1",
+            &GrantChange {
+                organization: "solo",
+                capabilities: &[Capability::Tasks],
+                expires: None,
+                projects: &[],
+                shares: &[],
+                session: Some("t-1"),
+            },
+            now,
+        )
+        .expect("session grant");
+        assert!(
+            set_context(&fixture.path(), "cloud-1", "solo", true).is_err(),
+            "a session grant never carries context tasks"
+        );
     }
 
     #[test]
