@@ -429,3 +429,163 @@ fn a_plain_remote_server_or_a_command_starts_as_before() {
         Ok(Start::Command(launch)) if launch.program == "npx"
     ));
 }
+
+fn shared(id: &str, command: &str, secrets: &[&str]) -> crate::application::org::SharedServer {
+    let listed: Vec<String> = secrets.iter().map(|s| format!("\"{s}\"")).collect();
+    let text = format!(
+        "type = \"mcp\"\nschema = 1\nid = \"{id}\"\ncommand = [\"{command}\", \"--stdio\"]\nsecrets = [{}]\n",
+        listed.join(", ")
+    );
+    let variables: BTreeMap<String, String> = secrets
+        .iter()
+        .map(|s| ((*s).to_owned(), format!("{}_TOKEN", s.to_uppercase())))
+        .collect();
+    crate::application::org::SharedServer {
+        id: id.to_owned(),
+        digest: crate::application::org::server_digest(&text, &variables),
+        text,
+        variables,
+    }
+}
+
+fn acme_project(m: &Machine) -> crate::domain::registry::Project {
+    fs::create_dir_all(m.root.join("organizations")).expect("organizations");
+    fs::write(
+        m.root.join("organizations/acme.toml"),
+        "type = \"organization\"\nschema = 1\nid = \"acme\"\n",
+    )
+    .expect("acme");
+    fs::write(
+        m.root.join("contexts/work/projects/billing.toml"),
+        "type = \"project\"\nschema = 1\nid = \"billing\"\nremote = \"r\"\norganization = \"acme\"\n",
+    )
+    .expect("billing");
+    space::check(&m.root).expect("check");
+    project("billing", "acme")
+}
+
+#[test]
+fn a_shared_server_runs_with_the_contributor_s_organization_secrets_only() {
+    let m = machine("shared-run");
+    let billing = acme_project(&m);
+    secret(
+        &m,
+        "penpot",
+        Some("organization:acme"),
+        "MY_PENPOT",
+        "tok-1",
+    );
+    secret(&m, "personal", None, "PERSONAL", "mine-2");
+    let Start::Command(launch) = start_shared(
+        &m.root,
+        &m.state,
+        &m.os,
+        &shared("penpot", "npx", &["penpot"]),
+        "acme",
+        &billing,
+    )
+    .expect("start") else {
+        panic!("a command server");
+    };
+    assert_eq!(launch.program, "npx");
+    assert_eq!(launch.args, ["--stdio"]);
+    assert_eq!(
+        launch.env,
+        [("PENPOT_TOKEN".to_owned(), "tok-1".to_owned())],
+        "the organization's variable, the contributor's value"
+    );
+    let error = start_shared(
+        &m.root,
+        &m.state,
+        &m.os,
+        &shared("leaky", "npx", &["personal"]),
+        "acme",
+        &billing,
+    )
+    .expect_err("a secret scoped all");
+    assert!(
+        error.contains("leaky") && error.contains("personal") && error.contains("all"),
+        "{error}"
+    );
+    let error = start_shared(
+        &m.root,
+        &m.state,
+        &m.os,
+        &shared("other", "npx", &["figma"]),
+        "acme",
+        &billing,
+    )
+    .expect_err("not declared here");
+    assert!(error.contains("igris secret set figma"), "{error}");
+    let error = start_shared(
+        &m.root,
+        &m.state,
+        &m.os,
+        &shared("local", "./run.sh", &[]),
+        "acme",
+        &billing,
+    )
+    .expect_err("a relative program");
+    assert!(error.contains("./run.sh"), "{error}");
+    let error = start_shared(
+        &m.root,
+        &m.state,
+        &m.os,
+        &shared("written", "tok-1-cli", &["penpot"]),
+        "acme",
+        &billing,
+    )
+    .expect_err("the value in the command");
+    assert!(error.contains("written in its command"), "{error}");
+}
+
+#[test]
+fn accepting_a_shared_server_shows_what_runs_and_the_secrets_to_set() {
+    let m = machine("shared-lines");
+    acme_project(&m);
+    secret(
+        &m,
+        "penpot",
+        Some("organization:acme"),
+        "MY_PENPOT",
+        "tok-1",
+    );
+    secret(&m, "personal", None, "PERSONAL", "mine-2");
+    secret(&m, "beta", Some("context:work"), "BETA", "beta-3");
+    let held = held_for(&m.root, &m.state, &m.os, "acme").expect("held");
+    assert_eq!(held, ["penpot"], "only secrets scoped to the organization");
+    let server = shared("penpot", "npx", &["penpot", "figma"]);
+    let lines = shared_lines(&server, "acme", &held).expect("lines");
+    let text = lines.join("\n");
+    assert!(text.contains("runs: npx --stdio"), "{text}");
+    assert!(text.contains(&server.digest), "{text}");
+    assert!(text.contains("penpot as $PENPOT_TOKEN: set here"), "{text}");
+    assert!(
+        text.contains("figma as $FIGMA_TOKEN: igris secret set figma --env FIGMA_TOKEN --scope organization:acme"),
+        "{text}"
+    );
+    let remote = crate::application::org::SharedServer {
+        id: "docs".to_owned(),
+        digest: "sha256:1".to_owned(),
+        text: "type = \"mcp\"\nschema = 1\nid = \"docs\"\nurl = \"https://docs.example/mcp\"\n[headers]\nAuthorization = \"Bearer {secret:docs}\"\n".to_owned(),
+        variables: BTreeMap::new(),
+    };
+    let text = shared_lines(&remote, "acme", &[])
+        .expect("remote")
+        .join("\n");
+    assert!(
+        text.contains("connects to: https://docs.example/mcp"),
+        "{text}"
+    );
+    assert!(
+        text.contains("igris secret set docs --scope organization:acme"),
+        "{text}"
+    );
+    let broken = crate::application::org::SharedServer {
+        id: "x".to_owned(),
+        digest: "sha256:2".to_owned(),
+        text: "type = \"mcp\"\n".to_owned(),
+        variables: BTreeMap::new(),
+    };
+    assert!(shared_lines(&broken, "acme", &[]).is_err());
+}

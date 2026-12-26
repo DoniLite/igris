@@ -454,6 +454,69 @@ pub fn kit_offers(
     registry_path: &std::path::Path,
     checkout: &std::path::Path,
 ) -> Option<Result<KitOffers, String>> {
+    Some(
+        offered(
+            registry_path,
+            checkout,
+            "kits",
+            |share| share.kits,
+            |kit| kit.name.clone(),
+        )?
+        .map(|(organization, kits, live)| KitOffers {
+            organization,
+            kits,
+            live,
+        }),
+    )
+}
+
+/// The MCP servers an organization's shares offer a checkout's project.
+#[derive(Debug, Clone)]
+pub struct ServerOffers {
+    pub organization: String,
+    pub servers: Vec<org::SharedServer>,
+    /// Whether the node answered now; otherwise the offers come from the
+    /// last answer kept on this machine.
+    pub live: bool,
+}
+
+/// The MCP servers the organization node of `checkout` offers its project
+/// (spec 0029 O2), kept like [`kit_offers`]. `None` when the checkout
+/// names no accepted organization node.
+pub fn server_offers(
+    registry_path: &std::path::Path,
+    checkout: &std::path::Path,
+) -> Option<Result<ServerOffers, String>> {
+    Some(
+        offered(
+            registry_path,
+            checkout,
+            "servers",
+            |share| share.servers,
+            |server| server.id.clone(),
+        )?
+        .map(|(organization, servers, live)| ServerOffers {
+            organization,
+            servers,
+            live,
+        }),
+    )
+}
+
+/// What the shares of `checkout`'s organization node offer its project,
+/// picked from each share, first share first: asked at each call and
+/// kept in `<project>.<kind>.json` beside the registry; a refusal forgets
+/// them at once, an unreachable node leaves the last answer. Returns the
+/// organization, the offers, and whether the node answered now.
+type Offered<T> = Result<(String, Vec<T>, bool), String>;
+
+fn offered<T: serde::Serialize + serde::de::DeserializeOwned>(
+    registry_path: &std::path::Path,
+    checkout: &std::path::Path,
+    kind: &str,
+    pick: impl Fn(org::Served) -> Vec<T>,
+    key: impl Fn(&T) -> String,
+) -> Option<Offered<T>> {
     let (organization, contact) = contact(registry_path, checkout)?;
     let contact = match contact {
         Ok(contact) => contact,
@@ -461,15 +524,8 @@ pub fn kit_offers(
     };
     let file = contact
         .cache_dir
-        .join(format!("{}.kits.json", contact.project));
+        .join(format!("{}.{kind}.json", contact.project));
     let path = format!("/peer/v1/shares?project={}", contact.project);
-    let offers = |kits: Vec<org::SharedKit>, live: bool| {
-        Some(Ok(KitOffers {
-            organization: organization.clone(),
-            kits,
-            live,
-        }))
-    };
     match super::request_within(
         &contact.identity,
         &contact.peer,
@@ -482,28 +538,28 @@ pub fn kit_offers(
             let answer: serde_json::Value = serde_json::from_str(&body).unwrap_or_default();
             let shares: Vec<org::Served> =
                 serde_json::from_value(answer["shares"].clone()).unwrap_or_default();
-            let mut kits: Vec<org::SharedKit> = Vec::new();
-            for kit in shares.into_iter().flat_map(|share| share.kits) {
-                if !kits.iter().any(|known| known.name == kit.name) {
-                    kits.push(kit);
+            let mut found: Vec<T> = Vec::new();
+            for item in shares.into_iter().flat_map(&pick) {
+                if !found.iter().any(|known| key(known) == key(&item)) {
+                    found.push(item);
                 }
             }
             if std::fs::create_dir_all(&contact.cache_dir).is_ok() {
-                let _ = std::fs::write(&file, json!({ "kits": kits }).to_string());
+                let _ = std::fs::write(&file, json!({ kind: found }).to_string());
             }
-            offers(kits, true)
+            Some(Ok((organization, found, true)))
         }
         Ok((403 | 404, _)) => {
             let _ = std::fs::remove_file(&file);
-            offers(Vec::new(), true)
+            Some(Ok((organization, Vec::new(), true)))
         }
         _ => {
-            let kits = std::fs::read_to_string(&file)
+            let found = std::fs::read_to_string(&file)
                 .ok()
                 .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
-                .and_then(|saved| serde_json::from_value(saved["kits"].clone()).ok())
+                .and_then(|saved| serde_json::from_value(saved[kind].clone()).ok())
                 .unwrap_or_default();
-            offers(kits, false)
+            Some(Ok((organization, found, false)))
         }
     }
 }
@@ -1258,6 +1314,74 @@ mod tests {
                 .any(|note| note.contains("did not answer")),
             "{away:?}"
         );
+    }
+
+    #[test]
+    fn shared_servers_follow_the_share_and_stay_when_the_node_is_away() {
+        let (org_dir, server, org_registry) = organization("servers", true);
+        let root = org_dir.0.join("acme");
+        put(
+            &root.join("mcp/penpot.toml"),
+            "type = \"mcp\"\nschema = 1\nid = \"penpot\"\ncommand = [\"npx\", \"penpot-mcp\"]\n",
+        );
+        put(
+            &root.join("shares/engineering.toml"),
+            "type = \"share\"\nschema = 1\nid = \"engineering\"\naudience = \"contributors\"\nprojects = [\"billing\"]\ninclude = [\"mcp/penpot.toml\"]\n",
+        );
+        put(
+            &root.join("shares/design.toml"),
+            "type = \"share\"\nschema = 1\nid = \"design\"\naudience = \"contributors\"\nprojects = [\"billing\"]\ninclude = [\"mcp/penpot.toml\"]\n",
+        );
+        let (address, shutdown, handle) = serve(&server, &org_registry);
+        let (_me, laptop, registry, checkout) = contributor_machine("servers", &server, &address);
+        let offers = || {
+            super::server_offers(&registry, &checkout)
+                .expect("named")
+                .expect("reached")
+        };
+        assert!(offers().servers.is_empty(), "not granted yet");
+        let join = r#"{"node":"laptop","person":"Doni","project":"billing","invitation":"tok"}"#;
+        let hq = target(&server, &address);
+        assert_eq!(
+            request(&laptop, &hq, "POST", "/peer/v1/join", Some(join))
+                .expect("join")
+                .0,
+            200
+        );
+        let live = offers();
+        assert_eq!(
+            (live.organization.as_str(), live.servers.len(), live.live),
+            ("acme", 1, true)
+        );
+        assert_eq!(live.servers[0].id, "penpot");
+        node::revoke(&org_registry, "laptop", Some("acme"), &[]).expect("revoke");
+        assert!(
+            offers().servers.is_empty(),
+            "a revoked share takes its servers"
+        );
+        let invitation = org::Invitation {
+            id: "i2".to_owned(),
+            token_sha256: org::token_hash("tok2"),
+            organization: "acme".to_owned(),
+            projects: vec!["billing".to_owned()],
+            shares: Vec::new(),
+            expires: None,
+            uses: 1,
+            grant_expires: None,
+        };
+        org::invite(&org::state_dir(&org_registry), invitation).expect("invite");
+        let join = r#"{"node":"laptop","person":"Doni","project":"billing","invitation":"tok2"}"#;
+        assert_eq!(
+            request(&laptop, &hq, "POST", "/peer/v1/join", Some(join))
+                .expect("join")
+                .0,
+            200
+        );
+        assert_eq!(offers().servers.len(), 1);
+        shutdown.notify_one();
+        handle.join().expect("join");
+        let away = offers();
+        assert_eq!((away.servers.len(), away.live), (1, false), "{away:?}");
     }
 
     #[test]

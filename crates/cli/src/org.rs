@@ -1,6 +1,6 @@
 //! `igris org`: organization sharing (spec 0008 §9). On the organization's
 //! node: `init`, `invite`, `requests`, `approve`, `refuse`, `revoke`. On a
-//! contributor's machine: `join`, `request`, and `shares`.
+//! contributor's machine: `join`, `request`, `shares`, and `accept-mcp`.
 
 use ::daemon::peer::{self, Identity};
 use base64::Engine;
@@ -118,6 +118,7 @@ pub(crate) fn run(command: &str, args: &[String]) -> Result<(), String> {
         }
         "join" => join(&registry_path, args),
         "request" => request(&registry_path, args),
+        "accept-mcp" => accept_mcp(&registry_path, args),
         "shares" => {
             let dir = match positional(args) {
                 Some(dir) => PathBuf::from(dir),
@@ -149,9 +150,75 @@ pub(crate) fn run(command: &str, args: &[String]) -> Result<(), String> {
             Ok(())
         }
         _ => Err(format!(
-            "unknown org command `{command}`; use init, invite, requests, approve, refuse, revoke, join, request, or shares"
+            "unknown org command `{command}`; use init, invite, requests, approve, refuse, revoke, join, request, shares, or accept-mcp"
         )),
     }
+}
+
+/// `igris org accept-mcp ID`: a person accepts, in a terminal, this
+/// version of an MCP server the organization shares with the checkout
+/// here, after seeing what it runs and the secrets it needs (spec 0029
+/// O2). Their own secrets are given to it, never the organization's.
+fn accept_mcp(registry_path: &Path, args: &[String]) -> Result<(), String> {
+    use std::io::IsTerminal;
+    let id = positional(args).ok_or("org accept-mcp needs the server's id")?;
+    let cwd = std::env::current_dir().map_err(|error| error.to_string())?;
+    let checkout = super::context::locate(registry_path, &cwd)?
+        .map(|(_, project, _)| PathBuf::from(project.path))
+        .ok_or("run it in a checkout of a registered project")?;
+    let offers = match peer::server_offers(registry_path, &checkout) {
+        None => {
+            return Err(
+                "this checkout names no organization node you accepted (see `igris project check`)"
+                    .to_owned(),
+            );
+        }
+        Some(Err(note)) => return Err(note),
+        Some(Ok(offers)) => offers,
+    };
+    let organization = offers.organization.clone();
+    let server = offers
+        .servers
+        .iter()
+        .find(|server| server.id == id)
+        .ok_or_else(|| format!("{organization} shares no mcp server `{id}` with this checkout"))?;
+    let held = match super::space::root(registry_path, args) {
+        Ok(root) => {
+            let state = super::locations(args)?.state;
+            let os = igris::adapters::keystore::Os::for_registry(registry_path);
+            igris::application::mcp::held_for(&root, &state, &os, &organization)?
+        }
+        Err(_) => Vec::new(),
+    };
+    let lines = igris::application::mcp::shared_lines(server, &organization, &held)?;
+    if !std::io::stdin().is_terminal() {
+        return Err(format!(
+            "a person accepts a shared mcp server in a terminal: run `igris org accept-mcp {id}` there"
+        ));
+    }
+    // The organization's node wrote the declaration: no control
+    // characters reach the terminal.
+    for line in &lines {
+        println!("{}", printable(line));
+    }
+    if !offers.live {
+        println!("the node did not answer: this is the last version it offered");
+    }
+    if !super::prompt::confirm(
+        &format!("Run this version of `{id}` in this checkout?"),
+        false,
+    )? {
+        println!("not accepted");
+        return Ok(());
+    }
+    igris::application::kits::accept(
+        &igris::application::mcp::accepted_path(registry_path),
+        &checkout,
+        &id,
+        &server.digest,
+    )?;
+    println!("accepted: `igris setup --apply` adds it to this checkout's harness files");
+    Ok(())
 }
 
 /// `igris org invite --project IDS [--share IDS] [--expires 7d] [--uses N] [--grant-expires 90d]`.

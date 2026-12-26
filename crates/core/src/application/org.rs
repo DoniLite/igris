@@ -47,6 +47,43 @@ pub struct Served {
     /// from `skill_files`.
     #[serde(default)]
     pub skills: Vec<SharedSkill>,
+    /// MCP servers for the project's checkouts (spec 0029 O2), each run
+    /// only once the contributor accepted its version.
+    #[serde(default)]
+    pub servers: Vec<SharedServer>,
+}
+
+/// An MCP server a share offers: its declaration, and the variable each
+/// secret it lists goes in. The contributor gives their own values.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SharedServer {
+    pub id: String,
+    /// [`server_digest`] of the declaration and variables: the version a
+    /// contributor accepts.
+    pub digest: String,
+    /// Its `mcp/<id>.toml`.
+    pub text: String,
+    #[serde(default)]
+    pub variables: std::collections::BTreeMap<String, String>,
+}
+
+/// The version of a shared server: its declaration and the variables its
+/// secrets go in, hashed together.
+pub fn server_digest(text: &str, variables: &std::collections::BTreeMap<String, String>) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(text.as_bytes());
+    for (id, variable) in variables {
+        hasher.update([0]);
+        hasher.update(id.as_bytes());
+        hasher.update([0]);
+        hasher.update(variable.as_bytes());
+    }
+    let hex: String = hasher
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    format!("sha256:{hex}")
 }
 
 /// A skill a share offers: installed in the covered checkouts only.
@@ -179,6 +216,7 @@ pub fn serve(root: &Path, project: &str, granted: &[String]) -> Result<Vec<Serve
             policies: Vec::new(),
             kits: Vec::new(),
             skills: Vec::new(),
+            servers: Vec::new(),
         };
         let mut out_of_budget = false;
         for path in &share.include {
@@ -249,6 +287,28 @@ pub fn serve(root: &Path, project: &str, granted: &[String]) -> Result<Vec<Serve
                     _ => text,
                 },
             };
+            if kind == FileType::Mcp {
+                if let Ok(file) = crate::domain::mcp::validate(&item.text) {
+                    let declared = crate::application::secrets::variables(root)?;
+                    let variables: std::collections::BTreeMap<String, String> = file
+                        .secrets
+                        .iter()
+                        .filter_map(|id| {
+                            declared
+                                .iter()
+                                .find(|(known, _)| known == id)
+                                .map(|(_, variable)| (id.clone(), variable.clone()))
+                        })
+                        .collect();
+                    answer.servers.push(SharedServer {
+                        id: file.id,
+                        digest: server_digest(&item.text, &variables),
+                        text: item.text,
+                        variables,
+                    });
+                }
+                continue;
+            }
             match kind {
                 FileType::Rules => answer.rules.push(item),
                 FileType::Document => answer.documents.push(item),
@@ -951,6 +1011,63 @@ mod tests {
                 "{project} {granted:?}"
             );
         }
+    }
+
+    #[test]
+    fn a_share_offers_its_mcp_servers_with_the_variables_of_their_secrets() {
+        let dir = temp("serve-mcp");
+        let root = organization(&dir.0);
+        put(
+            &root.join("mcp/penpot.toml"),
+            "type = \"mcp\"\nschema = 1\nid = \"penpot\"\ncommand = [\"npx\", \"penpot-mcp\"]\nsecrets = [\"penpot\"]\nscope = \"organization:acme\"\n",
+        );
+        put(
+            &root.join("mcp/docs.toml"),
+            "type = \"mcp\"\nschema = 1\nid = \"docs\"\nurl = \"https://docs.example/mcp\"\n",
+        );
+        put(
+            &root.join("secrets/figma.toml"),
+            "type = \"secret\"\nschema = 1\nid = \"figma\"\nscope = \"organization:acme\"\nenv = \"FIGMA_TOKEN\"\n",
+        );
+        put(
+            &root.join("secrets/penpot.toml"),
+            "type = \"secret\"\nschema = 1\nid = \"penpot\"\nscope = \"organization:acme\"\nenv = \"PENPOT_TOKEN\"\n",
+        );
+        put(
+            &root.join("shares/engineering.toml"),
+            "type = \"share\"\nschema = 1\nid = \"engineering\"\naudience = \"contributors\"\nprojects = [\"billing\"]\ninclude = [\"mcp/penpot.toml\", \"mcp/docs.toml\", \"secrets/penpot.toml\"]\n",
+        );
+        space::check(&root).expect("catalog");
+        let served = serve(&root, "billing", &[]).expect("serve");
+        let ids: Vec<&str> = served[0]
+            .servers
+            .iter()
+            .map(|server| server.id.as_str())
+            .collect();
+        assert_eq!(ids, ["penpot", "docs"]);
+        let penpot = &served[0].servers[0];
+        assert_eq!(
+            penpot.variables,
+            [("penpot".to_owned(), "PENPOT_TOKEN".to_owned())]
+                .into_iter()
+                .collect::<std::collections::BTreeMap<_, _>>()
+        );
+        assert!(penpot.text.contains("penpot-mcp"));
+        assert!(penpot.digest.starts_with("sha256:"), "{}", penpot.digest);
+        assert_ne!(penpot.digest, served[0].servers[1].digest);
+        assert!(
+            served[0].policies.is_empty() && served[0].documents.is_empty(),
+            "a secret's description is never served"
+        );
+        let mut changed = penpot.clone();
+        changed
+            .variables
+            .insert("penpot".to_owned(), "OTHER".to_owned());
+        assert_ne!(
+            server_digest(&changed.text, &changed.variables),
+            penpot.digest,
+            "another variable is another version"
+        );
     }
 
     #[test]

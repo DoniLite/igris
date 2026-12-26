@@ -171,18 +171,36 @@ fn project_wanted(
         })
         .transpose()?;
     let chosen = super::setup::chosen_harnesses(args)?;
+    let all: Vec<String> = mcp::servers(root)?
+        .into_iter()
+        .filter(|(entry, _)| entry.scope.clone().unwrap_or(Scope::All) == Scope::All)
+        .map(|(_, file)| file.id)
+        .collect();
+    let accepted_file = mcp::accepted_path(&places.registry);
     let mut wanted = Vec::new();
     let mut notes = Vec::new();
     for project in &loaded.projects {
-        let servers: Vec<Server> = scoped
+        let mut servers: Vec<Server> = scoped
             .iter()
             .filter(|(scope, _)| igris::application::context::covers(scope, project))
             .map(|(_, server)| server.clone())
             .collect();
+        let checkout = Path::new(&project.path);
+        // What the project's organization shares (spec 0029 O2), after
+        // the person's own servers.
+        if let Some(Ok(offers)) = ::daemon::peer::server_offers(&places.registry, checkout) {
+            let mut own: Vec<String> = servers.iter().map(|server| server.id.clone()).collect();
+            own.extend(all.iter().cloned());
+            let accepted = |id: &str, digest: &str| {
+                igris::application::kits::is_accepted(&accepted_file, checkout, id, digest)
+            };
+            let (shared, said) = shared_servers(&offers, &project.id, checkout, &own, &accepted);
+            servers.extend(shared);
+            notes.extend(said);
+        }
         if servers.is_empty() {
             continue;
         }
-        let checkout = Path::new(&project.path);
         for known in harnesses::ALL.iter() {
             let Some(format) = known.mcp else {
                 continue;
@@ -241,6 +259,50 @@ fn project_wanted(
     notes.sort();
     notes.dedup();
     Ok((wanted, notes))
+}
+
+/// The servers `offers` brings to `project`'s checkout: each one the
+/// person accepted in this version and named by none of their own
+/// servers (`own`), with a note for each other one.
+fn shared_servers(
+    offers: &::daemon::peer::ServerOffers,
+    project: &str,
+    checkout: &Path,
+    own: &[String],
+    accepted: &dyn Fn(&str, &str) -> bool,
+) -> (Vec<Server>, Vec<String>) {
+    let organization = &offers.organization;
+    let mut servers = Vec::new();
+    let mut notes = Vec::new();
+    for offered in &offers.servers {
+        let id = &offered.id;
+        let shares = format!("{organization} shares mcp server `{id}` with project {project}");
+        let file = match igris::domain::mcp::validate(&offered.text) {
+            Ok(file) if file.id == *id => file,
+            _ => {
+                notes.push(format!("{shares}: its declaration cannot be read"));
+                continue;
+            }
+        };
+        if own.contains(id) {
+            notes.push(format!(
+                "{shares}: not installed, you have a server named `{id}`"
+            ));
+            continue;
+        }
+        if !accepted(id, &offered.digest) {
+            notes.push(format!(
+                "{shares}: accept it with `igris org accept-mcp {id}` in {}",
+                checkout.display().to_string().replace('\\', "/")
+            ));
+            continue;
+        }
+        servers.push(Server {
+            url: file.url.clone().filter(|_| !file.relayed()),
+            id: file.id,
+        });
+    }
+    (servers, notes)
 }
 
 #[cfg(test)]

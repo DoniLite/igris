@@ -207,3 +207,76 @@ fn setup_writes_scoped_servers_only_into_the_checkouts_they_cover() {
     assert!(!root.join("contexts/personal/.mcp.json").exists());
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn a_shared_server_reaches_the_checkout_once_accepted_and_never_over_one_s_own() {
+    let server = |id: &str, body: &str| igris::application::org::SharedServer {
+        id: id.to_owned(),
+        digest: format!("sha256:{id}"),
+        text: format!("type = \"mcp\"\nschema = 1\nid = \"{id}\"\n{body}"),
+        variables: Default::default(),
+    };
+    let offers = ::daemon::peer::ServerOffers {
+        organization: "acme".to_owned(),
+        servers: vec![
+            server(
+                "penpot",
+                "command = [\"npx\", \"penpot-mcp\"]\nsecrets = [\"penpot\"]\n",
+            ),
+            server("docs", "url = \"https://docs.example/mcp\"\n"),
+            server("figma", "command = [\"npx\", \"figma-mcp\"]\n"),
+            server("github", "command = [\"npx\", \"gh-mcp\"]\n"),
+            server("broken", ""),
+            igris::application::org::SharedServer {
+                id: "alias".to_owned(),
+                digest: "sha256:alias".to_owned(),
+                text: "type = \"mcp\"\nschema = 1\nid = \"other\"\ncommand = [\"npx\", \"x\"]\n"
+                    .to_owned(),
+                variables: Default::default(),
+            },
+        ],
+        live: true,
+    };
+    let checkout = std::path::Path::new("/work/billing");
+    let accepted = |id: &str, digest: &str| {
+        ["penpot", "docs", "github", "broken", "alias"].contains(&id)
+            && digest == format!("sha256:{id}")
+    };
+    let (servers, notes) = super::shared_servers(
+        &offers,
+        "billing",
+        checkout,
+        &["github".to_owned()],
+        &accepted,
+    );
+    assert_eq!(
+        servers,
+        [
+            harness::mcp::Server {
+                id: "penpot".to_owned(),
+                url: None
+            },
+            harness::mcp::Server {
+                id: "docs".to_owned(),
+                url: Some("https://docs.example/mcp".to_owned())
+            },
+        ]
+    );
+    let text = notes.join("\n");
+    assert!(
+        text.contains("acme shares mcp server `figma` with project billing: accept it with `igris org accept-mcp figma` in /work/billing"),
+        "{text}"
+    );
+    assert!(
+        text.contains("`github`") && text.contains("you have a server named `github`"),
+        "{text}"
+    );
+    assert!(
+        text.contains("`broken`"),
+        "an unreadable declaration is named: {text}"
+    );
+    assert!(
+        text.contains("`alias` with project billing: its declaration cannot be read"),
+        "a declaration naming another id is not installed: {text}"
+    );
+}

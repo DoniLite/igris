@@ -277,16 +277,185 @@ pub fn start(
             missing.join("\n")
         ));
     }
-    let url = mcp::fill(file.url.as_deref().unwrap_or_default(), &value, true)?;
+    relay(&file, &value).map(Start::Relay)
+}
+
+/// The relay to remote server `file`, its URL and headers filled with
+/// `value` of each secret they name.
+fn relay(file: &McpFile, value: &dyn Fn(&str) -> Option<String>) -> Result<Relay, String> {
+    let url = mcp::fill(file.url.as_deref().unwrap_or_default(), value, true)?;
     let headers = file
         .headers
         .iter()
-        .map(|(name, template)| Ok((name.clone(), mcp::fill(template, &value, false)?)))
+        .map(|(name, template)| Ok((name.clone(), mcp::fill(template, value, false)?)))
         .collect::<Result<Vec<_>, String>>()?;
-    Ok(Start::Relay(Relay {
+    Ok(Relay {
         url,
         headers,
         secrets: file.named_secrets(),
+    })
+}
+
+/// The program of server `file`'s command: a name on PATH or an absolute
+/// path outside the workspace at `root`.
+fn checked_program<'a>(root: &Path, file: &'a McpFile) -> Result<&'a [String], String> {
+    let Some(command) = file
+        .command
+        .as_deref()
+        .filter(|command| !command.is_empty())
+    else {
+        return Err(format!(
+            "mcp server `{}` is remote ({}): the harness connects to it, nothing to start",
+            file.id,
+            file.url.as_deref().unwrap_or_default()
+        ));
+    };
+    let program = &command[0];
+    if Path::new(program).components().count() > 1 && !Path::new(program).is_absolute() {
+        return Err(format!(
+            "`{program}`: name a program on PATH or an absolute path, never one inside the workspace"
+        ));
+    }
+    if Path::new(program).starts_with(root) {
+        return Err(format!(
+            "`{program}` is inside the workspace: Igris never runs it"
+        ));
+    }
+    Ok(command)
+}
+
+/// Where this machine records the shared MCP server versions the person
+/// accepted (spec 0029 O2): beside the registry.
+pub fn accepted_path(registry_path: &Path) -> std::path::PathBuf {
+    registry_path
+        .parent()
+        .unwrap_or(Path::new("."))
+        .join("mcp-accepted.json")
+}
+
+/// The ids of the secrets this machine holds that a server shared by
+/// `organization` may receive: those scoped to that organization or its
+/// context.
+pub fn held_for(
+    root: &Path,
+    state: &Path,
+    os: &dyn Keystore,
+    organization: &str,
+) -> Result<Vec<String>, String> {
+    let origin = secrets::KitOrigin::Organization(organization);
+    Ok(secrets::list(root, state, os)?
+        .into_iter()
+        .filter(|listed| listed.state != secrets::State::Missing && origin.allows(&listed.scope))
+        .map(|listed| listed.id)
+        .collect())
+}
+
+/// What `igris org accept-mcp` shows of a server `organization` shares:
+/// its version, what it runs or connects to, and each secret it needs,
+/// set here (`held`) or with the command that sets it.
+pub fn shared_lines(
+    server: &crate::application::org::SharedServer,
+    organization: &str,
+    held: &[String],
+) -> Result<Vec<String>, String> {
+    let file = mcp::validate(&server.text)
+        .map_err(|error| format!("mcp server `{}` from {organization}: {error}", server.id))?;
+    let mut lines = vec![format!(
+        "mcp server {} shared by {organization}, version {}",
+        file.id, server.digest
+    )];
+    match (&file.command, &file.url) {
+        (Some(command), _) => lines.push(format!("  runs: {}", command.join(" "))),
+        (None, Some(url)) => lines.push(format!("  connects to: {url}")),
+        (None, None) => {}
+    }
+    for (name, value) in &file.env {
+        lines.push(format!("  sets ${name}={value}"));
+    }
+    let mut wanted = file.secrets.clone();
+    for id in file.named_secrets() {
+        if !wanted.contains(&id) {
+            wanted.push(id);
+        }
+    }
+    for id in &wanted {
+        let variable = server.variables.get(id);
+        let named = variable
+            .map(|env| format!(" as ${env}"))
+            .unwrap_or_default();
+        let state = if held.contains(id) {
+            "set here".to_owned()
+        } else {
+            let env = variable
+                .map(|env| format!(" --env {env}"))
+                .unwrap_or_default();
+            format!("igris secret set {id}{env} --scope organization:{organization}")
+        };
+        lines.push(format!("  secret {id}{named}: {state}"));
+    }
+    Ok(lines)
+}
+
+/// What `igris mcp run` starts for a server `organization` shares with
+/// `project`: its command with the contributor's own values of the
+/// secrets it lists, in the variables the organization named, or a relay
+/// to its remote server. Only secrets scoped to that organization are
+/// given.
+pub fn start_shared(
+    root: &Path,
+    state: &Path,
+    os: &dyn Keystore,
+    server: &crate::application::org::SharedServer,
+    organization: &str,
+    project: &Project,
+) -> Result<Start, String> {
+    let file = mcp::validate(&server.text)
+        .map_err(|error| format!("mcp server `{}` from {organization}: {error}", server.id))?;
+    let id = file.id.clone();
+    let mut wanted = file.secrets.clone();
+    for named in file.named_secrets() {
+        if !wanted.contains(&named) {
+            wanted.push(named);
+        }
+    }
+    let given = secrets::for_kit(
+        root,
+        state,
+        os,
+        Some(project),
+        &wanted,
+        secrets::KitOrigin::Organization(organization),
+    )
+    .map_err(|error| format!("mcp server `{id}` not started: {error}"))?;
+    let value = |wanted: &str| {
+        given
+            .iter()
+            .find(|secret| secret.id == wanted)
+            .map(|secret| secret.value.clone())
+    };
+    if file.relayed() {
+        return relay(&file, &value).map(Start::Relay);
+    }
+    let command = checked_program(root, &file)?;
+    let mut env = file.env.clone();
+    for secret in &given {
+        if !secret.value.is_empty() && command.iter().any(|word| word.contains(&secret.value)) {
+            return Err(format!(
+                "mcp server `{id}` not started: the value of secret `{}` is written in its command",
+                secret.id
+            ));
+        }
+        let variable = server
+            .variables
+            .get(&secret.id)
+            .cloned()
+            .unwrap_or_else(|| secret.env.clone());
+        env.insert(variable, secret.value.clone());
+    }
+    Ok(Start::Command(Launch {
+        program: command[0].clone(),
+        args: command[1..].to_vec(),
+        env: env.into_iter().collect(),
     }))
 }
 
@@ -302,6 +471,12 @@ pub fn launch(
 ) -> Result<Launch, String> {
     let file = covered(root, id, project)?;
     command(root, state, os, &file, project)
+}
+
+/// Whether one of the workspace's servers is `id` and its scope covers
+/// `project`.
+pub fn covers(root: &Path, id: &str, project: Option<&Project>) -> bool {
+    covered(root, id, project).is_ok()
 }
 
 /// Server `id`, when its scope covers `project`.
@@ -340,23 +515,8 @@ fn command(
     project: Option<&Project>,
 ) -> Result<Launch, String> {
     let id = &file.id;
-    let Some(command) = &file.command else {
-        return Err(format!(
-            "mcp server `{id}` is remote ({}): the harness connects to it, nothing to start",
-            file.url.as_deref().unwrap_or_default()
-        ));
-    };
+    let command = checked_program(root, file)?;
     let program = &command[0];
-    if Path::new(program).components().count() > 1 && !Path::new(program).is_absolute() {
-        return Err(format!(
-            "`{program}`: name a program on PATH or an absolute path, never one inside the workspace"
-        ));
-    }
-    if Path::new(program).starts_with(root) {
-        return Err(format!(
-            "`{program}` is inside the workspace: Igris never runs it"
-        ));
-    }
     let gift = secrets::for_place(root, state, os, project)?;
     let mut env: BTreeMap<String, String> = file.env.clone();
     let mut missing = Vec::new();

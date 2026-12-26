@@ -507,11 +507,13 @@ igris org revoke NODE
 igris org join CODE [--project ID] [--name NAME] [--address HOST:PORT]
 igris org request [DIR] [--name NAME] [--address HOST:PORT]
 igris org shares [DIR]
+igris org accept-mcp ID
 ```
 
 - `igris org init` makes this node serve an organization; `igris org invite` writes an invitation code (`--uses`, `--expires`), `--share` names what contributors receive and `--grant-expires` how long.
 - A contributor runs `igris org join CODE` or, from a checkout whose `.igris/` names the node, `igris org request`; an admin sees `igris org requests` and decides with `igris org approve`, `igris org refuse`, or later `igris org revoke`.
 - `igris org shares` shows what the organization serves to the current checkout.
+- `igris org accept-mcp ID`, in a terminal in the checkout, shows what an MCP server the organization shares runs or connects to and the secrets it needs, then accepts that version; `igris setup --apply` then adds it to the checkout's harness files. It runs with your own values of secrets scoped to the organization (`igris secret set ID --env NAME --scope organization:ORG`).
 
 ## Policies and hooks
 

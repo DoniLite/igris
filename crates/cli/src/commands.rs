@@ -706,6 +706,12 @@ pub(crate) const COMMANDS: &[Command] = &[
         summary: "Show what an organization shares with you.",
     },
     Command {
+        form: "org accept-mcp ID",
+        topic: Topic::Workspace,
+        common: false,
+        summary: "Accept an MCP server an organization shares.",
+    },
+    Command {
         form: "space migrate [--apply]",
         topic: Topic::Workspace,
         common: false,
