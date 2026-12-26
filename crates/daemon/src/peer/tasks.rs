@@ -52,6 +52,14 @@ async fn spawn(
             );
         }
     };
+    // A context task from a peer needs the grant's `context` field (spec
+    // 0027 C3), which this node does not offer yet.
+    if request.context.is_some() {
+        return error(
+            StatusCode::FORBIDDEN,
+            "this node does not take context tasks from peers yet",
+        );
+    }
     let outcome = tokio::task::spawn_blocking(move || {
         let tasks = service(&state)?;
         let registry = registry::load_if_exists(&state.registry_path)

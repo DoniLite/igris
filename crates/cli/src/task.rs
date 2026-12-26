@@ -59,10 +59,21 @@ pub(crate) fn run(command: &str, args: &[String]) -> Result<(), String> {
             };
             let mut body = json!({
                 "harness": required("--harness")?,
-                "project": required("--project")?,
                 "title": required("--title")?,
                 "instruction": instruction,
             });
+            // A project, or a context of the workspace (spec 0027 C3).
+            match (
+                option_value(args, "--project"),
+                option_value(args, "--context"),
+            ) {
+                (Some(project), None) => body["project"] = json!(project),
+                (None, Some(context)) => body["context"] = json!(context),
+                (Some(_), Some(_)) => {
+                    return Err("task spawn takes --project or --context, not both".to_owned());
+                }
+                (None, None) => return Err("task spawn needs --project or --context".to_owned()),
+            }
             if let Some(base) = option_value(args, "--base") {
                 body["base"] = json!(base);
             }

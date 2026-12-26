@@ -59,6 +59,16 @@ pub(super) fn resolve(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+/// The context of the Igris context task this runs in (spec 0027 C3): the
+/// daemon names the reserved project id in `IGRIS_PROJECT` and the
+/// context in `IGRIS_CONTEXT`, with `IGRIS_TASK_ID`.
+pub(super) fn task_context(variable: impl Fn(&str) -> Option<String>) -> Option<String> {
+    variable("IGRIS_TASK_ID").filter(|id| igris::domain::task::is_task_id(id))?;
+    (variable("IGRIS_PROJECT")?.as_str() == context::CONTEXT_PLACE)
+        .then(|| variable("IGRIS_CONTEXT"))
+        .flatten()
+}
+
 /// Like `locate`, then, outside every checkout, the context place of the
 /// workspace that holds `dir` (spec 0027 C1): it stands as a project of
 /// id `CONTEXT_PLACE` in that context.
@@ -148,5 +158,44 @@ mod tests {
         );
         assert!(locate_place(&registry, &dir).expect("locate").is_none());
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_context_task_names_its_context_beside_the_reserved_project_id() {
+        let env = |pairs: &'static [(&'static str, &'static str)]| {
+            move |name: &str| {
+                pairs
+                    .iter()
+                    .find(|(key, _)| *key == name)
+                    .map(|(_, value)| (*value).to_owned())
+            }
+        };
+        let task = "20261226-120000-codex-0001";
+        assert!(igris::domain::task::is_task_id(task), "a valid task id");
+        assert_eq!(
+            task_context(env(&[
+                ("IGRIS_TASK_ID", "20261226-120000-codex-0001"),
+                ("IGRIS_PROJECT", "_context"),
+                ("IGRIS_CONTEXT", "acme"),
+            ])),
+            Some("acme".to_owned())
+        );
+        assert_eq!(
+            task_context(env(&[
+                ("IGRIS_TASK_ID", "20261226-120000-codex-0001"),
+                ("IGRIS_PROJECT", "app"),
+                ("IGRIS_CONTEXT", "acme"),
+            ])),
+            None,
+            "a project task"
+        );
+        assert_eq!(
+            task_context(env(&[
+                ("IGRIS_PROJECT", "_context"),
+                ("IGRIS_CONTEXT", "acme")
+            ])),
+            None,
+            "not in a task"
+        );
     }
 }
