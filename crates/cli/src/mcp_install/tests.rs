@@ -24,6 +24,16 @@ fn setup_registers_all_scope_servers_in_the_harness_s_own_file() {
         "type = \"mcp\"\nschema = 1\nid = \"personal\"\ncommand = [\"x\"]\nscope = \"context:personal\"\n",
     )
     .expect("scoped");
+    fs::write(
+        root.join("mcp/coolify.toml"),
+        "type = \"mcp\"\nschema = 1\nid = \"coolify\"\nurl = \"https://coolify.example.com/mcp\"\n[headers]\nAuthorization = \"Bearer {secret:coolify}\"\n",
+    )
+    .expect("relayed");
+    fs::write(
+        root.join("mcp/direct.toml"),
+        "type = \"mcp\"\nschema = 1\nid = \"direct\"\nurl = \"https://direct.example.com/mcp\"\n",
+    )
+    .expect("direct");
     space_sync::init_repo(&root).expect("repo");
     let registry = dir.join("registry.toml");
     fs::write(
@@ -57,11 +67,19 @@ fn setup_registers_all_scope_servers_in_the_harness_s_own_file() {
     let servers = user_servers(&args).expect("servers");
     assert_eq!(
         servers.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(),
-        ["gh"]
+        ["coolify", "direct", "gh"]
     );
     super::super::setup::run(&args).expect("setup");
     let config = fs::read_to_string(home.join(".codex/config.toml")).expect("config");
     assert!(config.contains("[mcp_servers.gh]"), "{config}");
+    assert!(
+        config.contains("\"mcp\", \"run\", \"coolify\"") && !config.contains("coolify.example.com"),
+        "a server given secrets runs through Igris's relay: {config}"
+    );
+    assert!(
+        config.contains("https://direct.example.com/mcp"),
+        "the harness connects to a server without secrets: {config}"
+    );
     assert!(config.contains("\"mcp\", \"run\", \"gh\""), "{config}");
     assert!(
         !config.contains("personal"),

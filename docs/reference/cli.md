@@ -292,12 +292,12 @@ MCP servers declared once in the workspace, with a scope, and registered in your
 
 ```sh
 igris mcp add ID [--scope SCOPE] [--secret ID]... [--env NAME=VALUE]... -- COMMAND ARGS...   # a stdio server
-igris mcp add ID --url URL [--scope SCOPE]                                                   # a remote server
+igris mcp add ID --url URL [--header NAME=VALUE]... [--scope SCOPE]                         # a remote server
 igris mcp list [--json]     # scope, command or URL, and whether each secret is present here
 igris mcp remove ID
 ```
 
-`--secret` names a secret declared with `igris secret set`; its value never enters the workspace or a harness file. `--env` takes plain values only: a value that looks like a secret is refused. A remote server that needs a static token header is not supported yet.
+`--secret` names a secret declared with `igris secret set`; its value never enters the workspace or a harness file. `--env` takes plain values only: a value that looks like a secret is refused. A remote server names its secrets as `{secret:ID}` in a `--header` value (`--header "Authorization=Bearer {secret:coolify}"`) or in its URL; a header or URL holding what looks like a plain token is refused.
 
 ### igris mcp run
 
@@ -306,6 +306,8 @@ igris mcp run ID [--project ID | --context ID]
 ```
 
 What the harness entries Igris writes run. Starts server `ID` for the project of the current folder (or `--project`, or the Igris task's project), or for the context folder of the workspace it is in (or `--context`), with its listed secrets and `env`, the standard streams inherited, and exits with the server's status. It refuses to start, with a message on stderr, when the server's scope does not cover the project or a listed secret is not given there.
+
+For a remote server whose headers or URL name secrets, it relays instead: it reads JSON-RPC messages on stdin, posts each to the server over Streamable HTTP with the headers filled in and the server's session id, writes the answers (JSON or event streams) to stdout, and closes the session when stdin ends. It needs `https://`, or plain `http://` to this machine, and follows no redirect. A request the server refuses (HTTP 401 or 403) gets an error answer, and stderr names the secrets, never their values.
 
 ## Kits
 

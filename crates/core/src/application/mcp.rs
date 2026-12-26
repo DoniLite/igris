@@ -1,6 +1,8 @@
 //! MCP servers kept in the workspace (spec 0018 S3): declaring one,
 //! listing and removing them, and what `igris mcp run` starts: the
-//! server's command with its listed secrets, only where its scope applies.
+//! server's command with its listed secrets, or a relay to a remote server
+//! with the secrets its headers and URL name (spec 0028 A1), only where its
+//! scope applies.
 
 use crate::application::secrets::{self, Keystore};
 use crate::application::skills::checked_scope;
@@ -48,6 +50,35 @@ impl std::fmt::Debug for Launch {
     }
 }
 
+/// What `igris mcp run` does for a server.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Start {
+    /// Starts the server's command.
+    Command(Launch),
+    /// Relays stdio messages to the remote server.
+    Relay(Relay),
+}
+
+/// A remote server with its secrets filled in. Its `Debug` never shows
+/// the URL or header values.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Relay {
+    pub url: String,
+    pub headers: Vec<(String, String)>,
+    /// The ids of the secrets given, to name one the server refuses.
+    pub secrets: Vec<String>,
+}
+
+impl std::fmt::Debug for Relay {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let names: Vec<&str> = self.headers.iter().map(|(name, _)| name.as_str()).collect();
+        f.debug_struct("Relay")
+            .field("headers", &names)
+            .field("secrets", &self.secrets)
+            .finish()
+    }
+}
+
 /// Writes `server` to `mcp/<id>.toml` and commits it; returns its path.
 /// Its scope must name a defined target and its secrets declared ones.
 pub fn add(root: &Path, server: &McpFile, machine: &str) -> Result<String, String> {
@@ -60,7 +91,7 @@ pub fn add(root: &Path, server: &McpFile, machine: &str) -> Result<String, Strin
     if let Some(scope) = &server.scope {
         checked_scope(&entries, scope).map_err(|error| format!("scope `{scope}`: {error}"))?;
     }
-    for id in &server.secrets {
+    for id in server.secrets.iter().chain(&server.named_secrets()) {
         if !entries
             .iter()
             .any(|entry| entry.file_type == FileType::Secret && entry.id.as_deref() == Some(id))
@@ -130,6 +161,14 @@ fn render(server: &McpFile) -> String {
     if let Some(scope) = &server.scope {
         table.insert("scope".to_owned(), text(scope));
     }
+    if !server.headers.is_empty() {
+        let headers: toml::Table = server
+            .headers
+            .iter()
+            .map(|(name, value)| (name.clone(), text(value)))
+            .collect();
+        table.insert("headers".to_owned(), toml::Value::Table(headers));
+    }
     toml::to_string(&table).unwrap_or_default()
 }
 
@@ -177,6 +216,7 @@ pub fn list(root: &Path, state: &Path, os: &dyn Keystore) -> Result<Vec<Server>,
             secrets: file
                 .secrets
                 .iter()
+                .chain(&file.named_secrets())
                 .map(|id| (id.clone(), held.contains(id)))
                 .collect(),
             path: entry.path,
@@ -201,6 +241,55 @@ pub fn remove(root: &Path, id: &str, machine: &str) -> Result<String, String> {
     Ok(path)
 }
 
+/// What `igris mcp run id` does for `project` (none outside a project):
+/// starts the server's command, or relays to a remote server that needs
+/// secrets. Refused where the server's scope does not apply or a secret it
+/// needs is not given.
+pub fn start(
+    root: &Path,
+    state: &Path,
+    os: &dyn Keystore,
+    id: &str,
+    project: Option<&Project>,
+) -> Result<Start, String> {
+    let file = covered(root, id, project)?;
+    if !file.relayed() {
+        return command(root, state, os, &file, project).map(Start::Command);
+    }
+    let gift = secrets::for_place(root, state, os, project)?;
+    let value = |wanted: &str| {
+        gift.given
+            .iter()
+            .find(|given| given.id == wanted)
+            .map(|given| given.value.clone())
+    };
+    let missing: Vec<String> = file
+        .named_secrets()
+        .into_iter()
+        .filter(|wanted| value(wanted).is_none())
+        .map(|wanted| format!(
+            "secret `{wanted}` is not given here (no value on this machine, or its scope does not cover this place): igris secret set {wanted}"
+        ))
+        .collect();
+    if !missing.is_empty() {
+        return Err(format!(
+            "mcp server `{id}` not started:\n{}",
+            missing.join("\n")
+        ));
+    }
+    let url = mcp::fill(file.url.as_deref().unwrap_or_default(), &value, true)?;
+    let headers = file
+        .headers
+        .iter()
+        .map(|(name, template)| Ok((name.clone(), mcp::fill(template, &value, false)?)))
+        .collect::<Result<Vec<_>, String>>()?;
+    Ok(Start::Relay(Relay {
+        url,
+        headers,
+        secrets: file.named_secrets(),
+    }))
+}
+
 /// What `igris mcp run id` starts for `project` (none outside a project):
 /// refused when the server's scope does not cover it, or when a listed
 /// secret is not given there.
@@ -211,6 +300,12 @@ pub fn launch(
     id: &str,
     project: Option<&Project>,
 ) -> Result<Launch, String> {
+    let file = covered(root, id, project)?;
+    command(root, state, os, &file, project)
+}
+
+/// Server `id`, when its scope covers `project`.
+fn covered(root: &Path, id: &str, project: Option<&Project>) -> Result<McpFile, String> {
     let (entry, file) = servers(root)?
         .into_iter()
         .find(|(_, file)| file.id == id)
@@ -234,6 +329,17 @@ pub fn launch(
             String::from(scope)
         ));
     }
+    Ok(file)
+}
+
+fn command(
+    root: &Path,
+    state: &Path,
+    os: &dyn Keystore,
+    file: &McpFile,
+    project: Option<&Project>,
+) -> Result<Launch, String> {
+    let id = &file.id;
     let Some(command) = &file.command else {
         return Err(format!(
             "mcp server `{id}` is remote ({}): the harness connects to it, nothing to start",

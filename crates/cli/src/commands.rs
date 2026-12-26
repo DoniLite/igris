@@ -490,7 +490,7 @@ pub(crate) const COMMANDS: &[Command] = &[
         summary: "Declare an MCP server that runs a command.",
     },
     Command {
-        form: "mcp add ID --url URL [--scope SCOPE]",
+        form: "mcp add ID --url URL [--header NAME=VALUE]... [--scope SCOPE]",
         topic: Topic::Skills,
         common: false,
         summary: "Declare an MCP server reached by URL.",

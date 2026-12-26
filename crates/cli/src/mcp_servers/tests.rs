@@ -41,7 +41,28 @@ fn mcp_commands_manage_and_start_a_server() {
         &with(&["bad", "--url", "https://x", "--secret", "t"]),
     )
     .unwrap_err();
-    assert!(error.contains("token"), "{error}");
+    assert!(error.contains("{secret:ID}"), "{error}");
+    let error = run(
+        "add",
+        &with(&["bad", "--url", "https://x", "--header", "Authorization"]),
+    )
+    .unwrap_err();
+    assert!(error.contains("NAME=VALUE"), "{error}");
+    let error = run(
+        "add",
+        &with(&[
+            "bad",
+            "--url",
+            "https://x",
+            "--header",
+            "Authorization=Bearer {secret:undeclared}",
+        ]),
+    )
+    .unwrap_err();
+    assert!(
+        error.contains("undeclared") && error.contains("igris secret set"),
+        "{error}"
+    );
     assert!(run("add", &with(&["nothing"])).unwrap_err().contains("--"));
     run("list", &with(&[])).expect("list");
     run("list", &with(&["--json"])).expect("list json");

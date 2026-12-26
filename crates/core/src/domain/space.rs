@@ -1050,7 +1050,7 @@ mod tests {
             ("id = \"x\"\nurl = \"ftp://x\"\n", "http"),
             (
                 "id = \"x\"\nurl = \"https://x\"\nsecrets = [\"t\"]\n",
-                "token",
+                "{secret:ID}",
             ),
             (
                 "id = \"x\"\ncommand = [\"a\"]\nenv = { PATH = \"/x\" }\n",

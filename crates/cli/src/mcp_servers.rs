@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 
 use super::{option_value, parse_path};
 
-const USAGE: &str = "usage: igris mcp add ID [--scope SCOPE] [--secret ID]... [--env NAME=VALUE]... -- COMMAND ARGS... | mcp add ID --url URL [--scope SCOPE] | mcp list [--json] | mcp remove ID | mcp run ID [--project ID]";
+const USAGE: &str = "usage: igris mcp add ID [--scope SCOPE] [--secret ID]... [--env NAME=VALUE]... -- COMMAND ARGS... | mcp add ID --url URL [--header NAME=VALUE]... [--scope SCOPE] | mcp list [--json] | mcp remove ID | mcp run ID [--project ID | --context ID]";
 
 pub(super) fn run(command: &str, args: &[String]) -> Result<(), String> {
     if command == "run" {
@@ -40,6 +40,13 @@ pub(super) fn run(command: &str, args: &[String]) -> Result<(), String> {
                     .ok_or_else(|| format!("--env takes NAME=VALUE, not `{pair}`"))?;
                 env.insert(name.to_owned(), value.to_owned());
             }
+            let mut headers = BTreeMap::new();
+            for pair in values(args, "--header") {
+                let (name, value) = pair.split_once('=').ok_or_else(|| {
+                    format!("--header takes NAME=VALUE, such as Authorization='Bearer {{secret:ID}}', not `{pair}`")
+                })?;
+                headers.insert(name.trim().to_owned(), value.to_owned());
+            }
             let server = McpFile {
                 id: id.clone(),
                 command: (!launched.is_empty()).then(|| launched.to_vec()),
@@ -47,6 +54,7 @@ pub(super) fn run(command: &str, args: &[String]) -> Result<(), String> {
                 secrets: values(args, "--secret"),
                 env,
                 scope: option_value(args, "--scope"),
+                headers,
             };
             let path = mcp::add(&root, &server, &machine)?;
             println!("mcp server {id} added: {path}");
@@ -90,8 +98,20 @@ fn start(args: &[String]) -> Result<i32, String> {
     let id = positional(args).ok_or(USAGE)?;
     let project = super::secret::project_here(&registry_path, args)?;
     let os = keystore::Os::for_registry(&registry_path);
-    let launch = mcp::launch(&root, &state, &os, &id, project.as_ref())?;
-    super::secret::launch_inherited(&launch.program, &launch.args, &launch.env)
+    match mcp::start(&root, &state, &os, &id, project.as_ref())? {
+        mcp::Start::Command(launch) => {
+            super::secret::launch_inherited(&launch.program, &launch.args, &launch.env)
+        }
+        mcp::Start::Relay(relay) => {
+            super::mcp_relay::run(
+                &relay,
+                std::io::stdin().lock(),
+                std::sync::Arc::new(std::sync::Mutex::new(std::io::stdout())),
+                std::sync::Arc::new(std::sync::Mutex::new(std::io::stderr())),
+            );
+            Ok(0)
+        }
+    }
 }
 
 /// The arguments before `--`, and the command after it.
