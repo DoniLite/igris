@@ -778,6 +778,24 @@ pub(crate) const COMMANDS: &[Command] = &[
         summary: "Run a program with the secrets of its scope.",
     },
     Command {
+        form: "secret set ID --kind ssh-key [--scope SCOPE] [--description TEXT] [--stdin | --generate]",
+        topic: Topic::Secrets,
+        common: false,
+        summary: "Keep an SSH private key, or make one, on this machine.",
+    },
+    Command {
+        form: "server list [--json]",
+        topic: Topic::Secrets,
+        common: false,
+        summary: "List the servers your workspace declares.",
+    },
+    Command {
+        form: "server pin ID",
+        topic: Topic::Secrets,
+        common: false,
+        summary: "Check a server's host key and pin it in the workspace.",
+    },
+    Command {
         form: "skill add PATH [--scope SCOPE]",
         topic: Topic::Skills,
         common: true,

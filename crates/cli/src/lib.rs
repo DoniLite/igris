@@ -32,6 +32,7 @@ mod reconcile;
 mod reference;
 mod registry;
 mod secret;
+mod server;
 mod setup;
 mod skill;
 mod skill_install;
@@ -292,6 +293,7 @@ fn dispatch(args: &[String]) -> Result<(), String> {
         [group, command, rest @ ..] if group == "org" => org::run(command, rest),
         [group, command, rest @ ..] if group == "idea" => idea::run(command, rest),
         [group, command, rest @ ..] if group == "secret" => secret::run(command, rest),
+        [group, command, rest @ ..] if group == "server" => server::run(command, rest),
         [group, command, rest @ ..] if group == "skill" => skill::run(command, rest),
         [command, rest @ ..] if command == "update" => update::run(rest),
         [command, rest @ ..] if command == "fleet" => fleet::run(rest),

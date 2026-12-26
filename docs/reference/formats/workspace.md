@@ -46,7 +46,8 @@ Files without a type are ignored: READMEs, notes, and assets can sit next to typ
 | `share` | TOML | `id`, `audience` | |
 | `kit` | TOML | `id` (or `name`) | see spec 0009 |
 | `idea` | Markdown | `id`, `status` (`review`, `ripe`, `promoted`, `dropped`) | `scope` (default `all`), `captured`, `from`, `promoted_to`, `reason` |
-| `secret` | TOML | `id`, `env` (a variable name) | `scope` (default `all`), `description`; never a value |
+| `secret` | TOML | `id`, `env` (a variable name); `kind = "ssh-key"` instead of `env` for an SSH key | `scope` (default `all`), `description`; never a value |
+| `server` | TOML | `id`, `host`, `user`, `key` (an ssh-key secret) | `port` (default 22), `host_key` (pinned with `igris server pin`), `scope` (default `all`), `description` |
 | `skill` | a folder: `SKILL.md` and its files | `SKILL.md` with `name` and `description` | `skill.toml` beside it: `scope` (default `all`), `imported_from`, `command`, `[source]` |
 | `mcp` | TOML | `id`, `command` (a list) or `url` | `secrets` (ids of declared secrets), `env` (plain values), `headers` (a remote server's, may name `{secret:ID}`), `scope` (default `all`); never a secret value |
 | `node` | TOML | `id` (the node id), `fingerprint` (`sha256:` and 64 lowercase hex digits) | `name` |
@@ -82,6 +83,26 @@ scope = "context:acme"        # default all
 - `secrets` names secrets declared with `igris secret set`; their values stay in each machine's store. A remote server takes no `secrets`: it names them as `{secret:ID}` in `[headers]` values or in its `url`, and `igris mcp run` relays to it with the values filled in. Such a server needs `https://` (plain `http://` only to this machine). Igris sets `Host`, `Accept`, `Content-Type`, `Content-Length`, `Mcp-Session-Id`, `Transfer-Encoding` and `Connection` itself.
 - A header value or a URL query holding what looks like a plain token makes the file invalid.
 - An `env` value or a `command` word that looks like a secret makes the file invalid, as does a variable Igris or the system relies on (`PATH`, `IGRIS_*`, `LD_*`, ...).
+
+## Servers
+
+A `server` file declares a machine your agents may reach over SSH. Write it to `servers/<id>.toml`:
+
+```toml
+type = "server"
+schema = 1
+id = "stalwart"
+host = "mail.example.com"
+port = 22                      # default 22
+user = "igris-audit"
+key = "mail.ssh"               # a secret of kind ssh-key
+scope = "context:infra"        # default all
+host_key = "ssh-ed25519 AAAA..."   # written by igris server pin
+```
+
+- `host` is a name or an address, and neither `host` nor `user` may start with `-`.
+- `host_key` is one public host key, `<type> <base64>`, of type `ssh-ed25519`, `ecdsa-sha2-nistp256`, `ecdsa-sha2-nistp384`, `ecdsa-sha2-nistp521`, or `ssh-rsa`. Only `igris server pin` should write it, after a person checked the fingerprint.
+- `key` names a secret declared with `igris secret set ID --kind ssh-key`. Its description holds `kind = "ssh-key"` and no `env`: an SSH key never becomes a variable.
 
 ## Your machines
 

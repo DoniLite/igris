@@ -682,6 +682,25 @@ Without `--project`, `secret run` uses the project of the Igris task it runs in,
 
 On a server without a terminal, the daemon's loopback API does the same behind its token: `POST /v1/secrets/{id}` keeps a value, `GET /v1/secrets` lists, `DELETE /v1/secrets/{id}` removes; no answer carries a value, and peers never reach it ([the HTTP API reference](../reference/api.md#secrets)). A harness calling `secret run` from its own shell goes through its own approval. Igris injects nothing into a harness's own process.
 
+## SSH keys and servers
+
+An SSH key is a secret of its own kind: it never becomes a variable, and Igris shows only its public half.
+
+```powershell
+igris secret set mail.ssh --kind ssh-key --scope context:infra --generate
+#   makes an ed25519 key and prints the public key for the server's authorized_keys
+igris secret set mail.ssh --kind ssh-key --stdin < key   # or keep a key you have (no passphrase)
+```
+
+The server itself goes in the workspace, as `servers/<id>.toml` (see [the format](../reference/formats/workspace.md#servers)), naming the key. Pin its host key once, from a terminal, after checking the fingerprint against the one the server shows (`ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` there):
+
+```powershell
+igris server pin stalwart
+igris server list
+```
+
+Give the server's account only the rights your agents need: a dedicated user, not root.
+
 A value is never typed as an argument, never written to the workspace, synced, sent to a peer or a model, or printed. No MCP tool creates or reads one.
 
 ---
@@ -1665,9 +1684,14 @@ igris secret set ID [--scope SCOPE] [--env NAME] [--description TEXT] [--stdin]
 igris secret list [--json]
 igris secret remove ID [--description]
 igris secret run [--project ID | --context ID] -- COMMAND ARGS...
+igris secret set ID --kind ssh-key [--scope SCOPE] [--description TEXT] [--stdin | --generate]
+igris server list [--json]
+igris server pin ID
 ```
 
 - `igris secret set` asks for the value (or reads it with `--stdin`); `--scope` limits it to a project, context, or organization; `--env` names the variable it becomes.
+- `igris secret set --kind ssh-key` keeps an SSH private key: an unencrypted OpenSSH ed25519 or other single key (remove a passphrase first with `ssh-keygen -p`). `--generate` makes an ed25519 key with the system's `ssh-keygen` and keeps it, leaving no copy on disk. Either way Igris prints the public key, to put in the server's `authorized_keys`, and its fingerprint; `secret list` shows the fingerprint, never the key.
+- `igris server list` shows the servers of the workspace (`servers/<id>.toml`) and whether their host key is pinned. `igris server pin ID` asks the server for its host key with the system's `ssh-keyscan`, shows its fingerprint, and pins it in the server's file once you confirm in a terminal; a key that differs from the one pinned comes with a warning. An agent cannot pin a host key.
 - `igris secret remove --description` also removes its description from the workspace.
 - `igris secret run` runs a command with the secrets in scope as variables, values redacted from its output. The place is `--project`, `--context`, the Igris task's project, or the project or context folder of the workspace the current folder is in. A context covers the secrets scoped `all` and those scoped to that context or organization. To give a kit a context's secrets, run it inside: `igris secret run --context ID -- igris kit call ...`.
 
@@ -2773,7 +2797,8 @@ Files without a type are ignored: READMEs, notes, and assets can sit next to typ
 | `share` | TOML | `id`, `audience` | |
 | `kit` | TOML | `id` (or `name`) | see spec 0009 |
 | `idea` | Markdown | `id`, `status` (`review`, `ripe`, `promoted`, `dropped`) | `scope` (default `all`), `captured`, `from`, `promoted_to`, `reason` |
-| `secret` | TOML | `id`, `env` (a variable name) | `scope` (default `all`), `description`; never a value |
+| `secret` | TOML | `id`, `env` (a variable name); `kind = "ssh-key"` instead of `env` for an SSH key | `scope` (default `all`), `description`; never a value |
+| `server` | TOML | `id`, `host`, `user`, `key` (an ssh-key secret) | `port` (default 22), `host_key` (pinned with `igris server pin`), `scope` (default `all`), `description` |
 | `skill` | a folder: `SKILL.md` and its files | `SKILL.md` with `name` and `description` | `skill.toml` beside it: `scope` (default `all`), `imported_from`, `command`, `[source]` |
 | `mcp` | TOML | `id`, `command` (a list) or `url` | `secrets` (ids of declared secrets), `env` (plain values), `headers` (a remote server's, may name `{secret:ID}`), `scope` (default `all`); never a secret value |
 | `node` | TOML | `id` (the node id), `fingerprint` (`sha256:` and 64 lowercase hex digits) | `name` |
@@ -2809,6 +2834,26 @@ scope = "context:acme"        # default all
 - `secrets` names secrets declared with `igris secret set`; their values stay in each machine's store. A remote server takes no `secrets`: it names them as `{secret:ID}` in `[headers]` values or in its `url`, and `igris mcp run` relays to it with the values filled in. Such a server needs `https://` (plain `http://` only to this machine). Igris sets `Host`, `Accept`, `Content-Type`, `Content-Length`, `Mcp-Session-Id`, `Transfer-Encoding` and `Connection` itself.
 - A header value or a URL query holding what looks like a plain token makes the file invalid.
 - An `env` value or a `command` word that looks like a secret makes the file invalid, as does a variable Igris or the system relies on (`PATH`, `IGRIS_*`, `LD_*`, ...).
+
+## Servers
+
+A `server` file declares a machine your agents may reach over SSH. Write it to `servers/<id>.toml`:
+
+```toml
+type = "server"
+schema = 1
+id = "stalwart"
+host = "mail.example.com"
+port = 22                      # default 22
+user = "igris-audit"
+key = "mail.ssh"               # a secret of kind ssh-key
+scope = "context:infra"        # default all
+host_key = "ssh-ed25519 AAAA..."   # written by igris server pin
+```
+
+- `host` is a name or an address, and neither `host` nor `user` may start with `-`.
+- `host_key` is one public host key, `<type> <base64>`, of type `ssh-ed25519`, `ecdsa-sha2-nistp256`, `ecdsa-sha2-nistp384`, `ecdsa-sha2-nistp521`, or `ssh-rsa`. Only `igris server pin` should write it, after a person checked the fingerprint.
+- `key` names a secret declared with `igris secret set ID --kind ssh-key`. Its description holds `kind = "ssh-key"` and no `env`: an SSH key never becomes a variable.
 
 ## Your machines
 

@@ -8,7 +8,7 @@ use std::io::{IsTerminal, Read};
 
 use super::{option_value, parse_path};
 
-const USAGE: &str = "usage: igris secret set ID [--scope SCOPE] [--env NAME] [--description TEXT] [--stdin] | secret list [--json] | secret remove ID [--description] | secret run [--project ID | --context ID] -- COMMAND ARGS...";
+const USAGE: &str = "usage: igris secret set ID [--scope SCOPE] [--env NAME] [--description TEXT] [--stdin] | secret set ID --kind ssh-key [--scope SCOPE] [--description TEXT] [--stdin | --generate] | secret list [--json] | secret remove ID [--description] | secret run [--project ID | --context ID] -- COMMAND ARGS...";
 
 pub(super) fn run(command: &str, args: &[String]) -> Result<(), String> {
     // What follows `--` is the command `secret run` launches.
@@ -35,8 +35,17 @@ pub(super) fn run(command: &str, args: &[String]) -> Result<(), String> {
                 scope: option_value(args, "--scope"),
                 env: option_value(args, "--env"),
                 description: option_value(args, "--description"),
+                kind: option_value(args, "--kind"),
             };
-            let value = read_value(args.iter().any(|arg| arg == "--stdin"), &id)?;
+            let generate = args.iter().any(|arg| arg == "--generate");
+            let value = if generate {
+                if wanted.kind.as_deref() != Some(secrets::SSH_KEY) {
+                    return Err("--generate makes an ssh key: add --kind ssh-key".to_owned());
+                }
+                generate_key(&state, &id, std::slice::from_ref(&root))?
+            } else {
+                read_value(args.iter().any(|arg| arg == "--stdin"), &id)?
+            };
             let set = secrets::set(&root, &state, &os, &wanted, &value, &machine)?;
             match set.store {
                 secrets::Kept::Os => println!("`{id}` is kept by this system's credential store"),
@@ -46,6 +55,13 @@ pub(super) fn run(command: &str, args: &[String]) -> Result<(), String> {
             }
             if let Some(path) = set.described {
                 println!("described in the workspace (no value): {path}");
+            }
+            if let Some(public) = secrets::public_key(&state, &id)? {
+                let fingerprint = igris::domain::ssh::fingerprint(&public)?;
+                println!(
+                    "public key ({fingerprint}); add it to the server's ~/.ssh/authorized_keys:"
+                );
+                println!("{public} igris:{id}");
             }
             Ok(())
         }
@@ -69,12 +85,15 @@ pub(super) fn run(command: &str, args: &[String]) -> Result<(), String> {
                     secrets::State::Missing => "missing on this machine",
                     secrets::State::FileStore => "present, in the file store",
                 };
-                println!(
-                    "{}  {}  {}  {state}",
-                    secret.id,
-                    secret.scope,
-                    secret.env.as_deref().unwrap_or("(no variable)")
-                );
+                let given = match (&secret.kind, &secret.env) {
+                    (Some(kind), _) => match &secret.fingerprint {
+                        Some(fingerprint) => format!("{kind} {fingerprint}"),
+                        None => kind.clone(),
+                    },
+                    (None, Some(env)) => env.clone(),
+                    (None, None) => "(no variable)".to_owned(),
+                };
+                println!("{}  {}  {given}  {state}", secret.id, secret.scope);
             }
             Ok(())
         }
@@ -689,6 +708,49 @@ mod process_tree {
 
 /// The value, typed without being shown or read from standard input; never
 /// from an argument, which shells keep in their history.
+/// A new ed25519 key from the system's `ssh-keygen`, made in a folder of
+/// this machine's state only the user reads, which is removed at once.
+fn generate_key(
+    state: &std::path::Path,
+    id: &str,
+    untrusted: &[std::path::PathBuf],
+) -> Result<String, String> {
+    let program = igris::adapters::program::find_trusted("ssh-keygen", untrusted)
+        .ok_or("--generate uses the system's ssh-keygen, which is not on PATH (outside the workspace and your projects)")?;
+    let dir = state
+        .join("secrets")
+        .join(format!(".generate-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir)
+        .map_err(|error| format!("cannot create {}: {error}", dir.display()))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))
+            .map_err(|error| error.to_string())?;
+    }
+    let file = dir.join("key");
+    let made = std::process::Command::new(program)
+        .args(["-q", "-t", "ed25519", "-N", "", "-C"])
+        .arg(format!("igris:{id}"))
+        .arg("-f")
+        .arg(&file)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .output();
+    let private = std::fs::read_to_string(&file);
+    let _ = std::fs::remove_dir_all(&dir);
+    let made = made.map_err(|error| format!("cannot run ssh-keygen: {error}"))?;
+    if !made.status.success() {
+        return Err(format!(
+            "ssh-keygen failed: {}",
+            String::from_utf8_lossy(&made.stderr).trim()
+        ));
+    }
+    private.map_err(|error| format!("ssh-keygen wrote no key: {error}"))
+}
+
 fn read_value(from_stdin: bool, id: &str) -> Result<String, String> {
     if from_stdin {
         let mut value = String::new();
@@ -761,7 +823,14 @@ fn positional(args: &[String]) -> Option<String> {
         }
         if matches!(
             arg.as_str(),
-            "--scope" | "--env" | "--description" | "--path" | "--dir" | "--state" | "--policies"
+            "--scope"
+                | "--env"
+                | "--description"
+                | "--kind"
+                | "--path"
+                | "--dir"
+                | "--state"
+                | "--policies"
         ) {
             skip = true;
             continue;
@@ -775,8 +844,41 @@ fn positional(args: &[String]) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{check_state, chosen, place_for, positional};
+    use super::{check_state, chosen, generate_key, place_for, positional};
     use ::daemon::runtime::{Info, Paths};
+
+    #[test]
+    fn a_generated_key_is_an_ed25519_key_left_nowhere_on_disk() {
+        if igris::adapters::program::find_trusted("ssh-keygen", &[]).is_none() {
+            eprintln!("no ssh-keygen here: skipped");
+            return;
+        }
+        let state = std::env::temp_dir().join(format!("igris-cli-keygen-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&state);
+        let private = generate_key(&state, "mail.ssh", &[]).expect("generated");
+        let public = igris::domain::ssh::public_key(&private).expect("an OpenSSH key");
+        assert!(public.line.starts_with("ssh-ed25519 "), "{}", public.line);
+        let left: Vec<_> = walk(&state);
+        assert!(left.is_empty(), "files left behind: {left:?}");
+        let _ = std::fs::remove_dir_all(&state);
+    }
+
+    fn walk(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return Vec::new();
+        };
+        entries
+            .flatten()
+            .flat_map(|entry| {
+                let path = entry.path();
+                if path.is_dir() {
+                    walk(&path)
+                } else {
+                    vec![path]
+                }
+            })
+            .collect()
+    }
 
     #[test]
     fn inside_a_task_only_its_own_project_is_served() {
@@ -803,6 +905,10 @@ mod tests {
             .map(str::to_owned)
             .to_vec();
         assert_eq!(positional(&args).as_deref(), Some("acme.coolify"));
+        let key: Vec<String> = ["--kind", "ssh-key", "--generate", "mail.ssh"]
+            .map(str::to_owned)
+            .to_vec();
+        assert_eq!(positional(&key).as_deref(), Some("mail.ssh"));
     }
 
     fn test_path(name: &str) -> std::path::PathBuf {

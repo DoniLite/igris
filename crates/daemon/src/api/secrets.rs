@@ -81,6 +81,7 @@ async fn set(
             scope: request.scope,
             env: request.env,
             description: request.description,
+            kind: None,
         };
         let kept = secrets::set(
             &root,

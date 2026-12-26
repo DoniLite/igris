@@ -32,4 +32,23 @@ Without `--project`, `secret run` uses the project of the Igris task it runs in,
 
 On a server without a terminal, the daemon's loopback API does the same behind its token: `POST /v1/secrets/{id}` keeps a value, `GET /v1/secrets` lists, `DELETE /v1/secrets/{id}` removes; no answer carries a value, and peers never reach it ([the HTTP API reference](../reference/api.md#secrets)). A harness calling `secret run` from its own shell goes through its own approval. Igris injects nothing into a harness's own process.
 
+## SSH keys and servers
+
+An SSH key is a secret of its own kind: it never becomes a variable, and Igris shows only its public half.
+
+```powershell
+igris secret set mail.ssh --kind ssh-key --scope context:infra --generate
+#   makes an ed25519 key and prints the public key for the server's authorized_keys
+igris secret set mail.ssh --kind ssh-key --stdin < key   # or keep a key you have (no passphrase)
+```
+
+The server itself goes in the workspace, as `servers/<id>.toml` (see [the format](../reference/formats/workspace.md#servers)), naming the key. Pin its host key once, from a terminal, after checking the fingerprint against the one the server shows (`ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` there):
+
+```powershell
+igris server pin stalwart
+igris server list
+```
+
+Give the server's account only the rights your agents need: a dedicated user, not root.
+
 A value is never typed as an argument, never written to the workspace, synced, sent to a peer or a model, or printed. No MCP tool creates or reads one.

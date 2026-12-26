@@ -40,6 +40,7 @@ pub enum FileType {
     Mcp,
     Node,
     Model,
+    Server,
 }
 
 /// The statuses of an idea (decision 0001 §12): captured and waiting for
@@ -81,6 +82,7 @@ impl FileType {
             "mcp" => FileType::Mcp,
             "node" => FileType::Node,
             "model" => FileType::Model,
+            "server" => FileType::Server,
             _ => return None,
         })
     }
@@ -105,6 +107,7 @@ impl FileType {
             FileType::Mcp => "mcp",
             FileType::Node => "node",
             FileType::Model => "model",
+            FileType::Server => "server",
         }
     }
 
@@ -125,6 +128,7 @@ impl FileType {
                 | FileType::Mcp
                 | FileType::Node
                 | FileType::Model
+                | FileType::Server
         )
     }
 
@@ -139,6 +143,7 @@ impl FileType {
                 | FileType::Secret
                 | FileType::Skill
                 | FileType::Mcp
+                | FileType::Server
         )
     }
 }
@@ -258,6 +263,12 @@ pub const SCHEMAS: &[Schema] = &[
         "TOML",
         "id, command (a list) or url (https://)",
         "secrets (ids of declared secrets), env (plain values), scope (default all); never a secret value",
+    ),
+    schema(
+        FileType::Server,
+        "TOML, one server reached over SSH (servers/<id>.toml)",
+        "id, host, user, key (the id of an ssh-key secret)",
+        "port (default 22), scope (default all), host_key (pinned by `igris server pin`), description; never a key",
     ),
     schema(
         FileType::Node,
@@ -736,6 +747,7 @@ fn check_fields(
             None => Err("an idea file needs `status`".to_owned()),
         },
         FileType::Mcp => crate::domain::mcp::validate(text).map(|_| ()),
+        FileType::Server => crate::domain::server::validate(text).map(|_| ()),
         FileType::Model => crate::domain::task_model::parse(text).map(|_| ()),
         FileType::Node => {
             let id = text_of("id").unwrap_or_default();
@@ -753,16 +765,33 @@ fn check_fields(
             }
         }
         FileType::Secret => {
-            let env = text_of("env")
-                .filter(|value| !value.trim().is_empty())
-                .ok_or_else(|| "a secret file needs `env`".to_owned())?;
-            if !valid_env_name(env) {
-                return Err("`env` must be a valid environment variable name".to_owned());
-            }
-            if reserved_env(env) {
-                return Err(format!(
-                    "`env = \"{env}\"`: Igris, the system, or a program loader relies on this variable; choose another name"
-                ));
+            match text_of("kind") {
+                None | Some("value") => {
+                    let env = text_of("env")
+                        .filter(|value| !value.trim().is_empty())
+                        .ok_or_else(|| "a secret file needs `env`".to_owned())?;
+                    if !valid_env_name(env) {
+                        return Err("`env` must be a valid environment variable name".to_owned());
+                    }
+                    if reserved_env(env) {
+                        return Err(format!(
+                            "`env = \"{env}\"`: Igris, the system, or a program loader relies on this variable; choose another name"
+                        ));
+                    }
+                }
+                Some("ssh-key") => {
+                    if fields.contains_key("env") {
+                        return Err(
+                            "an ssh-key secret is never a variable: remove `env`; `igris ssh` uses it"
+                                .to_owned(),
+                        );
+                    }
+                }
+                Some(other) => {
+                    return Err(format!(
+                        "kind `{other}`: a secret is a `value` (the default) or an `ssh-key`"
+                    ));
+                }
             }
             for key in ["value", "secret", "token", "password", "key"] {
                 if fields.contains_key(key) {
@@ -1024,6 +1053,37 @@ mod tests {
         .expect("project");
         assert_eq!(project.owner(), "gurren");
         assert_eq!(project.branch, "main");
+    }
+
+    #[test]
+    fn an_ssh_key_secret_has_a_kind_and_no_variable() {
+        let key = typed(
+            "secrets/mail.toml",
+            "type = \"secret\"\nschema = 1\nid = \"mail\"\nkind = \"ssh-key\"\n",
+        );
+        assert_eq!(key.file_type, FileType::Secret, "an ssh-key needs no `env`");
+        for (text, expected) in [
+            ("kind = \"ssh-key\"\nenv = \"KEY\"\n", "never a variable"),
+            ("kind = \"password\"\nenv = \"KEY\"\n", "ssh-key"),
+            ("", "needs `env`"),
+        ] {
+            let found = problem(
+                "secrets/mail.toml",
+                &format!("type = \"secret\"\nschema = 1\nid = \"mail\"\n{text}"),
+            );
+            assert!(found.message.contains(expected), "{text}: {found:?}");
+        }
+    }
+
+    #[test]
+    fn a_server_file_is_checked_like_any_typed_file() {
+        let found = problem(
+            "servers/mail.toml",
+            "type = \"server\"\nschema = 1\nid = \"mail\"\nhost = \"-oProxyCommand=x\"\nuser = \"u\"\nkey = \"k\"\n",
+        );
+        assert!(found.message.contains("host"), "{found:?}");
+        assert_eq!(FileType::parse("server"), Some(FileType::Server));
+        assert_eq!(FileType::Server.name(), "server");
     }
 
     #[test]
