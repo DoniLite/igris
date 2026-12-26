@@ -16,7 +16,7 @@ pub(super) fn resolve(args: &[String]) -> Result<(), String> {
         ..
     } = super::locations(args)?;
     let as_json = args.iter().any(|arg| arg == "--json");
-    let Some((registry, project, cwd)) = locate(&registry_path, &cwd)? else {
+    let Some((registry, project, cwd)) = locate_place(&registry_path, &cwd)? else {
         if as_json {
             println!(
                 "{}",
@@ -37,20 +37,48 @@ pub(super) fn resolve(args: &[String]) -> Result<(), String> {
         limit: registry.package_limit(),
         registry_path: Some(&registry_path),
     })?;
-    if let Some(shares) =
-        ::daemon::peer::organization_shares(&registry_path, std::path::Path::new(&project.path))
+    let place = context::is_context_place(&project);
+    if let Some(shares) = (!place)
+        .then(|| {
+            ::daemon::peer::organization_shares(&registry_path, std::path::Path::new(&project.path))
+        })
+        .flatten()
     {
         package.add_organization(&shares);
     }
     if as_json {
-        println!(
-            "{}",
+        let value = if place {
+            json!({"project": null, "context": project.organization, "sections": package.sections})
+        } else {
             json!({"project": project.id, "organization": project.organization, "sections": package.sections})
-        );
+        };
+        println!("{value}");
     } else {
         print!("{}", package.render());
     }
     Ok(())
+}
+
+/// Like `locate`, then, outside every checkout, the context place of the
+/// workspace that holds `dir` (spec 0027 C1): it stands as a project of
+/// id `CONTEXT_PLACE` in that context.
+pub(super) fn locate_place(
+    registry_path: &Path,
+    dir: &Path,
+) -> Result<Option<(Registry, Project, PathBuf)>, String> {
+    if let Some(found) = locate(registry_path, dir)? {
+        return Ok(Some(found));
+    }
+    let Some(registry) = registry::load_if_exists(registry_path)? else {
+        return Ok(None);
+    };
+    let Some(space) = registry.space_root() else {
+        return Ok(None);
+    };
+    let dir = std::path::absolute(dir)
+        .map_err(|error| format!("cannot resolve {}: {error}", dir.display()))?;
+    let place = context::context_place(space, &dir)?;
+    Ok(place.map(|place| (registry, place, dir)))
 }
 
 /// The registry and the registered project that contains `dir`, with `dir`
@@ -68,4 +96,57 @@ pub(super) fn locate(
         .project_containing(&dir.display().to_string())
         .cloned();
     Ok(project.map(|project| (registry, project, dir)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use igris::domain::space::WorkspaceKind;
+    use std::fs;
+
+    #[test]
+    fn a_checkout_wins_then_a_context_folder_is_a_place() {
+        let dir = std::env::temp_dir().join(format!("igris-cli-place-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let space = dir.join("space");
+        igris::application::space::init(&space, WorkspaceKind::Personal, "Doni").expect("init");
+        let folder = space.join("contexts/acme");
+        fs::create_dir_all(folder.join("notes")).expect("folder");
+        fs::write(
+            folder.join("context.toml"),
+            "type = \"context\"\nschema = 1\nid = \"acme\"\nkind = \"client\"\n",
+        )
+        .expect("context");
+        igris::application::space::check(&space).expect("check");
+        let checkout = folder.join("app");
+        fs::create_dir_all(&checkout).expect("checkout");
+        let registry = dir.join("registry.toml");
+        fs::write(
+            &registry,
+            format!(
+                "schema_version = 1\n[machine]\nid = \"m\"\nos = \"windows\"\n[control_plane]\nremote = \"r\"\nrevision = \"main\"\n[workspace]\npath = '{}'\n[[projects]]\nid = \"app\"\norganization = \"acme\"\nremote = \"r\"\nrevision = \"main\"\npath = '{}'\n",
+                space.display(),
+                checkout.display()
+            ),
+        )
+        .expect("registry");
+        let (_, project, _) = locate_place(&registry, &checkout)
+            .expect("locate")
+            .expect("checkout");
+        assert_eq!(project.id, "app", "a registered checkout wins");
+        let (_, place, cwd) = locate_place(&registry, &folder.join("notes"))
+            .expect("locate")
+            .expect("context place");
+        assert!(context::is_context_place(&place));
+        assert_eq!(place.organization, "acme");
+        assert_eq!(cwd, folder.join("notes"));
+        assert!(
+            locate(&registry, &folder.join("notes"))
+                .expect("locate")
+                .is_none(),
+            "commands bound to a checkout still find none"
+        );
+        assert!(locate_place(&registry, &dir).expect("locate").is_none());
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

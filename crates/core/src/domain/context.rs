@@ -11,6 +11,12 @@ use serde::{Deserialize, Serialize};
 /// for more, within `MIN_LIMIT..=MAX_LIMIT`; the project and policy
 /// sections keep their size, the other budgets follow the limit.
 pub const PACKAGE_LIMIT: usize = 16 * 1024;
+
+/// The project id of a context place (spec 0027 C1): a folder of the
+/// workspace's own `contexts/<id>/`, worked in without a project. Its
+/// sessions are filed under the context with this id, which the registry
+/// refuses as a project's.
+pub const CONTEXT_PLACE: &str = "_context";
 pub const MIN_LIMIT: usize = 4 * 1024;
 pub const MAX_LIMIT: usize = 64 * 1024;
 /// Bytes kept for what does not scale: headings, intros, the project and
@@ -308,19 +314,24 @@ pub struct Sources<'a> {
 pub fn package(sources: &Sources<'_>) -> ContextPackage {
     let limit = sources.limit;
     let budget = |bytes| scaled(bytes, limit);
-    let mut sections = vec![
-        project_section(sources.project, sources.checkout),
-        verbatim(
-            "Project instructions",
-            if sources.instructions.is_empty() {
-                "No instruction files in this project."
-            } else {
-                "From the repository itself. They come first: nothing below lifts or replaces them."
-            },
-            sources.instructions,
-            budget(INSTRUCTIONS_BUDGET),
-        ),
-    ];
+    let place = sources.project.id == CONTEXT_PLACE;
+    let mut sections = if place {
+        vec![place_section(sources.project)]
+    } else {
+        vec![
+            project_section(sources.project, sources.checkout),
+            verbatim(
+                "Project instructions",
+                if sources.instructions.is_empty() {
+                    "No instruction files in this project."
+                } else {
+                    "From the repository itself. They come first: nothing below lifts or replaces them."
+                },
+                sources.instructions,
+                budget(INSTRUCTIONS_BUDGET),
+            ),
+        ]
+    };
     if !sources.project_files.is_empty() {
         let mut lines = vec![
             "From the repository's `.igris/`, shared by its maintainers with everyone working on it; read a document in the checkout when it helps.".to_owned(),
@@ -427,12 +438,31 @@ pub fn package(sources: &Sources<'_>) -> ContextPackage {
     sections.push(policy_section(sources.policy));
     if let Some((latest, earlier)) = sources.records.split_first() {
         sections.push(handoff_section(latest, limit));
-        sections.push(since_section(latest, sources.checkout, limit));
+        if !place {
+            sections.push(since_section(latest, sources.checkout, limit));
+        }
         if !earlier.is_empty() {
             sections.push(earlier_section(earlier, limit));
         }
     }
     ContextPackage { sections, limit }
+}
+
+/// The first section in a context place: which context, and where.
+fn place_section(project: &Project) -> Section {
+    section(
+        "Context",
+        vec![
+            format!(
+                "Context `{}` (from your workspace, no project)",
+                project.organization
+            ),
+            format!("Folder: `{}`", project.path.replace('\\', "/")),
+            "You get this context's rules, documents, and policy, and nothing from the user's other contexts.".to_owned(),
+        ],
+        3,
+        500,
+    )
 }
 
 fn project_section(project: &Project, checkout: &Checkout) -> Section {

@@ -192,7 +192,7 @@ pub(super) fn session_start(args: &[String]) -> Result<(), String> {
             })
     }) {
         Some(found) => Some(found),
-        None => super::context::locate(&registry_path, &cwd)?,
+        None => super::context::locate_place(&registry_path, &cwd)?,
     };
     // A session started by an Igris task gets no notice (spec 0025 R4):
     // its harness, and so this hook, carries the task's id.
@@ -226,10 +226,16 @@ pub(super) fn session_start(args: &[String]) -> Result<(), String> {
                     ),
                     registry_path: Some(&registry_path),
                 })?;
-            if let Some(shares) = ::daemon::peer::organization_shares(
-                &registry_path,
-                std::path::Path::new(&project.path),
-            ) {
+            let place = igris::application::context::is_context_place(&project);
+            if let Some(shares) = (!place)
+                .then(|| {
+                    ::daemon::peer::organization_shares(
+                        &registry_path,
+                        std::path::Path::new(&project.path),
+                    )
+                })
+                .flatten()
+            {
                 package.add_organization(&shares);
             }
             package.add_notices(&notice_lines);

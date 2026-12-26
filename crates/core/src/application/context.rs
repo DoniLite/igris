@@ -5,6 +5,7 @@
 
 use crate::adapters::git;
 use crate::application::{policy, project_files, session, space};
+pub use crate::domain::context::CONTEXT_PLACE;
 use crate::domain::context::{self, Checkout, ContextPackage, Instruction, Sources};
 use crate::domain::path::is_within;
 use crate::domain::registry::Project;
@@ -51,8 +52,57 @@ pub struct Inputs<'a> {
     pub registry_path: Option<&'a Path>,
 }
 
+/// Whether `project` stands for a context place rather than a checkout.
+pub fn is_context_place(project: &Project) -> bool {
+    project.id == CONTEXT_PLACE
+}
+
+/// The context place that holds `dir` (spec 0027 C1): inside the
+/// workspace's `contexts/<folder>/` (or `organizations/<folder>/`) whose
+/// own `context` (or `organization`) file sits directly in that folder.
+/// It stands as a project of id `CONTEXT_PLACE` in that context, rooted at
+/// the folder. Any other folder is none.
+pub fn context_place(space_root: &Path, dir: &Path) -> Result<Option<Project>, String> {
+    let root_text = space_root.display().to_string();
+    if !is_within(&root_text, &dir.display().to_string()) {
+        return Ok(None);
+    }
+    let parts: Vec<String> = dir
+        .components()
+        .skip(space_root.components().count())
+        .map(|part| part.as_os_str().to_string_lossy().into_owned())
+        .collect();
+    let (wanted, kind) = match parts.first().map(String::as_str) {
+        Some("contexts") => (FileType::Context, "contexts"),
+        Some("organizations") => (FileType::Organization, "organizations"),
+        _ => return Ok(None),
+    };
+    let Some(folder) = parts.get(1) else {
+        return Ok(None);
+    };
+    let prefix = format!("{kind}/{folder}/");
+    let found = space::entries(space_root)?.into_iter().find(|entry| {
+        entry.file_type == wanted
+            && entry
+                .path
+                .strip_prefix(&prefix)
+                .is_some_and(|rest| !rest.contains('/'))
+    });
+    Ok(found.and_then(|entry| entry.id).map(|id| Project {
+        id: CONTEXT_PLACE.to_owned(),
+        organization: id,
+        remote: String::new(),
+        revision: String::new(),
+        path: space_root.join(kind).join(folder).display().to_string(),
+        active: true,
+    }))
+}
+
 pub fn resolve(inputs: &Inputs<'_>) -> Result<ContextPackage, String> {
     let project = inputs.project;
+    if is_context_place(project) {
+        return resolve_place(inputs);
+    }
     let root = Path::new(&project.path);
     let records: Vec<_> = session::list(inputs.memory_root, &project.organization, &project.id)?
         .into_iter()
@@ -149,6 +199,54 @@ pub fn resolve(inputs: &Inputs<'_>) -> Result<ContextPackage, String> {
         kits: crate::application::kits::list(inputs.space, Some(root)).len(),
         evolution: notice.as_deref(),
         skills: skills_line.as_deref(),
+        problems: &problem_lines,
+        records: &records,
+        limit: inputs.limit,
+    }))
+}
+
+/// The package of a context place: the context's workspace rules,
+/// documents, ideas, policy and sessions, without checkout facts, project
+/// instruction files, or project kits.
+fn resolve_place(inputs: &Inputs<'_>) -> Result<ContextPackage, String> {
+    let project = inputs.project;
+    let records: Vec<_> = session::list(inputs.memory_root, &project.organization, &project.id)?
+        .into_iter()
+        .filter(|record| Some(record.id.as_str()) != inputs.current_session)
+        .collect();
+    let rules = policy::load_rules(inputs.policies_dir, &project.organization)?;
+    let (workspace_rules, documents, ideas_waiting) = match inputs.space {
+        Some(space_root) => workspace_layers(space_root, project)?,
+        None => (Vec::new(), Vec::new(), 0),
+    };
+    let workspace = inputs
+        .space
+        .map(|space_root| space_root.display().to_string().replace('\\', "/"));
+    let notice = inputs
+        .registry_path
+        .and_then(crate::application::rebuild::notice);
+    let problem_lines: Vec<String> = inputs
+        .registry_path
+        .map(|registry| {
+            crate::application::problems::load(&crate::application::problems::beside(registry))
+        })
+        .unwrap_or_default()
+        .iter()
+        .map(crate::application::problems::Problem::line)
+        .collect();
+    Ok(context::package(&Sources {
+        project,
+        checkout: &Checkout::default(),
+        policy: rules.as_ref(),
+        instructions: &[],
+        workspace_rules: &workspace_rules,
+        documents: &documents,
+        project_files: &[],
+        workspace: workspace.as_deref(),
+        ideas_waiting,
+        kits: crate::application::kits::list(inputs.space, None).len(),
+        evolution: notice.as_deref(),
+        skills: None,
         problems: &problem_lines,
         records: &records,
         limit: inputs.limit,
@@ -604,6 +702,137 @@ mod tests {
         let text = fx.resolve(&fx.checkout, None);
         assert!(!text.contains(&token), "{text}");
         assert!(text.contains("looks like it holds a secret"), "{text}");
+    }
+
+    #[test]
+    fn a_context_folder_of_the_workspace_gets_that_context_s_package_only() {
+        use crate::domain::space::WorkspaceKind;
+        let fx = fixture("place");
+        let space = fx.dir.0.join("space");
+        crate::application::space::init(&space, WorkspaceKind::Personal, "Doni").expect("init");
+        fs::write(
+            space.join("me/AGENTS.md"),
+            "---\ntype: rules\nschema: 1\n---\nAnswer in French.\n",
+        )
+        .expect("person");
+        for context in ["gurren", "acme"] {
+            let folder = space.join(format!("contexts/{context}"));
+            fs::create_dir_all(folder.join("documents/sub")).expect("folder");
+            fs::write(
+                folder.join("context.toml"),
+                format!(
+                    "type = \"context\"\nschema = 1\nid = \"{context}\"\nkind = \"employer\"\n"
+                ),
+            )
+            .expect("context");
+            fs::write(
+                folder.join("AGENTS.md"),
+                format!("---\ntype: rules\nschema: 1\nscope: context:{context}\n---\n{context} house rules.\n"),
+            )
+            .expect("rules");
+            fs::write(
+                folder.join("documents/notes.md"),
+                format!("---\ntype: document\nschema: 1\nscope: context:{context}\n---\n# {context} notes\n"),
+            )
+            .expect("notes");
+        }
+        // A context file deeper down does not make its parents a place.
+        let deeper = space.join("contexts/group/inner");
+        fs::create_dir_all(&deeper).expect("deeper");
+        fs::write(
+            deeper.join("context.toml"),
+            "type = \"context\"\nschema = 1\nid = \"inner\"\nkind = \"client\"\n",
+        )
+        .expect("inner context");
+        crate::application::space::check(&space).expect("check");
+        let inside = space.join("contexts/gurren/documents/sub");
+        let place = context_place(&space, &inside)
+            .expect("place")
+            .expect("a context folder is a place");
+        assert_eq!(place.organization, "gurren");
+        assert!(is_context_place(&place));
+        assert_eq!(
+            Path::new(&place.path),
+            space.join("contexts/gurren"),
+            "the place is the context's folder"
+        );
+        for elsewhere in [
+            space.join("me"),
+            space.join("contexts"),
+            space.join("contexts/nobody"),
+            space.join("contexts/group"),
+            fx.dir.0.clone(),
+            // The same shape outside the workspace.
+            fx.dir.0.join("copy/contexts/gurren"),
+        ] {
+            assert!(
+                context_place(&space, &elsewhere).expect("place").is_none(),
+                "{} is no context place",
+                elsewhere.display()
+            );
+        }
+        let text = resolve(&Inputs {
+            memory_root: &fx.memory(),
+            policies_dir: &fx.dir.0.join("policies"),
+            project: &place,
+            cwd: &inside,
+            current_session: None,
+            space: Some(&space),
+            limit: crate::domain::context::PACKAGE_LIMIT,
+            registry_path: None,
+        })
+        .expect("resolve")
+        .render();
+        assert!(
+            text.contains("Context `gurren` (from your workspace, no project)"),
+            "{text}"
+        );
+        assert!(
+            text.contains("gurren house rules.") && text.contains("Answer in French."),
+            "{text}"
+        );
+        assert!(text.contains("gurren notes"), "{text}");
+        assert!(
+            !text.contains("acme"),
+            "another context's items reached the package: {text}"
+        );
+        assert!(
+            !text.contains("Project instructions") && !text.contains("uncommitted"),
+            "a context place is not a checkout: {text}"
+        );
+        // Its sessions are filed under the context.
+        save(
+            &fx.memory(),
+            "s1",
+            &place,
+            "Draft the offer",
+            "abc",
+            "2026-12-26T10:00:00Z",
+        );
+        let again = resolve(&Inputs {
+            memory_root: &fx.memory(),
+            policies_dir: &fx.dir.0.join("policies"),
+            project: &place,
+            cwd: &inside,
+            current_session: None,
+            space: Some(&space),
+            limit: crate::domain::context::PACKAGE_LIMIT,
+            registry_path: None,
+        })
+        .expect("resolve")
+        .render();
+        assert!(again.contains("Draft the offer"), "{again}");
+        assert!(
+            !again.contains("Since then"),
+            "no Git facts since the last session: {again}"
+        );
+        assert!(
+            fx.memory()
+                .join("sessions/gurren")
+                .join(CONTEXT_PLACE)
+                .join("s1")
+                .is_dir()
+        );
     }
 
     #[test]

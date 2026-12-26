@@ -16,7 +16,7 @@ pub(super) fn serve(args: &[String]) -> Result<(), String> {
     } = super::locations(args)?;
     let harness = super::option_value(args, "--harness");
     let variable = |name: &str| env::var(name).ok().filter(|value| !value.is_empty());
-    let located = match super::context::locate(&registry_path, &root)? {
+    let located = match super::context::locate_place(&registry_path, &root)? {
         Some(located) => Some(located),
         None => igris::application::registry::load_if_exists(&registry_path)?
             .and_then(|registry| launched_project(registry, variable, &root)),
@@ -27,7 +27,9 @@ pub(super) fn serve(args: &[String]) -> Result<(), String> {
         policies_dir: policies_dir.clone(),
         space: registry.space_root().map(Path::to_path_buf),
         package_limit: registry.package_limit(),
-        start_commit: session::current_commit(Path::new(&project.path)),
+        start_commit: (!igris::application::context::is_context_place(&project))
+            .then(|| session::current_commit(Path::new(&project.path)))
+            .flatten(),
         project,
         root,
     });

@@ -7,7 +7,7 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
     let places = super::locations(args)?;
     let cwd = std::env::current_dir()
         .map_err(|error| format!("cannot read the current folder: {error}"))?;
-    let outside = super::context::locate(&places.registry, &cwd)?.is_none();
+    let outside = super::context::locate_place(&places.registry, &cwd)?.is_none();
     let found = super::hook::current_notices(&places.registry, &places.state, &cwd, outside);
     match args.first().map(String::as_str) {
         Some("mute") => {

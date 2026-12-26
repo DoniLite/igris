@@ -87,18 +87,22 @@ impl Server {
             limit: project.package_limit,
             registry_path: Some(&project.registry_path),
         })?;
-        let names_node = igris::application::project_files::read(&project.root)
-            .ok()
-            .flatten()
-            .is_some_and(|found| found.node.is_some());
-        if let Some(shares) = names_node
-            .then(|| self.organization(&project.project.id))
-            .flatten()
-        {
-            package.add_organization(&shares);
+        // A context place (spec 0027 C1) has no checkout: no repository
+        // files, organization share, or peer sessions.
+        if !context::is_context_place(&project.project) {
+            let names_node = igris::application::project_files::read(&project.root)
+                .ok()
+                .flatten()
+                .is_some_and(|found| found.node.is_some());
+            if let Some(shares) = names_node
+                .then(|| self.organization(&project.project.id))
+                .flatten()
+            {
+                package.add_organization(&shares);
+            }
+            let (shared, silent) = self.peer_sessions(&project.project.id);
+            package.add_peers(&shared, &silent);
         }
-        let (shared, silent) = self.peer_sessions(&project.project.id);
-        package.add_peers(&shared, &silent);
         // A harness without a session-start hook (Hermes) learns the
         // notices here; one already shown by the hook is not due again
         // (spec 0025 R4). A task's session gets none.
