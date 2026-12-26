@@ -481,6 +481,7 @@ mod tests {
         registry.workspace = Some(igris::domain::registry::WorkspaceConfig {
             path: space.display().to_string(),
             remote: None,
+            keep_days: None,
         });
         let mut flagged = fake(&scratch.dir, "echo", "echo", Output::Text);
         flagged.model_flag = Some("--model".to_owned());
@@ -520,6 +521,7 @@ mod tests {
         registry.workspace = Some(igris::domain::registry::WorkspaceConfig {
             path: space.display().to_string(),
             remote: None,
+            keep_days: None,
         });
         let mut flagged = fake(&scratch.dir, "echo", "echo", Output::Text);
         flagged.model_flag = Some("--model".to_owned());

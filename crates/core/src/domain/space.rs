@@ -50,6 +50,17 @@ pub const IDEA_STATUSES: &[&str] = &["review", "ripe", "promoted", "dropped"];
 pub const IDEAS_WAITING: &[&str] = &["review", "ripe"];
 
 impl FileType {
+    /// Whether every machine holds files of this type (spec 0025 R0):
+    /// settings, rules, skills, MCP servers, model profiles, secret
+    /// descriptions and kit manifests. Documents, ideas, references and
+    /// recipes stay on the remote until someone reads them.
+    pub fn essential(self) -> bool {
+        !matches!(
+            self,
+            FileType::Document | FileType::Idea | FileType::Reference | FileType::Recipe
+        )
+    }
+
     pub fn parse(name: &str) -> Option<FileType> {
         Some(match name {
             "workspace" => FileType::Workspace,
@@ -341,6 +352,32 @@ pub struct Entry {
     pub scope: Option<Scope>,
     /// Relative to the workspace root, with `/`.
     pub path: String,
+    /// For a document or an idea, which may stay on the remote (spec 0025
+    /// R0): its title (front matter `title`, else its first `# ` heading),
+    /// its `description`, and an idea's `status`, so it can be listed and
+    /// searched without its content.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<String>,
+}
+
+/// The longest title or description the catalog keeps, in characters.
+pub const SUMMARY_LIMIT: usize = 160;
+
+/// One line of at most `SUMMARY_LIMIT` characters, control characters
+/// turned into spaces; `None` when nothing is left.
+fn summary_line(text: &str) -> Option<String> {
+    let line: String = text
+        .trim()
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .take(SUMMARY_LIMIT)
+        .collect();
+    let line = line.trim().to_owned();
+    (!line.is_empty()).then_some(line)
 }
 
 /// A problem with one file: its path, the line when known, and what is
@@ -499,11 +536,33 @@ pub fn read(path: &str, text: &str) -> Read {
     if let Err(message) = check_fields(file_type, &fields, text) {
         return invalid(None, message);
     }
+    let about = matches!(file_type, FileType::Document | FileType::Idea);
+    let title = about
+        .then(|| {
+            text_of("title").or_else(|| {
+                body(text)
+                    .lines()
+                    .find_map(|line| line.strip_prefix("# "))
+                    .map(str::to_owned)
+            })
+        })
+        .flatten()
+        .and_then(|title| summary_line(&title));
+    let description = about
+        .then(|| text_of("description"))
+        .flatten()
+        .and_then(|description| summary_line(&description));
+    let status = (file_type == FileType::Idea)
+        .then(|| text_of("status"))
+        .flatten();
     Read::Typed(Entry {
         file_type,
         id,
         scope,
         path: path.to_owned(),
+        title,
+        description,
+        status,
     })
 }
 
@@ -590,6 +649,9 @@ pub fn read_skill(path: &str, text: &str, settings: Option<&str>) -> Read {
         id: Some(header.name),
         scope: Some(scope),
         path: path.to_owned(),
+        title: None,
+        description: None,
+        status: None,
     })
 }
 
@@ -874,6 +936,49 @@ mod tests {
         assert_eq!(read("README.md", "# Hello"), Read::Untyped);
         assert_eq!(read("data.toml", "a = 1"), Read::Untyped);
         assert_eq!(read("photo.png", ""), Read::Untyped);
+    }
+
+    #[test]
+    fn the_catalog_knows_what_a_document_or_an_idea_is_about() {
+        let decision = typed(
+            "contexts/p/decisions/0001.md",
+            "---\ntype: document\nschema: 1\ndescription: Why the system is built this way\n---\n\n# 0001 — Principles\n\nBody.\n",
+        );
+        assert_eq!(decision.title.as_deref(), Some("0001 — Principles"));
+        assert_eq!(
+            decision.description.as_deref(),
+            Some("Why the system is built this way")
+        );
+        assert_eq!(decision.status, None);
+        let titled = typed(
+            "me/notes/x.md",
+            "---\ntype: document\nschema: 1\ntitle: \"From the header\"\n---\n# From the body\n",
+        );
+        assert_eq!(titled.title.as_deref(), Some("From the header"));
+        let idea = typed(
+            "ideas/kit.md",
+            "---\ntype: idea\nschema: 1\nid: kit\nstatus: ripe\n---\n# A kit for Calendary\n",
+        );
+        assert_eq!(idea.title.as_deref(), Some("A kit for Calendary"));
+        assert_eq!(idea.status.as_deref(), Some("ripe"));
+        // Other files carry none: their content is always on the machine.
+        let rules = typed(
+            "me/AGENTS.md",
+            "---\ntype: rules\nschema: 1\n---\n# My rules\n",
+        );
+        assert_eq!(
+            (rules.title, rules.description, rules.status),
+            (None, None, None)
+        );
+        // A title is one bounded line.
+        let long = format!(
+            "---\ntype: document\nschema: 1\n---\n# {}\n",
+            "x".repeat(400)
+        );
+        assert_eq!(
+            typed("me/long.md", &long).title.map(|t| t.chars().count()),
+            Some(160)
+        );
     }
 
     #[test]

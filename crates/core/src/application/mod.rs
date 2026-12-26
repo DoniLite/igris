@@ -24,6 +24,7 @@ pub mod session;
 pub mod skill_sources;
 pub mod skills;
 pub mod space;
+pub mod space_files;
 pub mod space_sync;
 pub mod start;
 pub mod task_models;

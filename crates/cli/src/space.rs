@@ -99,6 +99,18 @@ pub(crate) fn run(command: &str, args: &[String]) -> Result<(), String> {
             }
             Ok(())
         }
+        "slim" => {
+            let root = root(&registry_path, args)?;
+            let removed = space_sync::slim(&root)?;
+            for path in &removed {
+                println!("left on the remote: {path}");
+            }
+            println!(
+                "this machine keeps the essential files ({} taken out); the others come back when read (`igris space fetch PATH`, or an agent's igris_space_read)",
+                removed.len()
+            );
+            Ok(())
+        }
         "remote" => {
             let root = root(&registry_path, args)?;
             let url = positional(args).ok_or("space remote needs the remote URL")?;

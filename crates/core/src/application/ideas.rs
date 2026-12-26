@@ -151,6 +151,10 @@ pub fn find(root: &Path, id: &str) -> Result<(Idea, String), String> {
         .into_iter()
         .find(|idea| idea.id == id)
         .ok_or_else(|| format!("no idea `{id}` in the workspace"))?;
+    // An idea left on the remote (spec 0025 R0) comes back to be read.
+    if !root.join(&idea.path).is_file() {
+        crate::application::space_sync::fetch(root, std::slice::from_ref(&idea.path))?;
+    }
     let text = read_bounded(&root.join(&idea.path)).unwrap_or_default();
     Ok((idea, text))
 }
@@ -218,7 +222,16 @@ fn summary(root: &Path, entry: Entry) -> Option<Idea> {
     if entry.file_type != FileType::Idea {
         return None;
     }
-    let text = read_bounded(&root.join(&entry.path))?;
+    let Some(text) = read_bounded(&root.join(&entry.path)) else {
+        // Left on the remote: what the catalog knows of it.
+        return Some(Idea {
+            id: entry.id?,
+            title: entry.title.unwrap_or_else(|| "(untitled)".to_owned()),
+            status: entry.status?,
+            scope: entry.scope.unwrap_or(Scope::All),
+            path: entry.path,
+        });
+    };
     Some(Idea {
         id: entry.id?,
         title: body(&text)
@@ -326,6 +339,32 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         space::init(&dir, WorkspaceKind::Personal, "Doni").expect("init");
         TempDir(dir)
+    }
+
+    #[test]
+    fn an_idea_left_on_the_remote_is_listed_and_fetched_when_moved() {
+        let dir = workspace("lazy");
+        let scope = Scope::All;
+        let idea = add(
+            &dir.0,
+            "Calendary as a kit",
+            "Sync boards.",
+            &scope,
+            "codex",
+            "2026-12-26",
+        )
+        .expect("add");
+        crate::application::space_sync::sync(&dir.0, "laptop").expect("commit");
+        let removed = crate::application::space_sync::slim(&dir.0).expect("slim");
+        assert!(removed.contains(&idea.path), "{removed:?}");
+        let listed = list(&dir.0).expect("list");
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].title, "Calendary as a kit");
+        assert_eq!(listed[0].status, "review");
+        let moved = set_status(&dir.0, &idea.id, Status::Ripe).expect("fetched, then moved");
+        assert_eq!(moved.status, "ripe");
+        let text = fs::read_to_string(dir.0.join(&idea.path)).expect("here again");
+        assert!(text.contains("status: ripe"), "{text}");
     }
 
     #[test]

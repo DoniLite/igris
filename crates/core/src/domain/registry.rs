@@ -67,7 +67,14 @@ pub struct WorkspaceConfig {
     pub path: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub remote: Option<String>,
+    /// Days a file fetched on demand stays on this machine without being
+    /// read before it goes back to the remote (spec 0025 R0; default 30).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keep_days: Option<u32>,
 }
+
+/// The default of `[workspace] keep_days`.
+pub const KEEP_DAYS: u32 = 30;
 
 /// A workspace project checked out on this machine.
 #[derive(Debug, Clone, Deserialize, Serialize)]

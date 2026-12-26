@@ -108,6 +108,15 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
             failed = true;
         }
     }
+    if !remove {
+        match workspace_report(args, apply) {
+            Ok(text) => print!("{text}"),
+            Err(error) => {
+                println!("== workspace\n   error: {error}");
+                failed = true;
+            }
+        }
+    }
     if !apply {
         let style = super::style::current();
         let again = if remove {
@@ -537,6 +546,52 @@ fn node_report(args: &[String], apply: bool, remove: bool) -> Result<String, Str
     })
 }
 
+/// The workspace part of setup (spec 0025 R0): a full workspace can keep
+/// only its essential files here, once the person agrees with `--slim`.
+fn workspace_report(args: &[String], apply: bool) -> Result<String, String> {
+    use igris::application::space_sync;
+    let registry_path = super::parse_path(args)?;
+    if !registry_path.is_file() {
+        return Ok(String::new());
+    }
+    let registry = igris::application::registry::load(&registry_path)?;
+    let Some(root) = registry.space_root() else {
+        return Ok(String::new());
+    };
+    if !root.join(".git").exists() {
+        return Ok(String::new());
+    }
+    let style = super::style::current();
+    let files = |count: usize| match count {
+        1 => "1 file".to_owned(),
+        n => format!("{n} files"),
+    };
+    if space_sync::is_partial(root) {
+        return Ok(format!(
+            "== workspace\n   {} this machine keeps only the essential files; the others come back when read\n",
+            style.good(style.done())
+        ));
+    }
+    let count = space_sync::slimmable(root)?;
+    if count == 0 {
+        return Ok(String::new());
+    }
+    if apply && args.iter().any(|arg| arg == "--slim") {
+        let removed = space_sync::slim(root)?;
+        return Ok(format!(
+            "== workspace\n   {} {} left on the remote; they come back when read\n",
+            style.good(style.done()),
+            files(removed.len())
+        ));
+    }
+    Ok(format!(
+        "== workspace\n   {} {} could stay on the remote until read: keep only the essential files here with {}\n",
+        style.act(style.arrow()),
+        files(count),
+        style.act("`igris setup --slim --apply`")
+    ))
+}
+
 fn describe(entries: &[serde_json::Value]) -> String {
     let texts: Vec<String> = entries.iter().map(ToString::to_string).collect();
     describe_text(&texts)
@@ -884,6 +939,46 @@ mod tests {
         assert!(chosen_harnesses(&args).is_err());
         let alias = ["--harness".to_owned(), "agy".to_owned()];
         assert_eq!(chosen_harnesses(&alias), Ok(vec!["antigravity".to_owned()]));
+    }
+
+    #[test]
+    fn setup_offers_to_keep_only_the_essential_workspace_files() {
+        let fixture = HeadlessFixture::new("slim");
+        let space = fixture.0.join("space");
+        igris::application::space::init(
+            &space,
+            igris::domain::space::WorkspaceKind::Personal,
+            "Doni",
+        )
+        .expect("init");
+        let note = space.join("me/notes/plan.md");
+        std::fs::create_dir_all(note.parent().expect("parent")).expect("folder");
+        std::fs::write(&note, "---\ntype: document\nschema: 1\n---\n# Plan\n").expect("note");
+        igris::application::space_sync::sync(&space, "laptop").expect("commit");
+        let registry = fixture.0.join("config/registry.toml");
+        std::fs::create_dir_all(registry.parent().expect("parent")).expect("folder");
+        std::fs::write(
+            &registry,
+            format!(
+                "schema_version = 1\n[machine]\nid = \"m\"\nos = \"windows\"\n[control_plane]\nremote = \"r\"\nrevision = \"main\"\n[workspace]\npath = '{}'\n",
+                space.display()
+            ),
+        )
+        .expect("registry");
+        let preview = workspace_report(&fixture.args(&[]), true).expect("preview");
+        assert!(
+            preview.contains("1 file could stay on the remote until read")
+                && preview.contains("igris setup --slim --apply"),
+            "{preview}"
+        );
+        assert!(note.is_file(), "nothing taken out without --slim");
+        let slimmed = workspace_report(&fixture.args(&["--slim"]), true).expect("slim");
+        assert!(slimmed.contains("1 file left on the remote"), "{slimmed}");
+        assert!(!note.exists());
+        let after = workspace_report(&fixture.args(&[]), true).expect("after");
+        assert!(after.contains("keeps only the essential files"), "{after}");
+        // A preview of `--slim` takes nothing out.
+        std::fs::remove_dir_all(&space).ok();
     }
 
     struct HeadlessFixture(PathBuf);

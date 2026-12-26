@@ -230,8 +230,93 @@ pub fn fetch(root: &Path, paths: &[String]) -> Result<Vec<String>, String> {
             &["sparse-checkout", "add", "--stdin"],
             &patterns.join("\n"),
         )?;
+        note_reads(root, paths, crate::adapters::clock::unix_now())?;
     }
     Ok(paths.to_vec())
+}
+
+/// Where this machine notes when it last read each fetched file: inside
+/// `.git`, so it is never committed or shared.
+fn reads_path(root: &Path) -> std::path::PathBuf {
+    root.join(".git").join("igris-reads.json")
+}
+
+fn load_reads(root: &Path) -> std::collections::BTreeMap<String, u64> {
+    fs::read_to_string(reads_path(root))
+        .ok()
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_default()
+}
+
+/// Notes that `paths` were read at `now` (seconds since the epoch), for
+/// [`forget_unread`].
+pub fn note_reads(root: &Path, paths: &[String], now: u64) -> Result<(), String> {
+    if !root.join(".git").is_dir() || paths.is_empty() {
+        return Ok(());
+    }
+    let mut reads = load_reads(root);
+    for path in paths {
+        let at = reads.entry(path.clone()).or_default();
+        *at = (*at).max(now);
+    }
+    let text = serde_json::to_string_pretty(&reads).map_err(|error| error.to_string())?;
+    let file = reads_path(root);
+    fs::write(&file, text).map_err(|error| format!("cannot write {}: {error}", file.display()))
+}
+
+/// Sends back to the remote the fetched files not read for `keep_days`
+/// days (spec 0025 R0): never an essential file, never one changed here
+/// and not synced yet. Returns the files taken out.
+pub fn forget_unread(root: &Path, keep_days: u32, now: u64) -> Result<Vec<String>, String> {
+    if !root.join(".git").exists() || !is_sparse(root) {
+        return Ok(Vec::new());
+    }
+    let mut reads = load_reads(root);
+    let limit = u64::from(keep_days) * 86_400;
+    let essential = essential_patterns(root)?;
+    let changed: BTreeSet<String> = git(root, &["status", "--porcelain"])?
+        .lines()
+        .filter_map(|line| line.get(3..))
+        .map(|path| {
+            path.rsplit(" -> ")
+                .next()
+                .unwrap_or(path)
+                .trim_matches('"')
+                .to_owned()
+        })
+        .collect();
+    let mut patterns: BTreeSet<String> = git(root, &["sparse-checkout", "list"])?
+        .lines()
+        .filter(|line| !line.is_empty())
+        .map(str::to_owned)
+        .collect();
+    let forgotten: Vec<String> = reads
+        .iter()
+        .filter(|(path, at)| {
+            let pattern = format!("/{path}");
+            now.saturating_sub(**at) > limit
+                && !essential.contains(&pattern)
+                && !changed.contains(path.as_str())
+                && patterns.contains(&pattern)
+        })
+        .map(|(path, _)| path.clone())
+        .collect();
+    if forgotten.is_empty() {
+        return Ok(forgotten);
+    }
+    for path in &forgotten {
+        patterns.remove(&format!("/{path}"));
+        reads.remove(path);
+    }
+    let list: Vec<String> = patterns.into_iter().collect();
+    git_input(
+        root,
+        &["sparse-checkout", "set", "--no-cone", "--stdin"],
+        &list.join("\n"),
+    )?;
+    let text = serde_json::to_string_pretty(&reads).map_err(|error| error.to_string())?;
+    fs::write(reads_path(root), text).map_err(|error| error.to_string())?;
+    Ok(forgotten)
 }
 
 /// Takes the remote's new commits when nothing here would be touched:
@@ -482,8 +567,30 @@ fn refusal(root: &Path, path: &str, invalid: &BTreeSet<&str>) -> Option<String> 
     None
 }
 
-/// The sparse patterns: what is fetched already, plus every typed file but
-/// documents, which come on demand.
+/// The sparse patterns of the essential files (spec 0025 R0): the ones
+/// every machine holds, whatever else it fetched.
+fn essential_patterns(root: &Path) -> Result<BTreeSet<String>, String> {
+    let mut patterns: BTreeSet<String> = ALWAYS.iter().map(|name| format!("/{name}")).collect();
+    // Every machine knows each kit's published versions and revocations.
+    patterns.insert("/kits/*.versions.json".to_owned());
+    // The READMEs that say what each folder is for, at any depth.
+    patterns.insert("README.md".to_owned());
+    for entry in space::entries(root)? {
+        if !entry.file_type.essential() {
+            continue;
+        }
+        if entry.file_type == FileType::Skill {
+            // A skill is its whole folder: scripts and references come with it.
+            patterns.insert(format!("/{}/", crate::domain::space::skill_folder(&entry)));
+        } else {
+            // A kit's entry is its manifest: its code comes at its first call.
+            patterns.insert(format!("/{}", entry.path));
+        }
+    }
+    Ok(patterns)
+}
+
+/// The sparse patterns: what is fetched already, plus the essential files.
 fn refresh_sparse(root: &Path) -> Result<(), String> {
     if !is_sparse(root) {
         return Ok(());
@@ -493,21 +600,7 @@ fn refresh_sparse(root: &Path) -> Result<(), String> {
         .map(str::to_owned)
         .filter(|line| !line.is_empty())
         .collect();
-    patterns.extend(ALWAYS.iter().map(|name| format!("/{name}")));
-    // Every machine knows each kit's published versions and revocations.
-    patterns.insert("/kits/*.versions.json".to_owned());
-    for entry in space::entries(root)? {
-        match entry.file_type {
-            FileType::Document => {}
-            // A skill is its whole folder: scripts and references come with it.
-            FileType::Skill => {
-                patterns.insert(format!("/{}/", crate::domain::space::skill_folder(&entry)));
-            }
-            _ => {
-                patterns.insert(format!("/{}", entry.path));
-            }
-        }
-    }
+    patterns.extend(essential_patterns(root)?);
     let list: Vec<String> = patterns.into_iter().collect();
     git_input(
         root,
@@ -515,6 +608,63 @@ fn refresh_sparse(root: &Path) -> Result<(), String> {
         &list.join("\n"),
     )?;
     Ok(())
+}
+
+/// Whether this machine holds only part of the workspace.
+pub fn is_partial(root: &Path) -> bool {
+    root.join(".git").exists() && is_sparse(root)
+}
+
+/// The files held here that `slim` would send back to the remote: the
+/// documents, ideas, references and recipes the catalog lists.
+pub fn slimmable(root: &Path) -> Result<usize, String> {
+    Ok(space::entries(root)?
+        .iter()
+        .filter(|entry| !entry.file_type.essential() && root.join(&entry.path).is_file())
+        .count())
+}
+
+/// Keeps only the essential files on this machine (spec 0025 R0), and
+/// what changed here and is not synced yet; the rest stays listed and
+/// comes back on demand. A full workspace becomes a partial one: with a
+/// remote, later fetches leave file contents there. Returns the files
+/// taken out, sorted.
+pub fn slim(root: &Path) -> Result<Vec<String>, String> {
+    if !root.join(".git").exists() {
+        return Err(format!(
+            "{} is not a Git repository: nothing to slim",
+            root.display()
+        ));
+    }
+    let held = |root: &Path| -> Result<BTreeSet<String>, String> {
+        Ok(git(root, &["ls-files"])?
+            .lines()
+            .filter(|path| !path.is_empty() && root.join(path).is_file())
+            .map(str::to_owned)
+            .collect())
+    };
+    let before = held(root)?;
+    let mut patterns = essential_patterns(root)?;
+    for line in git(root, &["status", "--porcelain", "--untracked-files=no"])?.lines() {
+        let Some(path) = line.get(3..) else { continue };
+        let path = path.rsplit(" -> ").next().unwrap_or(path).trim_matches('"');
+        patterns.insert(format!("/{path}"));
+    }
+    if has_remote(root) {
+        git(root, &["config", "remote.origin.promisor", "true"])?;
+        git(
+            root,
+            &["config", "remote.origin.partialclonefilter", "blob:none"],
+        )?;
+    }
+    let list: Vec<String> = patterns.into_iter().collect();
+    git_input(
+        root,
+        &["sparse-checkout", "set", "--no-cone", "--stdin"],
+        &list.join("\n"),
+    )?;
+    let after = held(root)?;
+    Ok(before.difference(&after).cloned().collect())
 }
 
 /// Commits `paths` (relative, with `/`) as one change, and only them;
@@ -877,6 +1027,138 @@ mod tests {
         let text = fs::read_to_string(b.join(&path)).expect("fetched");
         assert!(text.contains("Meeting notes"));
         assert!(fetch(&b, &["../outside.md".to_owned()]).is_err());
+    }
+
+    /// Writes `text` at `path` under `root`, folders included.
+    fn put(root: &Path, path: &str, text: &str) {
+        let file = root.join(path);
+        fs::create_dir_all(file.parent().expect("parent")).expect("folder");
+        fs::write(file, text).expect("write");
+    }
+
+    /// An idea, an MCP server and a model profile, beside the documents.
+    fn typed_files(root: &Path) -> (String, String, String) {
+        let idea = "ideas/calendary.md".to_owned();
+        put(
+            root,
+            &idea,
+            "---\ntype: idea\nschema: 1\nid: calendary\nstatus: review\n---\n# Calendary as a kit\n",
+        );
+        let mcp = "mcp/context7.toml".to_owned();
+        put(
+            root,
+            &mcp,
+            "type = \"mcp\"\nschema = 1\nid = \"context7\"\ncommand = [\"npx\", \"context7\"]\n",
+        );
+        let model = "models/sonnet.toml".to_owned();
+        put(
+            root,
+            &model,
+            "type = \"model\"\nschema = 1\nid = \"sonnet\"\n[harnesses]\nclaude-code = \"sonnet\"\n",
+        );
+        (idea, mcp, model)
+    }
+
+    #[test]
+    fn a_joining_machine_holds_the_essentials_and_leaves_ideas_on_the_remote() {
+        let dir = scratch("essentials");
+        let (a, b) = two_machines(&dir.0);
+        let (idea, mcp, model) = typed_files(&a);
+        let note = document(&a, "notes", "Meeting notes");
+        assert!(sync(&a, "laptop").expect("sync a").pushed);
+        sync(&b, "desktop").expect("sync b");
+        assert!(b.join(&mcp).is_file() && b.join(&model).is_file());
+        assert!(b.join("me/AGENTS.md").is_file());
+        assert!(!b.join(&idea).exists(), "ideas stay on the remote");
+        assert!(!b.join(&note).exists(), "documents stay on the remote");
+        let lazy = lazy_paths(&b);
+        assert!(lazy.contains(&idea) && lazy.contains(&note), "{lazy:?}");
+        let listed = space::entries(&b).expect("entries");
+        let entry = listed
+            .iter()
+            .find(|entry| entry.path == idea)
+            .expect("listed");
+        assert_eq!(entry.status.as_deref(), Some("review"));
+        assert_eq!(entry.title.as_deref(), Some("Calendary as a kit"));
+    }
+
+    #[test]
+    fn slimming_a_full_workspace_keeps_the_essentials_and_local_changes() {
+        let dir = scratch("slim");
+        let (a, _b) = two_machines(&dir.0);
+        let (idea, mcp, model) = typed_files(&a);
+        let note = document(&a, "notes", "Meeting notes");
+        let draft = document(&a, "draft", "Draft");
+        assert!(sync(&a, "laptop").expect("sync a").pushed);
+        // An edit not synced yet stays where it is.
+        fs::write(
+            a.join(&draft),
+            "---\ntype: document\nschema: 1\nscope: context:personal\n---\n# Draft, edited\n",
+        )
+        .expect("edit");
+        let removed = slim(&a).expect("slim");
+        assert_eq!(
+            removed,
+            vec![note.clone(), idea.clone()],
+            "sorted, edits kept"
+        );
+        assert!(a.join(&mcp).is_file() && a.join(&model).is_file());
+        assert!(a.join("me/AGENTS.md").is_file() && a.join("igris.toml").is_file());
+        assert!(!a.join(&note).exists() && !a.join(&idea).exists());
+        assert!(
+            fs::read_to_string(a.join(&draft))
+                .expect("kept")
+                .contains("edited")
+        );
+        // Still listed, and fetched back on demand.
+        assert!(lazy_paths(&a).contains(&note));
+        fetch(&a, std::slice::from_ref(&note)).expect("fetch");
+        assert!(a.join(&note).is_file());
+        // Slimming again takes out what was fetched, and nothing else.
+        assert_eq!(slim(&a).expect("again"), vec![note.clone()]);
+        // A sync after slimming commits the edit and holds on to it.
+        sync(&a, "laptop").expect("sync after slim");
+        assert!(a.join(&draft).is_file());
+    }
+
+    #[test]
+    fn a_fetched_file_unread_for_its_keep_days_goes_back_to_the_remote() {
+        let dir = scratch("keep-days");
+        let (a, _b) = two_machines(&dir.0);
+        let old = document(&a, "old", "Old");
+        let recent = document(&a, "recent", "Recent");
+        let (_, mcp, _) = typed_files(&a);
+        assert!(sync(&a, "laptop").expect("sync").pushed);
+        slim(&a).expect("slim");
+        let day = 86_400;
+        let start = crate::adapters::clock::unix_now();
+        note_reads(&a, &[old.clone(), recent.clone(), mcp.clone()], start).expect("note");
+        fetch(&a, &[old.clone(), recent.clone()]).expect("fetch");
+        note_reads(&a, &[old.clone(), recent.clone()], start).expect("note");
+        note_reads(&a, std::slice::from_ref(&recent), start + 20 * day).expect("read again");
+        assert!(
+            forget_unread(&a, 30, start + 29 * day)
+                .expect("too soon")
+                .is_empty()
+        );
+        assert_eq!(
+            forget_unread(&a, 30, start + 31 * day).expect("forget"),
+            vec![old.clone()]
+        );
+        assert!(!a.join(&old).exists() && a.join(&recent).is_file());
+        assert!(a.join(&mcp).is_file(), "an essential file always stays");
+        // An edit not synced yet is never taken out.
+        fs::write(
+            a.join(&recent),
+            "---\ntype: document\nschema: 1\nscope: context:personal\n---\n# Edited\n",
+        )
+        .expect("edit");
+        assert!(
+            forget_unread(&a, 30, start + 90 * day)
+                .expect("kept")
+                .is_empty()
+        );
+        assert!(a.join(&recent).is_file());
     }
 
     #[test]

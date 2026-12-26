@@ -166,6 +166,7 @@ A project is defined once, in the workspace. Each machine's registry says where 
 ```toml
 [workspace]
 path = "C:/Users/me/AppData/Roaming/igris/workspace"
+keep_days = 30   # optional: days a file fetched on demand stays here unread
 
 [[checkouts]]
 project = "app"
