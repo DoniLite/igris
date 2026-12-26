@@ -40,8 +40,23 @@ fn each_style_writes_its_harness_s_entry() {
         json!({"type": "http", "url": "https://mcp.example.com/mcp"})
     );
     assert_eq!(
-        entry(McpStyle::Codex, exe, &stdio("gh"), Some("app")),
+        entry(
+            McpStyle::Codex,
+            exe,
+            &stdio("gh"),
+            Some(Place::Project("app"))
+        ),
         json!({"command": exe, "args": ["mcp", "run", "gh", "--project", "app"]})
+    );
+    let folder = Path::new("C:/space/contexts/acme");
+    assert_eq!(
+        entry(
+            McpStyle::Claude,
+            exe,
+            &stdio("gh"),
+            Some(Place::Context { id: "acme", folder })
+        ),
+        json!({"command": exe, "args": ["mcp", "run", "gh", "--context", "acme"]})
     );
     assert_eq!(
         entry(McpStyle::Codex, exe, &remote("docs"), None),
@@ -202,8 +217,15 @@ const CLAUDE: McpFormat = McpFormat {
 };
 
 fn wanted(checkout: &Path, servers: &[Server]) -> ProjectEntries {
-    project_entries(&CLAUDE, "claude-code", "igris", checkout, "app", servers)
-        .expect("project file")
+    project_entries(
+        &CLAUDE,
+        "claude-code",
+        "igris",
+        checkout,
+        Place::Project("app"),
+        servers,
+    )
+    .expect("project file")
 }
 
 fn run(entries: &[ProjectEntries], state: &Path, remove: bool) -> Vec<PlannedFile> {
@@ -340,8 +362,15 @@ fn a_created_file_takes_the_empty_folders_it_needed_with_it() {
         project_file: Some(".codex/config.toml"),
         key: &["mcp_servers"],
     };
-    let entries =
-        project_entries(&codex, "codex", "igris", &app, "app", &[stdio("gh")]).expect("entries");
+    let entries = project_entries(
+        &codex,
+        "codex",
+        "igris",
+        &app,
+        Place::Project("app"),
+        &[stdio("gh")],
+    )
+    .expect("entries");
     run(&[entries], &state, false);
     assert!(app.join(".codex/config.toml").is_file());
     run(&[], &state, false);
@@ -350,4 +379,46 @@ fn a_created_file_takes_the_empty_folders_it_needed_with_it() {
         "the folder Igris needed goes too"
     );
     assert!(app.join(".agents/skills").is_dir(), "other folders stay");
+}
+
+#[test]
+fn a_context_folder_s_file_lies_in_it_and_stays_out_of_the_workspace_s_git() {
+    let dir = temp("context-folder");
+    let state = dir.0.join("state");
+    let space = checkout(&dir.0);
+    let folder = space.join("contexts/acme");
+    fs::create_dir_all(&folder).expect("folder");
+    let entries = project_entries(
+        &CLAUDE,
+        "claude-code",
+        "igris",
+        &space,
+        Place::Context {
+            id: "acme",
+            folder: &folder,
+        },
+        &[stdio("gh")],
+    )
+    .expect("entries");
+    assert_eq!(entries.file, folder.join(".mcp.json"));
+    run(&[entries], &state, false);
+    let written = read(&folder.join(".mcp.json"));
+    assert_eq!(
+        written["mcpServers"]["gh"]["args"],
+        json!(["mcp", "run", "gh", "--context", "acme"])
+    );
+    let exclude = fs::read_to_string(space.join(".git/info/exclude")).expect("exclude");
+    assert!(
+        exclude
+            .lines()
+            .any(|line| line == "/contexts/acme/.mcp.json"),
+        "{exclude}"
+    );
+    run(&[], &state, false);
+    assert!(
+        !folder.join(".mcp.json").exists(),
+        "taken out when no longer wanted"
+    );
+    let exclude = fs::read_to_string(space.join(".git/info/exclude")).expect("exclude");
+    assert!(!exclude.contains("/contexts/acme/.mcp.json"), "{exclude}");
 }

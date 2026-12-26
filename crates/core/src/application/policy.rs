@@ -75,7 +75,25 @@ pub fn decide_focused(
         }
         Action::Command(_) => (None, None),
     };
-    let mut organizations: Vec<&str> = Vec::new();
+    // Outside every checkout, a context folder of the workspace follows its
+    // context's policy (spec 0027 C2); it has no project policies.
+    let place_at = |path: &str| {
+        registry
+            .space_root()
+            .and_then(|space| super::context::context_place(space, Path::new(path)).ok())
+            .flatten()
+    };
+    let working_place = working.is_none().then(|| place_at(cwd)).flatten();
+    let target_place = match (&path, target) {
+        (Some(path), None) => place_at(path),
+        _ => None,
+    };
+    let mut organizations: Vec<&str> = [&working_place, &target_place]
+        .into_iter()
+        .flatten()
+        .map(|place| place.organization.as_str())
+        .collect();
+    organizations.dedup();
     let mut checkouts: Vec<&str> = Vec::new();
     for project in [working, focused, target].into_iter().flatten() {
         if !organizations.contains(&project.organization.as_str()) {
@@ -226,6 +244,56 @@ ask = ["git push*"]
         )
         .expect("decision");
         assert!(matches!(command, Decision::Ask(_)), "{command:?}");
+    }
+
+    #[test]
+    fn a_context_folder_of_the_workspace_follows_its_context_policy() {
+        use crate::domain::space::WorkspaceKind;
+        let dir = TempDir::new("place");
+        dir.write("Gurren.toml", GURREN);
+        let space = dir.0.join("space");
+        crate::application::space::init(&space, WorkspaceKind::Personal, "Doni").expect("init");
+        let folder = space.join("contexts/gurren-folder");
+        fs::create_dir_all(folder.join("notes")).expect("folder");
+        fs::write(
+            folder.join("context.toml"),
+            "type = \"context\"\nschema = 1\nid = \"Gurren\"\nkind = \"employer\"\n",
+        )
+        .expect("context");
+        crate::application::space::check(&space).expect("check");
+        let root = space.display().to_string().replace('\\', "/");
+        let registry: Registry = toml::from_str(&format!(
+            "schema_version = 1\n[machine]\nid = \"m\"\nos = \"windows\"\n[control_plane]\nremote = \"r\"\nrevision = \"main\"\n[workspace]\npath = '{root}'\n"
+        ))
+        .expect("registry");
+        let inside = format!("{root}/contexts/gurren-folder/notes");
+        let command = decide(
+            &registry,
+            &dir.0,
+            &inside,
+            Action::Command("git push origin main"),
+        )
+        .expect("decision");
+        assert!(matches!(command, Decision::Ask(_)), "{command:?}");
+        let write = decide(
+            &registry,
+            &dir.0,
+            "C:/Users/me",
+            Action::Write(&format!("{inside}/.env")),
+        )
+        .expect("decision");
+        assert!(
+            matches!(write, Decision::Deny(_)),
+            "a file of the folder: {write:?}"
+        );
+        let elsewhere = decide(
+            &registry,
+            &dir.0,
+            &format!("{root}/me"),
+            Action::Command("git push origin main"),
+        )
+        .expect("decision");
+        assert_eq!(elsewhere, Decision::NoObjection);
     }
 
     #[test]

@@ -102,6 +102,15 @@ pub fn context_place_named(space_root: &Path, id: &str) -> Result<Option<Project
         .find_map(|entry| place_of(space_root, entry)))
 }
 
+/// Every context place of the workspace, one per context (or
+/// organization) whose own file sits directly in its folder.
+pub fn context_places(space_root: &Path) -> Result<Vec<Project>, String> {
+    Ok(space::entries(space_root)?
+        .into_iter()
+        .filter_map(|entry| place_of(space_root, entry))
+        .collect())
+}
+
 /// The place an entry's context file stands for, when it sits directly in
 /// a folder of `contexts/` (a context) or `organizations/` (an
 /// organization).
@@ -812,6 +821,17 @@ mod tests {
                 .is_none()
         );
         assert!(context_place_named(&space, "odd").expect("named").is_none());
+        let mut all: Vec<String> = context_places(&space)
+            .expect("places")
+            .into_iter()
+            .map(|place| place.organization)
+            .collect();
+        all.sort();
+        assert_eq!(
+            all,
+            ["acme", "gurren", "personal"],
+            "inner and odd stand for no place"
+        );
         for elsewhere in [
             space.join("me"),
             space.join("contexts"),

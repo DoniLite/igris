@@ -2,7 +2,7 @@
 //! `all`-scope servers in each harness's user setup, scoped servers in the
 //! project MCP files of the checkouts they cover.
 
-use harness::mcp::{self as entries, FileStep, ProjectEntries, Server};
+use harness::mcp::{self as entries, FileStep, Place, ProjectEntries, Server};
 use igris::application::{mcp, registry};
 use igris::domain::space::Scope;
 use std::env;
@@ -196,7 +196,7 @@ fn project_wanted(
                 known.name,
                 exe,
                 checkout,
-                &project.id,
+                Place::Project(&project.id),
                 &servers,
             ) {
                 Some(found) => wanted.push(found),
@@ -204,6 +204,37 @@ fn project_wanted(
                     "{} reads no project MCP file: the servers of project {} do not reach it",
                     known.name, project.id
                 )),
+            }
+        }
+    }
+    // The context folders of the workspace (spec 0027 C2) get the same
+    // files, for this machine only: kept out of the workspace's Git.
+    for place in igris::application::context::context_places(root)? {
+        let servers: Vec<Server> = scoped
+            .iter()
+            .filter(|(scope, _)| igris::application::context::covers(scope, &place))
+            .map(|(_, server)| server.clone())
+            .collect();
+        if servers.is_empty() {
+            continue;
+        }
+        let folder = Path::new(&place.path);
+        for known in harnesses::ALL.iter() {
+            let Some(format) = known.mcp else {
+                continue;
+            };
+            let config = known.config_dir(home.as_deref(), &|name| env::var(name).ok())?;
+            if !config.exists() && !chosen.iter().any(|name| name == known.name) {
+                continue;
+            }
+            let place = Place::Context {
+                id: &place.organization,
+                folder,
+            };
+            if let Some(found) =
+                entries::project_entries(&format, known.name, exe, root, place, &servers)
+            {
+                wanted.push(found);
             }
         }
     }

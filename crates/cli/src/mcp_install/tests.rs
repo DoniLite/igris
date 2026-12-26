@@ -162,6 +162,23 @@ fn setup_writes_scoped_servers_only_into_the_checkouts_they_cover() {
         !dir.join("job/.mcp.json").exists(),
         "another context gets nothing"
     );
+    // The context's own folder of the workspace too, kept out of its Git.
+    let place: serde_json::Value = serde_json::from_str(
+        &fs::read_to_string(root.join("contexts/personal/.mcp.json")).expect("context folder"),
+    )
+    .expect("json");
+    assert_eq!(
+        place["mcpServers"]["notes"]["args"],
+        serde_json::json!(["mcp", "run", "notes", "--context", "personal"])
+    );
+    assert!(!root.join("contexts/work/.mcp.json").exists());
+    let exclude = fs::read_to_string(root.join(".git/info/exclude")).expect("exclude");
+    assert!(
+        exclude
+            .lines()
+            .any(|line| line == "/contexts/personal/.mcp.json"),
+        "{exclude}"
+    );
     let mut remove = args.clone();
     remove.push("--remove".to_owned());
     super::super::setup::run(&remove).expect("remove");
@@ -169,5 +186,6 @@ fn setup_writes_scoped_servers_only_into_the_checkouts_they_cover() {
         !dir.join("app/.mcp.json").exists(),
         "a created file goes with its last entry"
     );
+    assert!(!root.join("contexts/personal/.mcp.json").exists());
     let _ = fs::remove_dir_all(&dir);
 }
