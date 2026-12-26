@@ -101,9 +101,7 @@ pub(super) fn launch(
         .stdout(Stdio::null())
         .stderr(Stdio::null());
     detach(&mut command);
-    command
-        .spawn()
-        .map_err(|error| format!("cannot start the daemon: {error}"))?;
+    spawn_detached(&mut command).map_err(|error| format!("cannot start the daemon: {error}"))?;
     let deadline = Instant::now() + Duration::from_secs(10);
     while Instant::now() < deadline {
         if let Status::Running(info) = lifecycle::status(paths)? {
@@ -139,6 +137,53 @@ pub(super) fn detach(command: &mut Command) {
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
     command.creation_flags(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP);
+}
+
+/// Spawns `command` so it keeps none of this process's standard handles.
+/// On Windows a child inherits every inheritable handle, not only its own
+/// standard streams: a caller reading our output through a pipe would wait
+/// for the daemon to exit. The standard handles stop being inheritable
+/// while the child starts.
+#[cfg(windows)]
+fn spawn_detached(command: &mut Command) -> std::io::Result<std::process::Child> {
+    use windows_sys::Win32::Foundation::{
+        GetHandleInformation, HANDLE, HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE,
+        SetHandleInformation,
+    };
+    use windows_sys::Win32::System::Console::{
+        GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
+    };
+    let mut cleared: Vec<HANDLE> = Vec::new();
+    for which in [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
+        // SAFETY: plain Win32 calls on this process's own standard handles;
+        // a null or invalid handle is skipped.
+        unsafe {
+            let handle = GetStdHandle(which);
+            if handle.is_null() || handle == INVALID_HANDLE_VALUE {
+                continue;
+            }
+            let mut flags = 0u32;
+            if GetHandleInformation(handle, &mut flags) != 0
+                && flags & HANDLE_FLAG_INHERIT != 0
+                && SetHandleInformation(handle, HANDLE_FLAG_INHERIT, 0) != 0
+            {
+                cleared.push(handle);
+            }
+        }
+    }
+    let child = command.spawn();
+    for handle in cleared {
+        // SAFETY: restores the flag cleared above on the same handle.
+        unsafe {
+            SetHandleInformation(handle, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT);
+        }
+    }
+    child
+}
+
+#[cfg(not(windows))]
+fn spawn_detached(command: &mut Command) -> std::io::Result<std::process::Child> {
+    command.spawn()
 }
 
 #[cfg(unix)]
