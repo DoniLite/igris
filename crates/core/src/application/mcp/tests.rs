@@ -75,6 +75,7 @@ fn secret(m: &Machine, id: &str, scope: Option<&str>, env: &str, value: &str) {
             scope: scope.map(str::to_owned),
             env: Some(env.to_owned()),
             description: None,
+            kind: None,
         },
         value,
         "m",

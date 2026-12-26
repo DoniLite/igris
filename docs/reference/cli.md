@@ -355,9 +355,14 @@ igris secret set ID [--scope SCOPE] [--env NAME] [--description TEXT] [--stdin]
 igris secret list [--json]
 igris secret remove ID [--description]
 igris secret run [--project ID | --context ID] -- COMMAND ARGS...
+igris secret set ID --kind ssh-key [--scope SCOPE] [--description TEXT] [--stdin | --generate]
+igris server list [--json]
+igris server pin ID
 ```
 
 - `igris secret set` asks for the value (or reads it with `--stdin`); `--scope` limits it to a project, context, or organization; `--env` names the variable it becomes.
+- `igris secret set --kind ssh-key` keeps an SSH private key: an unencrypted OpenSSH ed25519 or other single key (remove a passphrase first with `ssh-keygen -p`). `--generate` makes an ed25519 key with the system's `ssh-keygen` and keeps it, leaving no copy on disk. Either way Igris prints the public key, to put in the server's `authorized_keys`, and its fingerprint; `secret list` shows the fingerprint, never the key.
+- `igris server list` shows the servers of the workspace (`servers/<id>.toml`) and whether their host key is pinned. `igris server pin ID` asks the server for its host key with the system's `ssh-keyscan`, shows its fingerprint, and pins it in the server's file once you confirm in a terminal; a key that differs from the one pinned comes with a warning. An agent cannot pin a host key.
 - `igris secret remove --description` also removes its description from the workspace.
 - `igris secret run` runs a command with the secrets in scope as variables, values redacted from its output. The place is `--project`, `--context`, the Igris task's project, or the project or context folder of the workspace the current folder is in. A context covers the secrets scoped `all` and those scoped to that context or organization. To give a kit a context's secrets, run it inside: `igris secret run --context ID -- igris kit call ...`.
 

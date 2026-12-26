@@ -605,6 +605,8 @@ mod tests {
             description: None,
             path: format!("secrets/{id}.toml"),
             state,
+            kind: None,
+            fingerprint: None,
         };
         let findings = secret_findings(&[
             secret("token", State::Missing),

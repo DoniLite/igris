@@ -34,14 +34,20 @@ pub trait Keystore {
     fn remove(&self, id: &str) -> Result<(), StoreError>;
 }
 
-/// What a new secret's description says; `scope`, `env`, and
-/// `description` are used only when the workspace has no description yet.
+/// The kind of a secret that is an SSH private key (spec 0028 A3): never
+/// given as a variable, used by `igris ssh`.
+pub const SSH_KEY: &str = "ssh-key";
+
+/// What a new secret's description says; `scope`, `env`, `description`,
+/// and `kind` are used only when the workspace has no description yet.
 #[derive(Debug, Clone, Default)]
 pub struct Description {
     pub id: String,
     pub scope: Option<String>,
     pub env: Option<String>,
     pub description: Option<String>,
+    /// `ssh-key`, or none for a value given as a variable.
+    pub kind: Option<String>,
 }
 
 /// Where a value went.
@@ -82,6 +88,12 @@ pub struct Listed {
     /// The description, relative to the workspace.
     pub path: String,
     pub state: State,
+    /// `ssh-key`, or none for a value given as a variable.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+    /// An ssh-key's public key fingerprint, when this machine holds it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fingerprint: Option<String>,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -100,6 +112,9 @@ struct Indexed {
     scope: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     env: Option<String>,
+    /// An ssh-key's public key, `<type> <base64>`: not secret.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    public: Option<String>,
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -345,6 +360,14 @@ pub fn set(
     if !is_plain_name(id) {
         return Err(format!("id `{id}` must be a plain name"));
     }
+    if let Some(kind) = wanted.kind.as_deref()
+        && kind != SSH_KEY
+        && kind != "value"
+    {
+        return Err(format!(
+            "kind `{kind}`: a secret is a `value` (the default) or an `{SSH_KEY}`"
+        ));
+    }
     if value.is_empty() || value.contains('\0') {
         return Err("the value is empty".to_owned());
     }
@@ -371,6 +394,14 @@ pub fn set(
     let new_description = match existing {
         Some(_) => None,
         None => Some(describe(&entries, wanted)?),
+    };
+    let kind = match existing {
+        Some(entry) => read_description(root, &entry.path).and_then(|read| read.kind),
+        None => wanted.kind.clone(),
+    };
+    let public = match kind.as_deref() {
+        Some(SSH_KEY) => Some(crate::domain::ssh::public_key(value)?.line),
+        _ => None,
     };
     let mut set = Set {
         store: Kept::Os,
@@ -419,14 +450,23 @@ pub fn set(
         )?;
         set.described = Some(path.clone());
         let agreed = read_description(root, &path).unwrap_or_default();
-        set.store = keep(state, os, id, value, agreed)?;
+        set.store = keep(state, os, id, value, agreed, public)?;
     } else {
         let path = existing.map(|entry| entry.path.clone()).unwrap_or_default();
         let agreed = read_description(root, &path)
             .ok_or_else(|| format!("cannot read the description of `{id}` at {path}"))?;
-        set.store = keep(state, os, id, value, agreed)?;
+        set.store = keep(state, os, id, value, agreed, public)?;
     }
     Ok(set)
+}
+
+/// The public key of ssh-key `id` on this machine, `<type> <base64>`.
+pub fn public_key(state: &Path, id: &str) -> Result<Option<String>, String> {
+    Ok(load_index(state)?
+        .secrets
+        .into_iter()
+        .find(|known| known.id == id)
+        .and_then(|known| known.public))
 }
 
 /// The value of `id` on this machine, for a process Igris launches.
@@ -470,10 +510,19 @@ pub fn list(root: &Path, state: &Path, os: &dyn Keystore) -> Result<Vec<Listed>,
             },
             None => State::Missing,
         };
+        let fingerprint = index
+            .secrets
+            .iter()
+            .find(|known| known.id == id)
+            .and_then(|known| known.public.as_deref())
+            .and_then(|line| crate::domain::ssh::fingerprint(line).ok())
+            .filter(|_| state != State::Missing);
         listed.push(Listed {
             scope: read.scope.unwrap_or_else(|| "all".to_owned()),
             env: read.env,
             description: read.description,
+            kind: read.kind,
+            fingerprint,
             path,
             id,
             state,
@@ -489,6 +538,7 @@ struct Read {
     scope: Option<String>,
     env: Option<String>,
     description: Option<String>,
+    kind: Option<String>,
 }
 
 /// The secret descriptions of the workspace: path, id, and what each says.
@@ -518,6 +568,7 @@ fn read_description(root: &Path, path: &str) -> Option<Read> {
         scope: text_of("scope"),
         env: text_of("env"),
         description: text_of("description"),
+        kind: text_of("kind"),
     })
 }
 
@@ -865,6 +916,7 @@ fn keep(
     id: &str,
     value: &str,
     agreed: Read,
+    public: Option<String>,
 ) -> Result<Kept, String> {
     let file = FileStore::new(state);
     let store = match os.set(id, value) {
@@ -889,6 +941,7 @@ fn keep(
         store,
         scope: agreed.scope,
         env: agreed.env,
+        public,
     });
     index.secrets.sort_by(|a, b| a.id.cmp(&b.id));
     save_index(state, &index)?;
@@ -902,9 +955,21 @@ fn describe(
     wanted: &Description,
 ) -> Result<(String, String), String> {
     let id = &wanted.id;
-    let env = wanted.env.as_deref().ok_or_else(|| {
-        format!("`{id}` is a new secret: give the variable a process receives with --env NAME")
-    })?;
+    let key = wanted.kind.as_deref() == Some(SSH_KEY);
+    if key && wanted.env.is_some() {
+        return Err(format!(
+            "`{id}` is an ssh-key: it is never a variable, so it takes no --env"
+        ));
+    }
+    let env = match wanted.env.as_deref() {
+        Some(env) => env,
+        None if key => "",
+        None => {
+            return Err(format!(
+                "`{id}` is a new secret: give the variable a process receives with --env NAME"
+            ));
+        }
+    };
     let scope = Scope::parse(wanted.scope.as_deref().unwrap_or("all"))?;
     let base = match scope.target() {
         None => {
@@ -939,11 +1004,15 @@ fn describe(
     };
     let quote = |text: &str| toml::Value::String(text.to_owned()).to_string();
     let mut text = format!(
-        "# A secret's description. Its value stays on each machine (`igris secret set {id}`), never here.\ntype = \"secret\"\nschema = {SCHEMA}\nid = {}\nscope = {}\nenv = {}\n",
+        "# A secret's description. Its value stays on each machine (`igris secret set {id}`), never here.\ntype = \"secret\"\nschema = {SCHEMA}\nid = {}\nscope = {}\n",
         quote(id),
         quote(&String::from(scope)),
-        quote(env)
     );
+    if key {
+        text.push_str(&format!("kind = {}\n", quote(SSH_KEY)));
+    } else {
+        text.push_str(&format!("env = {}\n", quote(env)));
+    }
     if let Some(description) = &wanted.description {
         text.push_str(&format!("description = {}\n", quote(description)));
     }
@@ -1160,6 +1229,7 @@ mod tests {
             scope: Some("organization:acme".to_owned()),
             env: Some("COOLIFY_TOKEN".to_owned()),
             description: Some("Coolify API token".to_owned()),
+            kind: None,
         }
     }
 
@@ -1392,6 +1462,7 @@ mod tests {
             scope: None,
             env: Some("GITHUB_TOKEN".to_owned()),
             description: None,
+            kind: None,
         };
         set(
             &m.space,
@@ -1407,6 +1478,7 @@ mod tests {
             scope: Some("context:personal".to_owned()),
             env: Some("PERSONAL_KEY".to_owned()),
             description: None,
+            kind: None,
         };
         set(
             &m.space,
@@ -1422,6 +1494,7 @@ mod tests {
             scope: Some("organization:acme".to_owned()),
             env: Some("ABSENT".to_owned()),
             description: None,
+            kind: None,
         };
         set(&m.space, &m.state, &os, &missing, "gone-v4lue", "laptop").expect("absent");
         os.values.borrow_mut().remove("acme.absent");
@@ -1457,6 +1530,104 @@ mod tests {
     }
 
     #[test]
+    fn an_ssh_key_is_checked_kept_and_shown_only_by_its_public_half() {
+        use crate::domain::ssh::testing::{FINGERPRINT, PUBLIC, container};
+        let m = machine("ssh-key");
+        let os = memory(true);
+        let key = Description {
+            id: "mail.ssh".to_owned(),
+            scope: Some("organization:acme".to_owned()),
+            env: None,
+            description: Some("Stalwart mail server".to_owned()),
+            kind: Some(SSH_KEY.to_owned()),
+        };
+        let refused = set(&m.space, &m.state, &os, &key, "n0t-a-key-at-all", "laptop")
+            .expect_err("not a key");
+        assert!(refused.contains("OpenSSH private key"), "{refused}");
+        assert!(!m.space.join("organizations/secrets/mail.ssh.toml").exists());
+        let private = container("none", 1);
+        let kept = set(&m.space, &m.state, &os, &key, &private, "laptop").expect("set");
+        let path = kept.described.expect("described");
+        let text = std::fs::read_to_string(m.space.join(&path)).expect("description");
+        assert!(
+            text.contains("kind = \"ssh-key\"") && !text.contains("env"),
+            "{text}"
+        );
+        assert!(!text.contains("OPENSSH"), "{text}");
+        assert_eq!(
+            public_key(&m.state, "mail.ssh").expect("index"),
+            Some(PUBLIC.to_owned())
+        );
+        let listed = list(&m.space, &m.state, &os).expect("list");
+        let entry = listed
+            .iter()
+            .find(|listed| listed.id == "mail.ssh")
+            .expect("listed");
+        assert_eq!(entry.kind.as_deref(), Some(SSH_KEY));
+        assert_eq!(entry.fingerprint.as_deref(), Some(FINGERPRINT));
+        let elsewhere = list(&m.space, &m.state, &memory(true)).expect("list");
+        let missing = elsewhere
+            .iter()
+            .find(|listed| listed.id == "mail.ssh")
+            .expect("listed");
+        assert_eq!(
+            missing.fingerprint, None,
+            "no fingerprint for a key the store no longer has"
+        );
+        assert_eq!(
+            value(&m.state, &os, "mail.ssh").expect("value").as_deref(),
+            Some(private.as_str()),
+            "`igris ssh` reads it"
+        );
+        let gift = for_project(&m.space, &m.state, &os, &project("billing", "acme")).expect("gift");
+        assert!(
+            gift.given.iter().all(|given| given.id != "mail.ssh"),
+            "a key is never a variable"
+        );
+        let again = set(
+            &m.space,
+            &m.state,
+            &os,
+            &Description {
+                kind: None,
+                ..key.clone()
+            },
+            "n0t-a-key-either",
+            "laptop",
+        )
+        .expect_err("the description says ssh-key");
+        assert!(again.contains("OpenSSH private key"), "{again}");
+        let error = set(
+            &m.space,
+            &m.state,
+            &os,
+            &Description {
+                id: "plain.one".to_owned(),
+                kind: Some("password".to_owned()),
+                ..key.clone()
+            },
+            "s0me-v4lue",
+            "laptop",
+        )
+        .expect_err("unknown kind");
+        assert!(error.contains("ssh-key"), "{error}");
+        let error = set(
+            &m.space,
+            &m.state,
+            &os,
+            &Description {
+                id: "other.ssh".to_owned(),
+                env: Some("MAIL_KEY".to_owned()),
+                ..key.clone()
+            },
+            &private,
+            "laptop",
+        )
+        .expect_err("a key is never a variable");
+        assert!(error.contains("takes no --env"), "{error}");
+    }
+
+    #[test]
     fn a_kit_receives_the_secrets_it_lists_where_their_scope_covers_the_call() {
         let m = machine("kit");
         let os = memory(true);
@@ -1466,6 +1637,7 @@ mod tests {
             scope: None,
             env: Some("GITHUB_TOKEN".to_owned()),
             description: None,
+            kind: None,
         };
         set(
             &m.space,
@@ -1557,6 +1729,7 @@ mod tests {
             scope: None,
             env: Some("GITHUB_TOKEN".to_owned()),
             description: None,
+            kind: None,
         };
         set(
             &m.space,
@@ -1606,6 +1779,7 @@ mod tests {
             scope: Some("context:personal".to_owned()),
             env: Some("PERSONAL_KEY".to_owned()),
             description: None,
+            kind: None,
         };
         set(
             &m.space,
@@ -1668,6 +1842,7 @@ mod tests {
                         scope: Some("organization:acme".to_owned()),
                         env: Some(format!("KEY_{n}")),
                         description: None,
+                        kind: None,
                     };
                     set(
                         space,

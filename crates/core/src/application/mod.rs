@@ -22,6 +22,7 @@ pub mod project_files;
 pub mod rebuild;
 pub mod registry;
 pub mod secrets;
+pub mod servers;
 pub mod session;
 pub mod skill_sources;
 pub mod skills;

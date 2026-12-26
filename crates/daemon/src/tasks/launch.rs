@@ -941,6 +941,7 @@ mod tests {
                 scope: Some(scope.to_owned()),
                 env: Some(env.to_owned()),
                 description: None,
+                kind: None,
             };
             igris::application::secrets::set(
                 &space,
