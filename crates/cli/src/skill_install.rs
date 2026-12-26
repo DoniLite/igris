@@ -65,10 +65,20 @@ pub(super) fn report(args: &[String], apply: bool, remove: bool) -> Result<(), S
     for note in &notes {
         println!("   note: {note}");
     }
+    let (commands_wanted, command_notes) = match &root {
+        Some(root) => command_wanted(args, root)?,
+        None => (Vec::new(), Vec::new()),
+    };
+    let commands_planned = harness::commands::plan(&commands_wanted, &places.state)?;
+    print!("{}", command_text(&commands_planned));
+    for note in &command_notes {
+        println!("   note: {note}");
+    }
     if !apply {
         return Ok(());
     }
     skills::apply(&planned, &places.state)?;
+    harness::commands::apply(&commands_planned, &places.state)?;
     if let Some(root) = root {
         let mut state = skills::load(&places.state)?;
         state.synced = workspace_head(&root);
@@ -296,6 +306,89 @@ fn plan_text(planned: &[Planned]) -> String {
     }
     if planned.is_empty() {
         text.push_str("   nothing to install\n");
+    }
+    text
+}
+
+/// The `/` command files the workspace's skills call for (spec 0025 R5):
+/// in each harness that offers commands from a folder but not skills, one
+/// per skill of scope `all` named by its `command`, never over one of the
+/// harness's built-in commands.
+fn command_wanted(
+    args: &[String],
+    root: &Path,
+) -> Result<(Vec<harness::commands::Wanted>, Vec<String>), String> {
+    let home = option_value(args, "--home")
+        .map(|home| {
+            std::path::absolute(&home).map_err(|error| format!("cannot resolve {home}: {error}"))
+        })
+        .transpose()?;
+    let chosen = super::setup::chosen_harnesses(args)?;
+    let skills = igris::application::skills::list(root)?;
+    let mut wanted = Vec::new();
+    let mut notes = Vec::new();
+    for known in harnesses::ALL.iter() {
+        let Some(commands) = known.skill_commands else {
+            continue;
+        };
+        let config = known.config_dir(home.as_deref(), &|name| env::var(name).ok())?;
+        if !config.exists() && !chosen.iter().any(|name| name == known.name) {
+            continue;
+        }
+        for skill in &skills {
+            let Some(command) = &skill.command else {
+                continue;
+            };
+            if skill.scope != igris::domain::space::Scope::All {
+                continue;
+            }
+            if commands.builtin.contains(&command.as_str()) {
+                notes.push(format!(
+                    "skill {} is not offered as /{command} in {}: a built-in command has that name; set `command = \"another-name\"` in its skill.toml",
+                    skill.name, known.name
+                ));
+                continue;
+            }
+            wanted.push(harness::commands::Wanted {
+                path: config.join(commands.folder).join(format!("{command}.md")),
+                text: command_file(&skill.name, &skill.description),
+            });
+        }
+    }
+    Ok((wanted, notes))
+}
+
+/// A command that has the agent load and follow skill `name`.
+fn command_file(name: &str, description: &str) -> String {
+    let summary: String = description
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(200)
+        .collect();
+    format!(
+        "---\ndescription: {}\n---\n<!-- Written by Igris for the `{name}` skill: `igris skill sync` keeps it in step, `igris setup --remove` takes it out. -->\n\nLoad the `{name}` skill and follow it for this request: $ARGUMENTS\n",
+        serde_json::to_string(&summary).unwrap_or_default()
+    )
+}
+
+fn command_text(planned: &[harness::commands::Planned]) -> String {
+    use harness::commands::Step;
+    let mut text = String::new();
+    for item in planned {
+        let path = shown(&item.path);
+        let line = match item.step {
+            Step::Write => format!("+ {path}"),
+            Step::Remove => format!("- {path}"),
+            Step::Keep => continue,
+            Step::Clash => format!("= {path}: a command of that name is not Igris's; left alone"),
+            Step::Edited => format!("= {path}: edited here; yours now, left alone"),
+        };
+        text.push_str(&format!("   {line}\n"));
+    }
+    if !text.is_empty() {
+        text.insert_str(0, "== skill commands\n");
     }
     text
 }

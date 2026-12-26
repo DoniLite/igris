@@ -129,3 +129,111 @@ fn skill_sync_installs_per_scope() {
     );
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn opencode_gets_a_command_per_skill_named_by_its_settings() {
+    let dir = std::env::temp_dir().join(format!("igris-cli-skill-commands-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    let root = dir.join("space");
+    space::init(&root, WorkspaceKind::Personal, "Doni").expect("init");
+    skill(&root, "pdf", "all");
+    skill(&root, "quiet", "all");
+    skill(&root, "notes", "all");
+    skill(&root, "init", "all");
+    skill(&root, "narrow", "context:personal");
+    let settings = |name: &str, extra: &str| {
+        fs::write(
+            root.join("skills").join(name).join("skill.toml"),
+            format!("type = \"skill\"\nschema = 1\n{extra}\n"),
+        )
+        .expect("settings");
+    };
+    settings("quiet", "command = false");
+    settings("notes", "command = \"jot\"");
+    space::check(&root).expect("check");
+    space_sync::init_repo(&root).expect("repo");
+    let home = dir.join("home");
+    fs::create_dir_all(home.join(".config/opencode")).expect("opencode");
+    fs::create_dir_all(home.join(".claude")).expect("claude");
+    let registry = dir.join("registry.toml");
+    fs::write(
+        &registry,
+        format!(
+            "schema_version = 1\n[machine]\nid = \"m\"\nos = \"windows\"\n[control_plane]\nremote = \"r\"\nrevision = \"main\"\n[workspace]\npath = '{}'\n",
+            root.display()
+        ),
+    )
+    .expect("registry");
+    let (registry_arg, state, home_arg) = (
+        registry.display().to_string(),
+        dir.join("state").display().to_string(),
+        home.display().to_string(),
+    );
+    let base = strings(&[
+        "--path",
+        &registry_arg,
+        "--state",
+        &state,
+        "--home",
+        &home_arg,
+    ]);
+    let mut apply = base.clone();
+    apply.push("--apply".to_owned());
+    sync(&apply).expect("sync");
+    let commands = home.join(".config/opencode/commands");
+    let pdf = fs::read_to_string(commands.join("pdf.md")).expect("pdf command");
+    assert!(pdf.contains("description: \"Does pdf\""), "{pdf}");
+    assert!(
+        pdf.contains("Load the `pdf` skill and follow it for this request: $ARGUMENTS"),
+        "{pdf}"
+    );
+    assert!(commands.join("jot.md").is_file(), "renamed");
+    assert!(!commands.join("notes.md").exists());
+    assert!(!commands.join("quiet.md").exists(), "command = false");
+    assert!(
+        !commands.join("narrow.md").exists(),
+        "user-level commands carry only skills scoped all"
+    );
+    assert!(
+        !commands.join("init.md").exists(),
+        "never over a built-in command"
+    );
+    assert!(
+        !home.join(".claude/commands").exists(),
+        "Claude Code offers skills itself"
+    );
+    // The person's own command of the same name is never touched.
+    fs::remove_file(commands.join("jot.md")).expect("remove");
+    fs::write(commands.join("jot.md"), "mine").expect("mine");
+    sync(&apply).expect("again");
+    assert_eq!(
+        fs::read_to_string(commands.join("jot.md")).expect("jot"),
+        "mine"
+    );
+    // `setup --remove` takes out Igris's files only.
+    super::report(&apply, true, true).expect("remove");
+    assert!(!commands.join("pdf.md").exists());
+    assert_eq!(
+        fs::read_to_string(commands.join("jot.md")).expect("jot"),
+        "mine"
+    );
+    // No command files for an OpenCode that is not here.
+    let bare = dir.join("bare");
+    fs::create_dir_all(bare.join(".claude")).expect("claude");
+    let (bare_arg, bare_state) = (
+        bare.display().to_string(),
+        dir.join("bare-state").display().to_string(),
+    );
+    sync(&strings(&[
+        "--path",
+        &registry_arg,
+        "--state",
+        &bare_state,
+        "--home",
+        &bare_arg,
+        "--apply",
+    ]))
+    .expect("bare sync");
+    assert!(!bare.join(".config/opencode").exists());
+    let _ = fs::remove_dir_all(&dir);
+}

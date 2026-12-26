@@ -251,7 +251,7 @@ pub const SCHEMAS: &[Schema] = &[
         FileType::Skill,
         "a folder: SKILL.md (Agent Skills: name, description) and its files; optional skill.toml beside it",
         "SKILL.md with name (equal to the folder name) and description",
-        "skill.toml: scope (default all), imported_from",
+        "skill.toml: scope (default all), imported_from, command (true, false, or the `/` command's name; default the skill's name)",
     ),
     schema(
         FileType::Mcp,
@@ -626,6 +626,9 @@ pub fn read_skill(path: &str, text: &str, settings: Option<&str>) -> Read {
                     skill::SKILL_SETTINGS
                 ),
             );
+        }
+        if let Err(message) = skill::command(&table, &header.name) {
+            return invalid(None, message);
         }
         match table
             .get("scope")

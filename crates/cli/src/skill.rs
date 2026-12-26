@@ -320,6 +320,7 @@ mod tests {
             description: "Fills forms".to_owned(),
             scope: Scope::parse("context:acme").expect("scope"),
             path: "skills/pdf".to_owned(),
+            command: Some("pdf".to_owned()),
         }];
         let text = list_text(&skills);
         assert!(

@@ -109,6 +109,8 @@ igris skill sync --apply    # install
 - A narrower scope goes to the project skills folders of the checkouts it covers, and nowhere else: `.claude/skills/` (Claude Code, OpenCode) and `.agents/skills/` (Codex, OpenCode, Antigravity). Hermes reads no project folder, so it gets only `all` skills; sync says so.
 - `skill.toml` stays in the workspace; the copy holds the skill's files only.
 
+Each skill is also a `/` command. Claude Code, Hermes, Codex, and Antigravity offer installed skills that way themselves. OpenCode offers commands from its `commands/` folder, so for each skill scoped `all` Igris writes `commands/<name>.md` there, which loads the skill and passes it your arguments. Set `command = false` in the skill's `skill.toml` to leave it out, or `command = "other-name"` to rename it. A name OpenCode uses for a built-in command is skipped and reported, and a command file of the same name that Igris did not write is left alone. `igris setup --remove` takes out Igris's command files with its skills.
+
 Igris replaces or removes a copy only while it still holds what Igris wrote:
 
 - A copy you edited in place is kept and reported. Move the change into the workspace, or replace the copy with `igris skill sync --apply --force`.

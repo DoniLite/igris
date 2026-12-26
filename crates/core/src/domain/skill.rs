@@ -40,6 +40,20 @@ pub fn valid_name(name: &str) -> bool {
             .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
 }
 
+/// The `/` command a skill is offered as (spec 0025 R5), from `command`
+/// in its `skill.toml`: its own name by default or with `true`, none with
+/// `false`, or the name given.
+pub fn command(settings: &toml::Table, name: &str) -> Result<Option<String>, String> {
+    match settings.get("command") {
+        None | Some(toml::Value::Boolean(true)) => Ok(Some(name.to_owned())),
+        Some(toml::Value::Boolean(false)) => Ok(None),
+        Some(toml::Value::String(renamed)) if valid_name(renamed) => Ok(Some(renamed.clone())),
+        Some(_) => Err(format!(
+            "{SKILL_SETTINGS}: `command` must be true, false, or a name of lowercase letters, digits, and -"
+        )),
+    }
+}
+
 /// Reads `name` and `description` from the front matter of a `SKILL.md`.
 /// The front matter is YAML; only top-level keys are read, with plain,
 /// quoted, and block (`|`, `>`) values. Other keys, lists, and maps are
@@ -201,6 +215,23 @@ fn fold<'a>(lines: impl Iterator<Item = &'a str>) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_skill_is_a_command_by_its_name_unless_its_settings_say_otherwise() {
+        let table = |text: &str| text.parse::<toml::Table>().expect("toml");
+        assert_eq!(command(&table(""), "pdf"), Ok(Some("pdf".to_owned())));
+        assert_eq!(
+            command(&table("command = true"), "pdf"),
+            Ok(Some("pdf".to_owned()))
+        );
+        assert_eq!(command(&table("command = false"), "pdf"), Ok(None));
+        assert_eq!(
+            command(&table("command = \"read-pdf\""), "pdf"),
+            Ok(Some("read-pdf".to_owned()))
+        );
+        assert!(command(&table("command = \"Read PDF\""), "pdf").is_err());
+        assert!(command(&table("command = 3"), "pdf").is_err());
+    }
+
     use super::*;
 
     #[test]

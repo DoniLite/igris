@@ -730,6 +730,12 @@ mod tests {
             "scoped",
             Some("type = \"skill\"\nschema = 1\nscope = \"context:nope\"\n"),
         );
+        skill(
+            &root,
+            "s/named",
+            "named",
+            Some("type = \"skill\"\nschema = 1\ncommand = \"Not A Name\"\n"),
+        );
         let scan = check(&root).expect("check");
         let problem = |path: &str, text: &str| {
             scan.problems
@@ -754,6 +760,11 @@ mod tests {
         );
         assert!(
             problem("s/scoped/SKILL.md", "scope names context `nope`"),
+            "{:?}",
+            scan.problems
+        );
+        assert!(
+            problem("s/named/SKILL.md", "`command` must be"),
             "{:?}",
             scan.problems
         );
