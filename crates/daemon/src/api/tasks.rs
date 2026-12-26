@@ -363,20 +363,22 @@ pub(super) fn start_here(
     state: &AppState,
     request: crate::tasks::Request,
 ) -> Result<Value, Failure> {
-    use crate::tasks::{Refusal, prepare};
+    use crate::tasks::{Refusal, prepare_with_shared};
     let registry = registry::load_if_exists(&state.config.registry_path)
         .map_err(|message| Failure(StatusCode::INTERNAL_SERVER_ERROR, message))?
         .ok_or_else(|| Failure(StatusCode::NOT_FOUND, "no registry".to_owned()))?;
     let mut random = [0u8; 2];
     getrandom::fill(&mut random)
         .map_err(|problem| Failure::from(format!("cannot draw a task id: {problem}")))?;
-    let mut launch = prepare(
+    let registry_path = state.config.registry_path.clone();
+    let mut launch = prepare_with_shared(
         &registry,
         state.tasks.dir(),
         &state.config.policies_dir,
         &state.config.executors,
         request,
         u16::from_be_bytes(random),
+        &|project| crate::peer::shared_models(&registry_path, project),
     )
     .map_err(|refusal| match refusal {
         Refusal::Invalid(message) => Failure(StatusCode::BAD_REQUEST, message),

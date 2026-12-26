@@ -51,6 +51,17 @@ pub struct Served {
     /// only once the contributor accepted its version.
     #[serde(default)]
     pub servers: Vec<SharedServer>,
+    /// Model profiles for tasks in the project (spec 0029 O2); a
+    /// contributor's own profile of the same id comes first.
+    #[serde(default)]
+    pub models: Vec<SharedModel>,
+}
+
+/// A model profile a share offers: its `models/<id>.toml`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SharedModel {
+    pub id: String,
+    pub text: String,
 }
 
 /// An MCP server a share offers: its declaration, and the variable each
@@ -217,6 +228,7 @@ pub fn serve(root: &Path, project: &str, granted: &[String]) -> Result<Vec<Serve
             kits: Vec::new(),
             skills: Vec::new(),
             servers: Vec::new(),
+            models: Vec::new(),
         };
         let mut out_of_budget = false;
         for path in &share.include {
@@ -305,6 +317,15 @@ pub fn serve(root: &Path, project: &str, granted: &[String]) -> Result<Vec<Serve
                         digest: server_digest(&item.text, &variables),
                         text: item.text,
                         variables,
+                    });
+                }
+                continue;
+            }
+            if kind == FileType::Model {
+                if let Ok(model) = crate::domain::task_model::parse(&item.text) {
+                    answer.models.push(SharedModel {
+                        id: model.id,
+                        text: item.text,
                     });
                 }
                 continue;
@@ -1068,6 +1089,37 @@ mod tests {
             penpot.digest,
             "another variable is another version"
         );
+    }
+
+    #[test]
+    fn a_share_offers_its_valid_model_profiles() {
+        let dir = temp("serve-models");
+        let root = organization(&dir.0);
+        put(
+            &root.join("models/kimi.toml"),
+            "type = \"model\"\nschema = 1\nid = \"kimi\"\n[harnesses]\nopencode = \"moonshotai/kimi-k2\"\n",
+        );
+        put(
+            &root.join("models/bad.toml"),
+            "type = \"model\"\nschema = 1\nid = \"bad\"\n[harnesses]\ncodex = \"--yolo\"\n",
+        );
+        put(
+            &root.join("shares/engineering.toml"),
+            "type = \"share\"\nschema = 1\nid = \"engineering\"\naudience = \"contributors\"\nprojects = [\"billing\"]\ninclude = [\"models/kimi.toml\", \"models/bad.toml\"]\n",
+        );
+        let served = serve(&root, "billing", &[]).expect("serve");
+        let ids: Vec<&str> = served[0]
+            .models
+            .iter()
+            .map(|model| model.id.as_str())
+            .collect();
+        assert_eq!(
+            ids,
+            ["kimi"],
+            "a profile that fails its check is not offered"
+        );
+        assert!(served[0].models[0].text.contains("moonshotai/kimi-k2"));
+        assert!(served[0].policies.is_empty() && served[0].documents.is_empty());
     }
 
     #[test]

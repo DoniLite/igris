@@ -5,7 +5,7 @@
 //! task's cancellation is never possible from a peer.
 
 use super::{PeerState, error};
-use crate::tasks::{Cancelled, Refusal, Request, prepare};
+use crate::tasks::{Cancelled, Refusal, Request, prepare_with_shared};
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
@@ -124,13 +124,14 @@ async fn spawn(
         let mut random = [0u8; 2];
         getrandom::fill(&mut random)
             .map_err(|problem| error(StatusCode::INTERNAL_SERVER_ERROR, &problem.to_string()))?;
-        let mut launch = prepare(
+        let mut launch = prepare_with_shared(
             &registry,
             tasks.dir(),
             &state.policies_dir,
             &state.executors,
             request,
             u16::from_be_bytes(random),
+            &|project| super::shared_models(&state.registry_path, project),
         )
         .map_err(|refusal| match refusal {
             Refusal::Invalid(message) => error(StatusCode::BAD_REQUEST, &message),
