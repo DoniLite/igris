@@ -481,6 +481,7 @@ async fn health(
         "relation": relation.map_or("foreign", |axum::Extension(relation)| relation.as_str()),
         "workspace": state.ownership().identity,
         "offers": offers_for(&state, &peer, &now),
+        "health": health_for(&state, &peer, &now),
     }))
 }
 
@@ -499,7 +500,25 @@ fn offers_for(state: &PeerState, peer: &Peer, now: &str) -> Value {
         return Value::Null;
     };
     let found = |program: &str| igris::adapters::program::find(program).is_some();
-    json!(crate::tasks::offers(&registry, &state.executors, &found))
+    json!(igris::application::harness_health::usable(
+        crate::tasks::offers(&registry, &state.executors, &found),
+        &igris::application::harness_health::load(&health_file(state)),
+    ))
+}
+
+/// The failures on record for this node's harnesses, for a peer that may
+/// launch tasks here; `null` otherwise, like the offers.
+fn health_for(state: &PeerState, peer: &Peer, now: &str) -> Value {
+    if offers_for(state, peer, now).is_null() {
+        return Value::Null;
+    }
+    json!(igris::application::harness_health::load(&health_file(
+        state
+    )))
+}
+
+fn health_file(state: &PeerState) -> PathBuf {
+    igris::application::harness_health::beside(&state.registry_path)
 }
 
 fn error(status: StatusCode, message: &str) -> Response {

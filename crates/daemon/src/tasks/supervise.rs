@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 
 /// Runs the process, watches for cancellation and the time limit, and
 /// records the outcome.
-pub(super) fn supervise(entry: Arc<Entry>, launch: Launch, record: &Path) {
+pub(super) fn supervise(entry: Arc<Entry>, launch: Launch, record: &Path, health: &Path) {
     let dir = record.parent().unwrap_or(Path::new(".")).to_path_buf();
     let result_file = dir.join("result.txt");
     let outcome = run(&entry, &launch, &result_file);
@@ -67,10 +67,48 @@ pub(super) fn supervise(entry: Arc<Entry>, launch: Launch, record: &Path) {
             task.error = Some(error);
         }
     }
+    keep_health(health, &task, &entry);
     let _ = save(record, &task);
     let log = lock(&entry.log);
     let text: String = log.lines.iter().map(|line| format!("{line}\n")).collect();
     let _ = fs::write(dir.join("log.txt"), text);
+}
+
+/// Records how the harness did (spec 0026 F2): a success clears its
+/// failures; a failure is classified from its result, error, and last log
+/// lines, all already redacted. A cancel or a time limit says nothing
+/// about the harness.
+fn keep_health(health: &Path, task: &igris::domain::task::Task, entry: &Entry) {
+    use igris::domain::harness_health;
+    let outcome = match task.status {
+        TaskStatus::Succeeded => None,
+        TaskStatus::Failed
+            if !task
+                .error
+                .as_deref()
+                .is_some_and(|error| error.starts_with("time limit")) =>
+        {
+            let tail: Vec<String> = {
+                let log = lock(&entry.log);
+                log.lines.iter().rev().take(40).rev().cloned().collect()
+            };
+            let mut texts: Vec<&str> = vec![
+                task.result.as_deref().unwrap_or_default(),
+                task.error.as_deref().unwrap_or_default(),
+            ];
+            texts.extend(tail.iter().map(String::as_str));
+            let failure = harness_health::classify(task.exit_code, &texts);
+            Some((failure, harness_health::summary(failure, &texts)))
+        }
+        _ => return,
+    };
+    let _ = igris::application::harness_health::record(
+        health,
+        &task.harness,
+        task.model.as_deref(),
+        outcome,
+        &clock::now(),
+    );
 }
 
 enum Stop {
@@ -495,6 +533,56 @@ mod tests {
             Some("deployed with [secret acme.coolify]"),
             "{task:?}"
         );
+    }
+
+    #[test]
+    fn a_failed_login_keeps_the_harness_out_until_a_run_succeeds() {
+        use igris::application::harness_health;
+        use igris::domain::harness_health::Failure;
+        let (scratch, registry) = scratch("health", "");
+        let tasks =
+            Tasks::open(scratch.dir.join("tasks"), scratch.dir.join("signals")).expect("open");
+        let run = |executor: Executor, sequence: u16| {
+            let launch = prepare(
+                &registry,
+                tasks.dir(),
+                std::path::Path::new("no-policies"),
+                &[executor],
+                request(None),
+                sequence,
+            )
+            .expect("prepare");
+            let entry = tasks.start(launch).expect("start");
+            wait(&entry, |task| task.status.finished(), 30)
+        };
+        let failed = run(
+            fake(
+                &scratch.dir,
+                "echo Failed to authenticate: run claude auth login\nexit /b 1",
+                "echo 'Failed to authenticate: run claude auth login'\nexit 1",
+                Output::Text,
+            ),
+            1,
+        );
+        assert_eq!(failed.status, TaskStatus::Failed);
+        let records = harness_health::load(&tasks.health_file());
+        assert_eq!(records.len(), 1, "{records:?}");
+        assert_eq!(records[0].harness, "fake");
+        assert_eq!(records[0].failure, Failure::Auth);
+        assert!(
+            records[0].message.contains("Failed to authenticate"),
+            "{records:?}"
+        );
+        let offered: std::collections::BTreeMap<String, Vec<String>> =
+            [("fake".to_owned(), Vec::new())].into_iter().collect();
+        assert!(harness_health::usable(offered, &records).is_empty());
+
+        let done = run(
+            fake(&scratch.dir, "echo done", "echo done", Output::Text),
+            2,
+        );
+        assert_eq!(done.status, TaskStatus::Succeeded);
+        assert!(harness_health::load(&tasks.health_file()).is_empty());
     }
 
     fn ticking(dir: &Path) -> (Executor, PathBuf) {

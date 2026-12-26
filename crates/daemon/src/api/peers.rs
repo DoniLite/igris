@@ -261,6 +261,8 @@ async fn list(
                 "relation": relation,
                 // What it runs for this node's tasks (spec 0023).
                 "offers": answer.get("offers").filter(|offers| offers.is_object()),
+                // Which harness its last runs found unable to run (spec 0026 F2).
+                "health": answer.get("health").filter(|health| health.is_array()),
             }));
         }
         Ok::<_, Response>(Json(json!({ "peers": listed })).into_response())

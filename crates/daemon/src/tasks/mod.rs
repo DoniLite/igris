@@ -160,6 +160,15 @@ impl Tasks {
         &self.dir
     }
 
+    /// Where the last outcome of each harness is kept (spec 0026 F2),
+    /// beside the tasks folder and the registry.
+    pub fn health_file(&self) -> PathBuf {
+        self.dir
+            .parent()
+            .unwrap_or(Path::new("."))
+            .join("harness-health.json")
+    }
+
     /// Starts a prepared task on its own supervising thread.
     /// Sets what hears that a task or observed session ended; once.
     pub fn on_end(&self, ended: Ended) {
@@ -183,6 +192,7 @@ impl Tasks {
         });
         let record = self.dir.join(&launch.task.id).join("task.json");
         save(&record, &launch.task)?;
+        let health = self.health_file();
         lock(&self.entries).push(entry.clone());
         let worker = entry.clone();
         let ended = self.ended.get().cloned();
@@ -190,7 +200,7 @@ impl Tasks {
         std::thread::Builder::new()
             .name(format!("igris-{}", launch.task.id))
             .spawn(move || {
-                supervise(worker, launch, &record);
+                supervise(worker, launch, &record, &health);
                 if let Some(ended) = ended {
                     ended(&id);
                 }

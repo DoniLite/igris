@@ -1,6 +1,8 @@
 //! `igris fleet [--group G] [--follow] [--json]`: this node and its peers,
 //! with the tasks each lets this node see (spec 0014 M1), through the
 //! daemon. `--follow` prints what changes until the tasks are done.
+//! `--clear HARNESS` forgets this machine's last failure of a harness
+//! (spec 0026 F2), once its login or install is fixed.
 
 use ::daemon::lifecycle;
 use ::daemon::runtime::Paths;
@@ -12,6 +14,10 @@ use std::time::Duration;
 use super::{option_value, parse_path};
 
 pub(crate) fn run(args: &[String]) -> Result<(), String> {
+    if let Some(harness) = option_value(args, "--clear") {
+        println!("{}", clear(&parse_path(args)?, &harness)?);
+        return Ok(());
+    }
     let paths = Paths::for_registry(&parse_path(args)?)?;
     let mut query = Vec::new();
     if let Some(group) = option_value(args, "--group") {
@@ -224,6 +230,9 @@ fn render_raw(fleet: &Value) -> String {
         if let Some(runs) = runs(&node["offers"]) {
             out.push_str(&format!("  runs: {runs}\n"));
         }
+        for line in igris::application::harness_health::lines(&node["health"]) {
+            out.push_str(&format!("  {line}\n"));
+        }
         if let Some(problem) = node["error"].as_str() {
             if node["compatible"] == false {
                 out.push_str(&format!("  update needed: {problem}\n"));
@@ -250,6 +259,19 @@ fn render_raw(fleet: &Value) -> String {
         }
     }
     out
+}
+
+/// Forgets this machine's recorded failure of `harness`: the daemon reads
+/// the file on each placement, so it needs no restart.
+fn clear(registry: &std::path::Path, harness: &str) -> Result<String, String> {
+    let file = igris::application::harness_health::beside(registry);
+    Ok(
+        if igris::application::harness_health::clear(&file, harness)? {
+            format!("{harness}: its last failure is cleared; `--node auto` may pick it again")
+        } else {
+            format!("{harness}: no failure on record on this machine")
+        },
+    )
 }
 
 /// The harnesses a node runs, each with the model profiles it offers.
@@ -326,6 +348,59 @@ mod tests {
         );
         fleet["nodes"][1]["offers"] = json!(null);
         assert!(!render(&fleet).contains("runs:"), "{}", render(&fleet));
+    }
+
+    #[test]
+    fn clearing_a_harness_lets_auto_placement_pick_it_again() {
+        use igris::application::harness_health;
+        use igris::domain::harness_health::Failure;
+        let dir = std::env::temp_dir().join(format!("igris-fleet-clear-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let registry = dir.join("registry.toml");
+        let file = harness_health::beside(&registry);
+        harness_health::record(
+            &file,
+            "claude-code",
+            None,
+            Some((Failure::Auth, "Failed to authenticate".to_owned())),
+            "2026-12-25T21:45:00Z",
+        )
+        .expect("record");
+        assert_eq!(
+            clear(&registry, "claude-code").expect("clear"),
+            "claude-code: its last failure is cleared; `--node auto` may pick it again"
+        );
+        assert!(harness_health::load(&file).is_empty());
+        assert_eq!(
+            clear(&registry, "claude-code").expect("clear"),
+            "claude-code: no failure on record on this machine"
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_harness_that_cannot_run_is_shown_with_what_to_do() {
+        let mut fleet = view("running", "x", true);
+        fleet["nodes"][1]["health"] = json!([
+            {"harness": "claude-code", "failure": "auth", "at": "2026-12-25T21:45:00Z",
+             "message": "Failed to authenticate", "hint": "sign in again: `claude auth login`"},
+            {"harness": "codex", "model": "quick", "failure": "model", "at": "2026-12-25T20:45:00Z",
+             "message": "model_not_found", "hint": "change that profile"},
+            {"harness": "hermes", "failure": "other", "at": "t", "message": "tests failed", "hint": ""}
+        ]);
+        let text = render(&fleet);
+        assert!(
+            text.contains("  claude-code: last run failed, login missing or expired (2026-12-25T21:45:00Z): Failed to authenticate; sign in again: `claude auth login`\n"),
+            "{text}"
+        );
+        assert!(
+            text.contains("  codex with `quick`: last run failed, model refused by the account (2026-12-25T20:45:00Z): model_not_found; change that profile\n"),
+            "{text}"
+        );
+        assert!(
+            !text.contains("hermes:"),
+            "an ordinary failure is not a harness problem: {text}"
+        );
     }
 
     #[test]

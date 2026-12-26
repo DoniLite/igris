@@ -268,6 +268,12 @@ pub(crate) const COMMANDS: &[Command] = &[
         summary: "Follow the tasks of this node and its peers.",
     },
     Command {
+        form: "fleet --clear HARNESS [--path PATH]",
+        topic: Topic::Tasks,
+        common: false,
+        summary: "Forget this machine's last failure of a harness, once fixed.",
+    },
+    Command {
         form: "task list [--node PEER]",
         topic: Topic::Tasks,
         common: true,
