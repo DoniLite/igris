@@ -16,7 +16,7 @@ toml_edit = "0.23"
 ignore = "0.4"
 grep-regex = "0.1"
 grep-searcher = "0.1"
-rusqlite = { version = "0.37", features = ["bundled"] }
+rusqlite = { version = "0.44", features = ["bundled"] }
 keyring-core = "1.1"
 base64 = "0.22"
 
